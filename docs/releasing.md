@@ -114,7 +114,10 @@ axis, re-published when the baker or its channel adjust changes. Built by
 not merged into `base/`: RoE and LM redefine some Doom 3 materials, and a sidecar is named after its
 diffuse. The LM pack is the only thing that creates `d3le/`, and only players with The Lost
 Mission download it. Never in the repo or the platform archives; create the release with
-`--latest=false` too.
+`--latest=false` too. From v2 each sidecar pack also carries its game's baked AO maps, without
+duplicates (RoE needs the Doom 3 pack, LM the Doom 3 and RoE packs; the Quake 4 pack carries all of
+Quake 4's), so PBR players install one file per game; the release notes must say so and that the
+old `z_baked_ao.pk4` can be deleted. Keep the AO-only packs published for players without PBR.
 
 ### zz_dude_menu.pk4 — rebuild from the repo every release
 
