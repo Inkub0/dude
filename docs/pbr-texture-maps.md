@@ -257,6 +257,17 @@ uploaded; `PACK_ONLY=1` bakes nothing and only re-collects and re-stamps the pac
 `pbr/height/<pack>.cfg`; the alpha compresses worse than the other channels, so they are about
 65% larger than without it (Doom 3: 156 -> 258 MB).
 
+From pack v2 each pack also carries the baked AO maps (`generated/aomaps/`) of its game's models,
+copied byte for byte from the published baked AO pack (`AO_PACK=<pk4>`, default
+`dist/d3-baked-ao/z_baked_ao.pk4`) by `tools/pbr_pack_ao.py`, so a player installs one file instead
+of two. There are no duplicates: a map goes into the pack of the first game whose retail pk4s ship
+its model, so Resurrection of Evil needs the Doom 3 pack as well, and The Lost Mission needs the
+Doom 3 and RoE packs. Each pack's `BUILDINFO.txt` says so (`needs:`). The engine reads the maps from
+any mounted pk4, so nothing changes in game, and an old `z_baked_ao.pk4` left in `base/` is harmless
+(same files). The AO-only pack stays published for players without PBR, who use the maps at every
+preset from Low. `tools/pack_pbr_sidecars_q4.sh` does the same with all of Quake 4's AO pack
+(`dist/q4-baked-ao/z_baked_ao.pk4`). `NO_AO=1` makes sidecar-only packs, as v1 was.
+
 ## Installing and checking
 
 1. Put the textures at the same path as the diffuse, inside a `.pk4` or loose in your
