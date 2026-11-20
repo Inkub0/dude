@@ -276,6 +276,7 @@ void Sys_Printf( const char *fmt, ... ) {
 	msg[sizeof(msg)-1] = '\0';
 
 	printf("%s", msg);
+	fflush( stdout );	// DUDE: the CRT fully buffers dudelog.txt (see redirect_output), so a crash lost the last lines (#21)
 
 	if ( win32.win_outputDebugString.GetBool() ) {
 		OutputDebugString( msg );
@@ -312,6 +313,7 @@ void Sys_DebugPrintf( const char *fmt, ... ) {
 	va_end( argptr );
 
 	printf("%s", msg);
+	fflush( stdout );	// DUDE: on disk even if the game dies next, as Sys_DebugVPrintf
 
 	OutputDebugString( msg );
 }
@@ -1371,7 +1373,7 @@ static void redirect_output(void)
 #endif
 	}
 
-	setvbuf(stdout, NULL, _IOLBF, BUFSIZ);	/* Line buffered */
+	setvbuf(stdout, NULL, _IOLBF, BUFSIZ);	/* DUDE: the Microsoft CRT treats _IOLBF as FULL buffering; Sys_Printf flushes per message */
 	setbuf(stderr, NULL);			/* No buffering */
 	stdioRedirectEnabled = 1;
 }
