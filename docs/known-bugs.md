@@ -62,7 +62,11 @@ Hub: [vulkan-port.md](vulkan-port.md). Deliberate deviations (not bugs) are in
   death, so the skipped block is a single ~28 KB leak — negligible; the guard is inert
   in normal play. See [[vertex-doublefree-crash]] memory.
 
-- **[OPEN 2026-08-03] Main-menu DOOM3 logo draws faded on Vulkan (declared GUI material `gui/mainmenu/doom3`).**
+- **[CLOSED 2026-11-20, not reproducible] Main-menu DOOM3 logo draws faded on Vulkan (declared GUI material `gui/mainmenu/doom3`).**
+  Closed by the user: they play on Vulkan daily and see no faded logo in either the Doom 3 or the RoE menu, and nobody has
+  reported it (an obvious fault on the first screen). The Doom 3 repro path is gone anyway: `zWideGuis_D3.pk4` is disabled and
+  the tracked `base/guis/mainmenu.gui` uses the implicit `dude_logo` image; `d3xp/guis/mainmenu.gui` still uses
+  `gui/mainmenu/doom3` and draws correctly. Root cause never identified; the 2026-08-03 notes below are kept for reference.
   With the original pak assets, the menu logo (windowDef `DoomLogo` in `mainmenu.gui`, declared
   material `gui/mainmenu/doom3` in pak000/pak005 `materials/*.mtr`: `blend blend` +
   `map guis/assets/mainmenu/doom3.tga` + `rgb pdLogoTable[time*0.25]` + `alpha parm3` + `clamp`)
