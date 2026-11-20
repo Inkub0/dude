@@ -1142,7 +1142,7 @@ struct parallelLoadStats_t {
 	int		threads;
 	int		decodeMsec;		// wall time the main thread spent waiting for a decoded image (workers behind)
 	int		uploadMsec;		// wall time of the main-thread uploads
-	int		uploadBytes;	// pixel / block bytes handed to the GPU
+	int64_t	uploadBytes;	// pixel / block bytes handed to the GPU (64-bit: a Quake 4 level uploads ~2.6 GB, an int printed "-1483 MB")
 	float	workerSource, workerGenerators, workerStats, workerMips, workerEncode;	// the worker phases, CPU seconds summed over the threads (R_ImageWorkerTimersGet)
 };
 
@@ -1243,7 +1243,7 @@ static int R_ParallelLoadImages( idImage **list, int count, const char *workerWa
 				} else {
 					for ( int l = 0; l < pd->numLevels; l++ ) {
 						// a Vulkan worker-encoded pyramid holds blocks (bcFormat), the rest RGBA8 levels
-						stats.uploadBytes += ( pd->bcFormat >= 0 ) ? pd->levelBytes[l] : pd->levelW[l] * pd->levelH[l] * 4;
+						stats.uploadBytes += ( pd->bcFormat >= 0 ) ? (int64_t)pd->levelBytes[l] : (int64_t)pd->levelW[l] * pd->levelH[l] * 4;
 					}
 				}
 			}
@@ -1354,7 +1354,7 @@ static void R_ReloadImages( const idCmdArgs &args, bool all, bool checkPrecompre
 
 		common->Printf( "reloadImages: %i images reloaded in %.2f seconds: %i on %i threads (waited %.2f s, upload %.2f s, %i MB), %i serial, %i regenerated; %i height fields kept, %i not resident, left to demand load\n",
 			(int)par.size() + serialCount + regenCount, ( Sys_Milliseconds() - start ) * 0.001f,
-			(int)par.size(), stats.threads, stats.decodeMsec * 0.001f, stats.uploadMsec * 0.001f, stats.uploadBytes >> 20,
+			(int)par.size(), stats.threads, stats.decodeMsec * 0.001f, stats.uploadMsec * 0.001f, (int)( stats.uploadBytes >> 20 ),
 			serialCount, regenCount, keptCount, skipCount );
 		if ( !par.empty() ) {
 			common->Printf( "  %s\n", R_ParallelLoadWorkerSplit( stats ) );
@@ -2517,7 +2517,7 @@ void idImageManager::EndLevelLoad() {
 	common->Printf( "all images loaded in %5.1f seconds\n", (end-start) * 0.001 );
 	if ( parStats.threads ) {
 		common->Printf( "  parallel image load: %i threads, waited %.2f s, upload %.2f s, %i MB uploaded\n",
-			parStats.threads, parStats.decodeMsec * 0.001f, parStats.uploadMsec * 0.001f, parStats.uploadBytes >> 20 );
+			parStats.threads, parStats.decodeMsec * 0.001f, parStats.uploadMsec * 0.001f, (int)( parStats.uploadBytes >> 20 ) );
 		common->Printf( "  %s\n", R_ParallelLoadWorkerSplit( parStats ) );
 	}
 	{
