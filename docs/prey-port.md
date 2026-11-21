@@ -1,13 +1,11 @@
 # Prey (2006) on DUDE: recon and plan
 
 Status: **P0 recon done 2026-11-21; the five decisions taken the same day (section 8). P1 (title
-profile + boot) built 2026-11-21 (section 3.1); the user ran Prey on GL3 and Vulkan to the menu and
-into `roadhouse` under the null game. P2 started the same day from what that run showed: material,
-particle, sound shader and GUI-script keywords, null-game dressing (sections 3.2-3.5); `roadhouse`
-user-checked "all good" after them, and Doom 3 and Quake 4 smoke runs unchanged. Merged to local
-master 2026-11-21 (`14dfec95`, branches `feat/prey-title-profile` -> `feat/prey-material-keywords`
--> `feat/prey-decl-pass` -> `feat/prey-nullgame-dressing`). Next: the rest of P2 (`lintDecls`
-gate, beams, PDA, deforms).** This document mirrors [quake4-port.md](quake4-port.md): measured facts
+profile + boot, section 3.1) and P2 (decls and materials, sections 3.2-3.7) done 2026-11-21, each one
+commit on local master (`a5028288` P1, with the first decl fixes its map runs needed; P2 on top).
+User checks: Prey on GL3 and Vulkan to the menu and into `roadhouse` under the null game ("all
+good"); Doom 3 and Quake 4 smoke runs after P1; `lintDecls` over Prey with only the listed retail
+quirks left (3.7). Next: P3 (world and renderer).** This document mirrors [quake4-port.md](quake4-port.md): measured facts
 first, then the architecture, the phases with their gates, and the decisions.
 
 Sources measured:
@@ -345,13 +343,71 @@ null game reads `com_title`):
   `rh_idle_dalton` 156.5, plain `d_idle` 0.8. Applied to Doom 3's dressing as well (same game
   rule; no change where the shown frame keeps the neck); Quake 4 keeps its joint-orientation rule.
 
+### 3.6 P2: beams, deforms, FX (2026-11-21)
+
+From a census of every Prey decl folder against DUDE's parsers (AF, skins and EFX parse clean;
+`intensity(` / `missiles(` in the material census were description strings):
+
+- **Beams** (`beams/*.beam`, 4 files, 78 decls): DUDE's own `idDeclBeam`
+  (`framework/DeclBeam.{h,cpp}`, engine-only), `DECL_BEAM` appended to the decl enum and
+  registered for the Prey title only, so `lintDecls` covers them. Prey's engine keeps the class
+  (the SDK has only its header); the grammar is taken from the retail files: `numNodes`,
+  `numBeams`, one `<material> { ... }` per beam (at most 8) with `thickness`, `taperEnds`, `flat`,
+  `quadOrigin/EndShader`, `quadOrigin/EndSize` and the node commands (`SplineLinearToTarget`,
+  `SplineArcToTarget`, `SplineAdd n (v)`, `SplineAddSinTime n (v) (v)`,
+  `SplineAddSinTimeScaled n (v) (v)`, `ConvertSplineToNodes`, `NodeLinearToTarget`,
+  `NodeElectric (v)`). An offline check of the grammar over all 78 decls found no problem. A
+  Prey-only decl type has no retail rule to keep, so an unknown keyword there is always skipped
+  with the warning. P5 facade note: Prey's enum puts `DECL_BEAM` after `DECL_PARTICLE`, so its
+  `DECL_AF` and later are one higher than Doom 3's.
+- **Material deforms** `beam` (63), `corona` (22), `jitter` (9): Doom 3's parser defaults the
+  material ("Bad deform type"). Prey: drawn undeformed, two-sided, shadowless until the renderer
+  has them (P3), as idTech4A++ does. Every title: an unknown deform follows `decl_skipUnknown`
+  with the clear warning.
+- **FX**: Prey's `useAxis` (352 uses; how an effect is oriented) and `dontRemoveWhenUnbound` (3)
+  are read and not kept: Doom 3's `idFXSingleAction` has no field for them and is part of the
+  frozen game interface, so the game library's facade will need them (P5). Unknown FX keywords
+  are now named in the warning (retail said "bad token" and read their values as keywords; at the
+  decl level it said nothing); `decl_skipUnknown 1` skips their values. Doom 3's and RoE's 69 FX
+  files have no unknown keyword, so their logs do not change.
+- **Gate**: `lintDecls` in the Prey console (typed, not `+lintDecls`, which skips the menu).
+
+### 3.7 P2 gate: `lintDecls` (2026-11-21)
+
+First run (`./run-prey.sh +lintDecls all +quit`): 13,770 decls over 16 types; failures only in
+table (1), material (11) and particle (165); skin, sound, entityDef, model, fx, AF, mapDef and
+beam all 0.
+
+- **Particles, 165 -> expected 0**: Prey writes negative values unquoted (`speed -154.000`,
+  `distribution sphere 0 -1 -1`). The lexer splits off the sign; Doom 3's value-range rule then
+  took `-` for a table name and read the number as a keyword (164 particles), and its value-list
+  rule counted `-` as a value of its own (one line over the limit; where a line still fitted, the
+  values were shifted silently). Prey title only, both rules now read the sign; an offline
+  emulation over all 783 particles leaves no line over its limit and no unreadable value.
+- **Retail quirks, listed** (none of these materials appears in any of the 37 maps' `.proc`):
+  - table `tabletest` (`materials/shaderdemo.mtr`, a test table);
+  - `cjr/portal`, `cjr/portal2` (`portalRenderMap`, developer tests; subviews are P3),
+    `shaderdemos/skyboxrendermap` (`skyboxRenderMap`), `shaderdemos/shadowdrawlight`
+    (`shadowDraw`), `gui/profilegraph` (`profileMap`, the profiling graph);
+  - tables the retail data names but does not ship: `ember1` (`shaderdemos/alphatestwithadditive`,
+    `...ignore`), `fireballtable` (`shaderdemos/spectrumdecal`), `cbloodflow`
+    (`textures/feedingtower/oozetube2`), `animbump_speed`
+    (`textures/organic_trim/chitinwall5trim1anim`);
+  - `textures/tech_light/biotech5_trim1_distance_500`, an example material (its comment says so)
+    with `bumpforceHighQuality` / `diffuseforceHighQuality` / `specularforceHighQuality` lines
+    and no stage braces;
+  - FX `fx/explosion` in `fx/obsolete.fx` writes `scale` with commas (warnings only, the FX parses);
+    the same file names two Maya `.ma` models the data does not ship.
+- **Second run (2026-11-21 15:36): gate passed.** particle 0 failed (781 checked); the only failures
+  left are the 11 materials and 1 table listed above; no particle warning remains.
+
 ## 4. Phases, gates, estimates
 
 | # | Phase | Scope | Gate | Est. (person-weeks) |
 |---|---|---|---|---|
 | P0 | **Recon** | this document | user reads it, takes section 8's decisions | done |
-| P1 | **Title profile + boot** (built 2026-11-21; Prey side user-checked; section 3.1) | `com_title prey`, `run-prey.sh`, null game, fonts, `default.cfg` | Prey's console and main menu draw on GL3 and VK | 1 |
-| P2 | **Decls and materials** (started 2026-11-21, sections 3.2-3.5) | material keywords, macros, shader levels (fallback default), view filters, `hhDeclBeam`, PDA, sound shader flags, `lintDecls` | `lintDecls` reports 0 failures except listed retail quirks; Doom 3 unchanged | 2 |
+| P1 | **Title profile + boot** (done 2026-11-21, section 3.1) | `com_title prey`, `run-prey.sh`, null game, fonts, `default.cfg` | Prey's console and main menu draw on GL3 and VK | 1 |
+| P2 | **Decls and materials** (done 2026-11-21, sections 3.2-3.7; `lintDecls` gate passed) | material keywords, macros, shader levels (fallback default), view filters, `hhDeclBeam`, PDA, sound shader flags, `lintDecls` | `lintDecls` reports 0 failures except listed retail quirks; Doom 3 unchanged | 2 |
 | P3 | **World and renderer** | content bits, deforms, game portals (render + visibility), portal skybox, spirit visibility, beams, null-game dressing | null game renders all 27 SP maps on GL3 and VK; user screenshots of `roadhouse` and a portal map | 4-6 |
 | P4 | **GUI and sound** | Prey window types, `.guifragment`, subtitles, ducking, spirit-walk effect | main menu and HUD GUIs navigable; sound plays with subtitles | 2 |
 | P5 | **Game library** | separate repo, build script, facades for API 7 + additions, `AppendMap`, ASAN pass | `roadhouse` playable through to `salvage`: spawn, HUD, weapons, AI, scripts, wall-walk, portals, deathwalk, save and load | 5-7 |

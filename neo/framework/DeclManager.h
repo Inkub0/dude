@@ -92,6 +92,10 @@ typedef enum {
 	DECL_PLAYER_MODEL,			// playerModel - def/*.def
 	DECL_CAMERADEF,				// camera - def/*.def (registered by the game, like model/export)
 
+	// DUDE: Prey (2006) decl types (appended; Prey's own enum puts DECL_BEAM after DECL_PARTICLE,
+	// which shifts its later values - its game library's facade maps them, docs/prey-port.md P5)
+	DECL_BEAM,					// beam - beams/*.beam (framework/DeclBeam.h)
+
 	// new decl types can be added here
 
 	DECL_MAX_TYPES			= 32

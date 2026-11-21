@@ -32,6 +32,22 @@ If you have questions concerning this license or the applicable additional terms
 #include "renderer/ModelManager.h"
 
 #include "framework/DeclFX.h"
+#include "framework/GameTitle.h"
+#include "framework/DeclLenient.h"
+#include "idlib/containers/StrList.h"
+
+// DUDE: a Prey FX keyword read but not kept yet (docs/prey-port.md 3.6): once per keyword
+static void Fx_PreyReportOnce( const char *keyword, const char *fx ) {
+	static idStrList reported;
+	idStr key = keyword;
+	key.ToLower();
+	if ( reported.FindIndex( key ) >= 0 ) {
+		return;
+	}
+	reported.Append( key );
+	common->Printf( "FX '%s': Prey keyword '%s' read, kept for the game library later (docs/prey-port.md P5; reported once)\n",
+		fx, keyword );
+}
 
 /*
 =================
@@ -401,7 +417,24 @@ void idDeclFX::ParseSingleFXAction( idLexer &src, idFXSingleAction& FXAction ) {
 			continue;
 		}
 
-		src.Warning( "FX File: bad token" );
+		// DUDE: Prey's FX keywords: useAxis <normal|bounce|current|customlocal|incoming> (how the
+		// effect is oriented) is game data Doom 3's idFXSingleAction has no field for; its game
+		// library will need it (docs/prey-port.md P5), so it is read and not kept yet
+		if ( GameTitle::Get().title == GAME_TITLE_PREY && !token.Icmp( "useAxis" ) ) {
+			Fx_PreyReportOnce( token, GetName() );
+			Decl_SkipValuesOnLine( src );
+			continue;
+		}
+
+		// DUDE: an unknown keyword, named (retail said only "bad token" and then read its value
+		// as the next keyword); decl_skipUnknown 1 also skips its values
+		if ( decl_skipUnknown.GetBool() ) {
+			src.Warning( "unknown FX keyword '%s' in '%s': SKIPPED with its values (decl_skipUnknown 1)", token.c_str(), GetName() );
+			Decl_SkipValuesOnLine( src );
+		} else {
+			src.Warning( "unknown FX keyword '%s' in '%s': skipped, its values are read as keywords too, as in retail - "
+				"decl_skipUnknown 1 skips them with it", token.c_str(), GetName() );
+		}
 		continue;
 	}
 }
@@ -441,6 +474,20 @@ bool idDeclFX::Parse( const char *text, const int textLength ) {
 			ParseSingleFXAction( src, action );
 			events.Append( action );
 			continue;
+		}
+
+		// DUDE: Prey's dontRemoveWhenUnbound <0|1> (game data, P5); anything else was skipped
+		// silently in retail - now it is named, and decl_skipUnknown 1 skips its values too
+		if ( GameTitle::Get().title == GAME_TITLE_PREY && !token.Icmp( "dontRemoveWhenUnbound" ) ) {
+			Fx_PreyReportOnce( token, GetName() );
+			Decl_SkipValuesOnLine( src );
+			continue;
+		}
+		if ( decl_skipUnknown.GetBool() ) {
+			src.Warning( "unknown FX keyword '%s' in '%s': SKIPPED with its values (decl_skipUnknown 1)", token.c_str(), GetName() );
+			Decl_SkipValuesOnLine( src );
+		} else {
+			src.Warning( "unknown FX keyword '%s' in '%s': skipped, as in retail (which said nothing)", token.c_str(), GetName() );
 		}
 	}
 

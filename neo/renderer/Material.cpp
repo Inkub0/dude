@@ -2100,7 +2100,25 @@ void idMaterial::ParseDeform( idLexer &src ) {
 		deformDecl = declManager->FindType( DECL_PARTICLE, token.c_str(), true );
 		return;
 	}
-	src.Warning( "Bad deform type '%s'", token.c_str() );
+	// DUDE: Prey's beam (view-facing beam quads), corona (view-facing glow) and jitter (vertex
+	// jitter) deforms: until the renderer has them (P3) the surface draws undeformed, two-sided
+	// and shadowless, instead of the whole material being defaulted
+	if ( Mtr_IsPrey() && ( !token.Icmp( "beam" ) || !token.Icmp( "corona" ) || !token.Icmp( "jitter" ) ) ) {
+		cullType = CT_TWO_SIDED;
+		SetMaterialFlag( MF_NOSHADOWS );
+		Mtr_PreyReportOnce( va( "deform %s", token.c_str() ), GetName(), "drawn undeformed for now (renderer deforms, P3)" );
+		Decl_SkipValuesOnLine( src );
+		return;
+	}
+	// DUDE: an unknown deform blanks the material in retail (framework/DeclLenient.h)
+	if ( decl_skipUnknown.GetBool() ) {
+		src.Warning( "unknown deform '%s' in '%s': IGNORED, the surface draws undeformed (decl_skipUnknown 1)",
+			token.c_str(), GetName() );
+		Decl_SkipValuesOnLine( src );
+		return;
+	}
+	src.Warning( "unknown deform '%s' in '%s': the WHOLE MATERIAL IS DEFAULTED and draws nothing, as in retail - "
+		"decl_skipUnknown 1 ignores unknown deforms instead", token.c_str(), GetName() );
 	SetMaterialFlag( MF_DEFAULTED );
 }
 

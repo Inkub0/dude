@@ -203,8 +203,14 @@ void idDeclParticle::ParseParms( idLexer &src, float *parms, int maxParms ) {
 			src.Error( "too many parms on line" );
 			return;
 		}
+		// DUDE: Prey writes negative values unquoted ("sphere 0 -1 -1"); the lexer splits off the
+		// sign, which Doom 3's rule read as a value of its own (0) and shifted the rest
+		float sign = 1.0f;
+		if ( token == "-" && Prt_IsPrey() && src.ReadTokenOnLine( &token ) ) {
+			sign = -1.0f;
+		}
 		token.StripQuotes();
-		parms[count] = atof( token );
+		parms[count] = sign * atof( token );
 		count++;
 	}
 }
@@ -225,16 +231,28 @@ void idDeclParticle::ParseParametric( idLexer &src, idParticleParm *parm ) {
 		return;
 	}
 
+	// DUDE: Prey writes negative values unquoted ("speed -154.000 to 4"); the lexer splits off
+	// the sign, which Doom 3's rule took for a table name, so the number was read as a keyword
+	const bool prey = Prt_IsPrey();
+	float sign = 1.0f;
+	if ( prey && token == "-" && src.ReadToken( &token ) ) {
+		sign = -1.0f;
+	}
+
 	if ( token.IsNumeric() ) {
 		// can have a to + 2nd parm
-		parm->from = parm->to = atof( token );
+		parm->from = parm->to = sign * atof( token );
 		if ( src.ReadToken( &token ) ) {
 			if ( !token.Icmp( "to" ) ) {
 				if ( !src.ReadToken( &token ) ) {
 					src.Error( "missing second parameter" );
 					return;
 				}
-				parm->to = atof( token );
+				float toSign = 1.0f;
+				if ( prey && token == "-" && src.ReadToken( &token ) ) {
+					toSign = -1.0f;
+				}
+				parm->to = toSign * atof( token );
 			} else {
 				src.UnreadToken( &token );
 			}

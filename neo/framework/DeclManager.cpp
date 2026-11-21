@@ -49,6 +49,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "framework/DeclQuake4.h"
 #include "framework/GameTitle.h"
 #include "framework/DeclLenient.h"
+#include "framework/DeclBeam.h"
 
 /*
 
@@ -922,6 +923,12 @@ void idDeclManagerLocal::Init( void ) {
 		RegisterDeclType( "playerModel",	DECL_PLAYER_MODEL,	idDeclAllocator<idDeclPlayerModel> );
 	}
 
+	// DUDE: Prey (2006) decl types (docs/prey-port.md 3.6), only for that game title
+	const bool prey = ( GameTitle::Get().title == GAME_TITLE_PREY );
+	if ( prey ) {
+		RegisterDeclType( "beam",			DECL_BEAM,			idDeclAllocator<idDeclBeam> );
+	}
+
 	// DUDE: Quake 4's material templates, before the materials that use them
 	DeclGuides::Load();
 
@@ -931,6 +938,9 @@ void idDeclManagerLocal::Init( void ) {
 	RegisterDeclFolder( "materials",		".mtr",				DECL_MATERIAL );
 	RegisterDeclFolder( "skins",			".skin",			DECL_SKIN );
 	RegisterDeclFolder( "sound",			".sndshd",			DECL_SOUND );
+	if ( prey ) {
+		RegisterDeclFolder( "beams",		".beam",			DECL_BEAM );
+	}
 	if ( quake4 ) {
 		RegisterDeclFolder( "lipsync",		".lipsync",		DECL_LIPSYNC );
 		RegisterDeclFolder( "playbacks",	".playback",	DECL_PLAYBACK );

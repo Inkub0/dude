@@ -967,6 +967,7 @@ set(src_framework
 	framework/DeclQuake4.cpp
 	framework/DeclPDA.cpp
 	framework/DeclSkin.cpp
+	framework/DeclBeam.cpp
 	framework/DeclTable.cpp
 	framework/Dhewm3SettingsMenu.cpp
 	framework/EditField.cpp
