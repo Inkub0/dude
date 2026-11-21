@@ -1,8 +1,8 @@
 # Prey (2006) on DUDE: recon and plan
 
-Status: **P0 recon done 2026-11-21.** Nothing is built yet. This document mirrors
-[quake4-port.md](quake4-port.md): measured facts first, then the architecture, the phases with
-their gates, and the decisions the user still has to take (section 8).
+Status: **P0 recon done 2026-11-21; the five decisions taken the same day (section 8).** Nothing is
+built yet; P1 is next. This document mirrors [quake4-port.md](quake4-port.md): measured facts
+first, then the architecture, the phases with their gates, and the decisions.
 
 Sources measured:
 
@@ -129,6 +129,18 @@ offer the calls the game makes.
 - Plan: same split as Quake 4 ([quake4-release-licensing.md](quake4-release-licensing.md)): the
   engine work is DUDE's own GPL code; the game library is built from the SDK in its own repository,
   shipped as a separate free download with the EULA, needing the user's retail Prey.
+- **openPREY** (`github.com/themuffinator/OpenPREY`, created 2026-02, active: last push
+  2026-11-21): a Prey source port on openQ4's engine (Vulkan + OpenGL, Windows / Linux / Steam Deck /
+  macOS). Engine GPL-3; its SDK-derived game library (`src/game`, `src/Prey`, `src/preyengine`) stays
+  under the SDK EULA in the same repository; it keeps a source provenance inventory
+  (`docs/dev/source-provenance.md`, `game-source-provenance.md`). Use it as **inspiration, not a base**
+  (user, 2026-11-21: "we can definitely do better"): its `docs/dev/` write-ups are the best written
+  description of Prey's engine behaviour and are safe to read (`prey-subviews.md`,
+  `prey-screen-effects.md`, `classic-deform-domain-modernization.md`, `retail-prey-decl-audit.md`,
+  `retail-script-parity.md`, `material-constant-registers.md`, `retail-audio-reverb.md`,
+  `savegame-compatibility-policy.md`); its GPL engine code may be ported with credit where it is
+  id-derived or its own work, the same rule as openQ4 for Quake 4. Check a file's provenance entry
+  before porting it; anything that reconstructs Prey's closed engine falls under the next bullet.
 - idTech4A++'s `humanhead/` and `prey/` trees: check the provenance of each file before reading it
   for more than behaviour. Its engine-side Human Head code (beam model, Prey GUI windows, material
   macros) cannot come from the SDK (the SDK has no engine sources), so it is a reconstruction; treat it
@@ -197,12 +209,17 @@ Every count above was measured on 2026-11-21 from the files named at the top: pk
 headers with `unzip`, header diffs with comments stripped, keyword census over the extracted
 `.mtr` files against the keywords `neo/renderer/Material.cpp` accepts. Scratch outputs were not kept.
 
-## 8. Decisions for the user
+## 8. Decisions taken (user, 2026-11-21)
 
-1. **One executable** with a title profile (as Quake 4), or a separate build?
-2. **Game library repository**: a new `dude-prey` repository, like `dude-q4`?
-3. **Default lighting stages**: `shaderFallback` (works with PBR and RT) by default, `shaderLevel3`
-   programs later and opt-in?
-4. **Multiplayer later** (P9), as for Quake 4?
-5. **idTech4A++ Human Head code**: reference for behaviour only, rewritten in our code (the Quake 4
-   rule for decompile-derived sources)?
+1. **One executable** with a title profile (`com_title prey`), as Quake 4.
+2. **Game library in a new `dude-prey` repository**, built from the SDK under its EULA, like
+   `dude-q4`.
+3. **`shaderFallback` stages by default** (they work with PBR, RT and every DUDE path);
+   `shaderLevel3` programs later, opt-in (P9), with a fidelity note.
+4. **Multiplayer later** (P9), as for Quake 4. Meanwhile engine work must not depend on
+   single-player-only call paths (the Quake 4 multiplayer rule).
+5. **Reconstructed Human Head engine code** (idTech4A++ `humanhead/`, or any openPREY file whose
+   provenance points at Prey's binaries): reference for behaviour only, rewritten in our own code.
+
+Also: **openPREY is inspiration, not a base** (section 2). DUDE keeps its own renderer and
+enhancement stack; where openPREY's docs describe retail behaviour, they are a checklist for ours.
