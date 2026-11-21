@@ -106,7 +106,7 @@ void idSoundWorldLocal::Init( idRenderWorld *renderWorld ) {
 	pause44kHz = -1;
 	lastAVI44kHz = 0;
 
-	for ( int i = 0 ; i < SOUND_MAX_CLASSES ; i++ ) {
+	for ( int i = 0 ; i < SOUND_CLASS_SLOTS ; i++ ) {
 		soundClassFade[i].Clear();
 	}
 
@@ -2245,7 +2245,9 @@ to is in Db (sigh), over is in seconds
 =================
 */
 void	idSoundWorldLocal::FadeSoundClasses( const int soundClass, const float to, const float over ) {
-	if ( soundClass < 0 || soundClass >= SOUND_MAX_CLASSES ) {
+	// DUDE: Prey has a fifth class (music)
+	const int numClasses = ( GameTitle::Get().title == GAME_TITLE_PREY ) ? SOUND_CLASS_SLOTS : SOUND_MAX_CLASSES;
+	if ( soundClass < 0 || soundClass >= numClasses ) {
 		common->Error( "idSoundWorldLocal::FadeSoundClasses: bad soundClass %i", soundClass );
 	}
 

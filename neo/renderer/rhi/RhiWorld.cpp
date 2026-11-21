@@ -7855,7 +7855,7 @@ static sceneRowKind_t RB_RHI_SceneLightRow( const sceneGatherCtx_t &ctx, int i, 
 		// (tr_light.cpp), which is exactly a blinking light's off phase; falling back to its static
 		// colour then lit the haze at full strength while the light was off.
 		static float scratchRegs[ SCENE_LIGHT_MAX_REGS ];
-		ls->EvaluateRegisters( scratchRegs, ld->parms.shaderParms, viewDef, ld->parms.referenceSound );
+		ls->EvaluateRegisters( scratchRegs, ld->parms.shaderParms, viewDef, ld->parms.referenceSound, &ld->parms.origin );
 		cregs = scratchRegs;
 	}
 	if ( cregs != NULL ) {						// evaluated (in-view) or constant registers: sum the live stage colours

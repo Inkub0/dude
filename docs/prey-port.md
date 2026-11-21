@@ -1,7 +1,13 @@
 # Prey (2006) on DUDE: recon and plan
 
-Status: **P0 recon done 2026-11-21; the five decisions taken the same day (section 8).** Nothing is
-built yet; P1 is next. This document mirrors [quake4-port.md](quake4-port.md): measured facts
+Status: **P0 recon done 2026-11-21; the five decisions taken the same day (section 8). P1 (title
+profile + boot) built 2026-11-21 (section 3.1); the user ran Prey on GL3 and Vulkan to the menu and
+into `roadhouse` under the null game. P2 started the same day from what that run showed: material,
+particle, sound shader and GUI-script keywords, null-game dressing (sections 3.2-3.5); `roadhouse`
+user-checked "all good" after them, and Doom 3 and Quake 4 smoke runs unchanged. Merged to local
+master 2026-11-21 (`14dfec95`, branches `feat/prey-title-profile` -> `feat/prey-material-keywords`
+-> `feat/prey-decl-pass` -> `feat/prey-nullgame-dressing`). Next: the rest of P2 (`lintDecls`
+gate, beams, PDA, deforms).** This document mirrors [quake4-port.md](quake4-port.md): measured facts
 first, then the architecture, the phases with their gates, and the decisions.
 
 Sources measured:
@@ -165,13 +171,187 @@ offer the calls the game makes.
   `BackgroundImage`) and `.guifragment` includes.
 - **Null game** first (as Quake 4): render every map with dressing before any game code runs.
 
+### 3.1 P1 as built (2026-11-21)
+
+- **Profile** `GAME_TITLE_PREY` in `neo/framework/GameTitle.cpp`, selected by `+set com_title prey`
+  or detected. Human Head kept Doom 3's layout, so most engine-owned asset names are Doom 3's:
+  `textures/bigchars` (`materials/gfx.mtr`), `splashScreen` (`guis/assets/loading/loading.tga`),
+  `guis/assets/white.tga`, cursor and scrollbar art under `guis/assets/` (no `ui/assets/` copy),
+  `fonts` (`fonts/english/fontImage_<pt>.dat`, Doom 3's 20,548-byte format; the GUIs also use
+  `fonts/menu` and `fonts/alien`), `guis/map/loading.gui`, per-map `efxs/<map>.efx`, flat decl
+  folders, sample names with extensions. Overlay font `fonts/menu` (no `fonts/bank`); no-levelshot
+  picture `guis/assets/loading/loading`; full-game files `spherebrain.proc` and
+  `keeperfortress.proc`; window icon from `prey.exe`.
+- **Three new profile fields**, all `NULL` / unchanged for Doom 3 and Quake 4, because Prey's base
+  folder is Doom 3's `base/`:
+  - `gameLibrary` `prey` (`prey.so` / `prey.dll`, the future dude-prey library): without it Prey
+    would load Doom 3's `base.so`. `fs_game base` also maps to it. With no library, the error says
+    to run the null game (no download dialog until dude-prey exists).
+  - `userFolder` `prey`: the per-user save and config folders get a `prey/` subfolder
+    (`~/.local/share/dude/prey/base/`, `~/.config/dude/prey/base/`, and `.../prey/nullgame/` under
+    the null game), so Prey never reads Doom 3's `dude.cfg` or lists its saves. An explicit
+    `fs_savepath` / `fs_configpath` and the co-located `<install>/dude` folder are used as they
+    are; `dudelog.txt` stays in `~/.local/share/dude/`.
+  - `mainScript` `script/prey_main.script` (the SDK's `SCRIPT_DEFAULT`; the entry function
+    `prey_main` is game code): the engine compiles no scripts, it only keys the mod-compat
+    include dedup on it (Doom 3 `script/doom_main.script`, Quake 4 `scripts/main.script`).
+- **Detection**: `probeFile` is now a list, any one matches, and `../` reaches the install folder.
+  Prey's: `../prey.exe ../prey.x86 pak101.pk4`. Prey also matches Doom 3's probe
+  (`base/pak000.pk4`), so a title sharing Doom 3's base folder wins over Doom 3 when its own
+  probe is there. Only `prey.exe` and `pak101.pk4` were seen on a real install; `prey.x86`
+  (Icculus' Linux port) is unverified.
+- **Doom 3-only rules made explicit** (Prey had been taking Doom 3's side of a "not Quake 4"
+  test): gamepad auto-bind (Prey's impulses differ), `com_classicTics` (Prey runs at 60 Hz,
+  `USERCMD_HZ`), the HUD-before-PDA savegame rule.
+- **New game without an intro** (found in the first gate run: New Game left a black screen
+  after `roadhouse` had loaded): after the menu's `startGame`, Doom 3's session shows
+  `guis/intro.gui` until that GUI sends `startGame` back. Prey's `intro.gui` is an empty black
+  desktop that never does, so its engine went straight into the game. Profile field
+  `newGameIntro` (Doom 3 and Quake 4 true, Prey false): Prey exits the menu at once, as the
+  intro's own `startGame` would. Prey's skill choice is `gui::wicked` / `gui::casino`, not
+  Doom 3's `skill`, so `g_skill` stays 0 (P5).
+- **`run-prey.sh`**: `PREYDIR`, then `/mnt/linux-data/Games/Prey`, then Steam libraries
+  (`steamapps/common/Prey`; Prey 2017 shares the folder name and is skipped), then GOG / manual
+  folders; starts `+set com_title prey +set fs_basepath <install> +set fs_game nullgame`.
+- **Boot data checked offline**: every key name in Prey's `default.cfg` is one DUDE knows
+  (it binds Prey-only commands, `_attackalt` and `togglehelp`, which only matter when pressed);
+  `strings/english001.lang` loads by the language prefix rule; the menu's portal models use plain
+  Doom 3 material stages.
+- **GUIs, P1 stand-ins (Prey title only)** in `neo/ui/Window.cpp`: Prey's window types
+  (`buttonDef` 285 uses, `creditDef` 169, `keyDef` 104, `tabDef` 51, `bindKeyDef` 40,
+  `superWindowDef` 37, `tabContainerDef` 14, `splineDef` 1) parse as plain `windowDef`s; event
+  blocks a window does not have (`onTabActivate` 80, `onStartup` 11, `onSliderChange` 2,
+  `onMaxChars` 1) are skipped whole; an unknown property keeps its whole comma-separated value
+  (`margins 25, 25, 7, 0`). Doom 3's parser would read each of these as one-token variables and
+  lose its place. Each case is printed once per name (`GUI <file>: Prey ...`).
+  `tools/prey/prey_gui_census.py` lists them all offline with idParser's preprocessing
+  (`#include` of the 39 `.guifragment` files, `#define` with continued lines, `#if`).
+- **What the main menu still lacks (P4)**: the Prey window types' own drawing and behaviour
+  (button edge art `leftMat`/`middleMat`/`rightMat` and hover art, `superWindowDef` frames with
+  corners and edges, tab containers showing one page, credit scrolling along splines, key-bind
+  windows), the skipped events, the script commands `resetCapture` (4 uses) and `inc` (6), and
+  `listDef focusColor`. Until then buttons show their text without their art, and every tab page
+  of a tab container draws at once.
+
+### 3.2 P2 started: material keywords (2026-11-21)
+
+Found in the first map run (`roadhouse` under the null game drew only a few floating quads):
+Doom 3's material parser defaults the whole material on the first keyword it does not know, and
+nearly every Prey material has one, usually on its first line (`matter_metal` in 1,799
+materials, `glowStage` in 1,026, `decal_alphatest_macro` 163, `scopeView` 363, ...). Census
+over all 5,858 Prey materials with `tools/quake4/q4_material_census.py`. Prey title only, in
+`neo/renderer/Material.cpp`:
+
+- **Surface types**: `matter_*`, `glass_macro`, `wallwalk`, `forcefield`, `pipe`, `spirit` store
+  Prey's own numbers (SDK `surfTypes_t`: Doom 3's first eight, then tile 8, wallwalk 9,
+  altmetal 10, forcefield 11, pipe 12, spirit 13), which the Prey game library reads back.
+  Their content bits (`CONTENTS_FORCEFIELD`, hunter clip) come with P3's renumbered bits.
+- **Macros**: `decal_alphatest_macro` and `scorch_macro` as Doom 3's `DECAL_MACRO`;
+  `skybox_macro` = no fragments, opaque, no overlays, no shadows; `overlay_macro` a no-op.
+- **Stages**: `shaderLevel1-3` stages dropped and `shaderFallback1-3` kept (decision 3; every
+  material pairs level N with fallback N, never two fallback levels; 20 materials have level
+  stages only, e.g. `fodder_frozen`, so those extra effects are missing until P9).
+  `scopeView`, `shuttleView`, `spiritWalk` stages dropped (views the game library brings, P3/P5);
+  `notScopeView`, `notSpiritWalk` kept. `glowStage` stages draw as ordinary stages (no glow
+  overlay yet). `highres`, `specularExp`, `fragmentParm`, `skipClip`, `lightWholeMesh`,
+  `directPortal`, `skyboxPortal`, `hunterClip`, `detail`: parsed past, reported once.
+- **Any other unknown keyword, every title**: cvar `decl_skipUnknown` (user, 2026-11-21:
+  "All titles, opt-in cvar"; first built as `r_materialSkipUnknown`, widened to every decl parser
+  touched here before release). 0 (default) keeps the retail rule: the whole decl is defaulted (a
+  material draws nothing). 1 skips the keyword and its values (to the end of the line, and on
+  past a trailing comma) and keeps the rest; content retail left blank can then show, a fidelity
+  change, hence opt-in. Either way one warning per occurrence names the keyword, the decl, its
+  file and line, and what was done ("SKIPPED" / "the WHOLE MATERIAL IS DEFAULTED"). Applies to
+  decls parsed after the change (`reloadDecls`). Left in Prey's materials after this pass: 9
+  keywords in one material each (test, editor and profiling materials, `animbump_junk`), plus
+  the image programs `intensity` and `missiles`.
+
+- **`texgen screen`** (543 stages, 131 of them outside dropped view stages): Doom 3's parser
+  rejects it and defaults the material, which blanked every character with a scope-view stage
+  (girlfriend, Paul, Ted, the yuppie bodies, eyes, hunters, the rifle). Prey: `TG_SCREEN`, which
+  the GL3/Vulkan backend draws.
+- **`distance` expression term** (~600 lines in 19 files: near/far stage choices, distance fades,
+  coronas, dissolves): Prey's `EXP_REG_DISTANCE`, fed by its renderer through a 13th entity
+  shader parm. DUDE cannot add that parm (`renderEntity_t` is frozen by the Doom 3 game
+  interface), so `EXP_REG_DISTANCE` is filled from an optional origin `EvaluateRegisters` now
+  takes: the entity's origin for surfaces, the light's for lights (as idTech4A++ reconstructs
+  it), 0 where no origin is given (RT emissive tables, constant folding). World area surfaces
+  measure from the map origin, as an origin-based rule must.
+- **An unknown texGen or expression term** blanks a material just as an unknown keyword does;
+  both now follow `decl_skipUnknown` with the same warning (skip mode: the texGen is ignored, the
+  term reads as 0, an unknown table's `[index]` with it).
+
+### 3.3 Particles (2026-11-21)
+
+Found in the third map run: black squares near `roadhouse`'s slot machine
+(`roadhouselightsmoke2`, two `func_emitter`s). 781 of Prey's 783 particle decls start with
+`bounds <6 numbers>`, which Doom 3's parser answers with "bad token" and the default particle
+(squares of `_default`); an unknown stage keyword does the same less directly (the lexer's error
+flag stops the stage, the rest of it then fails at the particle's level). Prey title only, in
+`neo/framework/DeclParticle.cpp`:
+
+- `bounds`: read and dropped; DUDE computes the bounds from the stages, as Doom 3 does.
+- `lowSkippable 1` (150 stages): read; DUDE draws every stage (Prey leaves these out at low
+  particle detail).
+- `with <x>` after a value range (`size 5.5 to 26.5 with 0.3`, 192 uses): Prey's random spread
+  of that value (`idParticleParm::randomp` in its SDK). Read and ignored for now: adding the field
+  would change `idParticleParm`, part of the frozen Doom 3 game interface, so Prey's particles
+  are less varied until the spread has a home outside it (fidelity note).
+- Unknown keywords, every title: `decl_skipUnknown` as for materials, with the same warning
+  (the lexer adds the file and line). Only `particles/examples.prt` (an inline-material test)
+  has any left.
+
+### 3.4 Sound shaders and GUI scripts (2026-11-21)
+
+- **Sound shaders**: about 1,300 of Prey's shaders hit a keyword Doom 3's parser rejects, and the
+  whole shader then plays the default sound. Prey title only, `neo/sound/snd_shader.cpp`:
+  `soundclass` takes Prey's names (SDK `SOUNDCLASS_*`: `SC_VOICEDUCKER` 1, `SC_SPIRIT` 2,
+  `SC_VOICE` 3, `SC_MUSIC` 4; 823 uses) and Prey's fifth class (the mixer keeps
+  `SOUND_CLASS_SLOTS` 5 internally; the game-facing `SOUND_MAX_CLASSES` stays 4 and Doom 3 /
+  Quake 4 shaders are still held to it). `noReverb`, `noPortalFlow`, `omniWhenClose`, `jawFlap`
+  read, not acted on yet; `subtitle*` and `bleep` read past (subtitles and profanity bleeps, P4);
+  `if (...)` (one shader, unfinished in retail by its own comment) read past, every sample kept.
+  Unknown keywords, every title: `decl_skipUnknown`, with the same warning.
+- **GUI scripts** (`neo/ui/GuiScript.cpp`, Prey title only): `inc <var> [amount]` (the roadhouse
+  card and slot games count bets with it) and `resetCapture <window>` (releases the mouse capture
+  under that window, `idWindow::ResetChildCapture`). Elsewhere both stay unknown, as in retail.
+- **Shared code**: `framework/DeclLenient.h` (engine-only) holds `decl_skipUnknown` and the
+  value skipper the material, particle and sound shader parsers use.
+- **Still listed for P4**: the jukebox's `shear 0, "gui::amplitude"` (an expression where Doom 3
+  reads a number; the shear stays 0) and the credits' parenthesised values (the credits page).
+
+### 3.5 Null-game dressing (2026-11-21)
+
+Found in the fifth map run (`roadhouse` bathroom: a stall missing, its posters and decals
+floating; characters without heads). `neo/nullgame/NullGameDressing.cpp`, Prey title only (the
+null game reads `com_title`):
+
+- **`"inline" "1"` statics** (the stall partitions `func_static_566` ... `602`, 8 brushes each):
+  Doom 3's dmap merges inline statics into the world and its game hides them, so the dressing
+  skipped them. Prey's dmap keeps an `inline 1` static's own `.proc` model, and its game draws
+  it as a render entity on the world with a clip model and no game entity
+  (`hhGameLocal::InhibitEntitySpawn`); other `inline` values were merged. The dressing now draws
+  `inline 1` statics (unless `neverInline`).
+- **Heads**: Prey names the head's model in `model_head` (Doom 3: `def_head`), at `head_joint`
+  (`neck`) plus `head_offset`, on the body's axis, wearing the body's skin (its SDK's
+  `idActor::SetupHead`). All four roadhouse characters resolve; the hunters' heads are part of
+  their body mesh. Prey's head `scale` (a `DEFORMTYPE_SCALE` deform) waits for the deforms (P3).
+- **Head orientation** (sixth run: Chuck's and Dalton's heads faced backwards): Doom 3's and
+  Prey's `idActor::Spawn` put the body on its `ik_pose` frame before `SetupHead` binds the head
+  to the joint with orientation, so the head turns with the joint from there: head axis =
+  (joint on `ik_pose`)^T x (joint on the shown frame) x body axis. The dressing had used the
+  body axis alone, which is right only when the shown frame keeps the `ik_pose` neck. Measured
+  offline on `dalton.md5mesh`: `rh_idle_chuck` turns the neck 153.7 degrees from `ik_pose`,
+  `rh_idle_dalton` 156.5, plain `d_idle` 0.8. Applied to Doom 3's dressing as well (same game
+  rule; no change where the shown frame keeps the neck); Quake 4 keeps its joint-orientation rule.
+
 ## 4. Phases, gates, estimates
 
 | # | Phase | Scope | Gate | Est. (person-weeks) |
 |---|---|---|---|---|
 | P0 | **Recon** | this document | user reads it, takes section 8's decisions | done |
-| P1 | **Title profile + boot** | `com_title prey`, `run-prey.sh`, null game, fonts, `default.cfg` | Prey's console and main menu draw on GL3 and VK | 1 |
-| P2 | **Decls and materials** | material keywords, macros, shader levels (fallback default), view filters, `hhDeclBeam`, PDA, sound shader flags, `lintDecls` | `lintDecls` reports 0 failures except listed retail quirks; Doom 3 unchanged | 2 |
+| P1 | **Title profile + boot** (built 2026-11-21; Prey side user-checked; section 3.1) | `com_title prey`, `run-prey.sh`, null game, fonts, `default.cfg` | Prey's console and main menu draw on GL3 and VK | 1 |
+| P2 | **Decls and materials** (started 2026-11-21, sections 3.2-3.5) | material keywords, macros, shader levels (fallback default), view filters, `hhDeclBeam`, PDA, sound shader flags, `lintDecls` | `lintDecls` reports 0 failures except listed retail quirks; Doom 3 unchanged | 2 |
 | P3 | **World and renderer** | content bits, deforms, game portals (render + visibility), portal skybox, spirit visibility, beams, null-game dressing | null game renders all 27 SP maps on GL3 and VK; user screenshots of `roadhouse` and a portal map | 4-6 |
 | P4 | **GUI and sound** | Prey window types, `.guifragment`, subtitles, ducking, spirit-walk effect | main menu and HUD GUIs navigable; sound plays with subtitles | 2 |
 | P5 | **Game library** | separate repo, build script, facades for API 7 + additions, `AppendMap`, ASAN pass | `roadhouse` playable through to `salvage`: spawn, HUD, weapons, AI, scripts, wall-walk, portals, deathwalk, save and load | 5-7 |

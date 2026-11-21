@@ -366,6 +366,42 @@ bool PoseModel( idRenderModel *model, const char *animFile, const idVec3 &offset
 
 /*
 ================
+JointAxisOnFrame0
+
+Model-space rotation of one joint on frame 0 of animFile, or in the bind pose without one: the
+joint's local rotations from it up to the root, as PoseModel chains them.
+================
+*/
+idMat3 JointAxisOnFrame0( idRenderModel *model, const char *animFile, int joint ) {
+	const int numJoints = model->NumJoints();
+	const idMD5Joint *md5Joints = model->GetJoints();
+	const idJointQuat *defaultPose = model->GetDefaultPose();
+	if ( joint < 0 || joint >= numJoints || md5Joints == NULL || defaultPose == NULL ) {
+		return mat3_identity;
+	}
+	idList<idJointQuat> pose;
+	pose.SetNum( numJoints );
+	for ( int i = 0; i < numJoints; i++ ) {
+		pose[i] = defaultPose[i];
+	}
+	if ( animFile != NULL && animFile[0] != '\0' ) {
+		idBounds unused;
+		unused.Clear();
+		if ( !LoadAnimFrame0( animFile, model, pose.Ptr(), unused ) ) {
+			for ( int i = 0; i < numJoints; i++ ) {
+				pose[i] = defaultPose[i];
+			}
+		}
+	}
+	idMat3 axis = pose[joint].q.ToMat3();
+	for ( const idMD5Joint *parent = md5Joints[joint].parent; parent != NULL; parent = parent->parent ) {
+		axis = axis * pose[ parent - md5Joints ].q.ToMat3();
+	}
+	return axis;
+}
+
+/*
+================
 AnimFileFor
 
 The animation an entity shows when it spawns: its "anim" key (func_animate), else idle,
@@ -546,7 +582,11 @@ void AddModel( idRenderWorld *rw, int entityNum, const idDict &args, const idMat
 	// body's axis, as a fresh entity with only sound keys. Quake 4: "override_head" or
 	// "def_head" names an entity def spawned as the head (its "model", skin, colour), at
 	// "joint_head", bound with the joint's orientation.
-	const char *headName = quake4 ? args.GetString( "override_head", args.GetString( "def_head" ) ) : args.GetString( "def_head" );
+	// Prey (its SDK's idActor::SetupHead): "model_head" names the head's model, at "head_joint"
+	// plus "head_offset", on the body's axis, wearing the body's skin.
+	const bool prey = idStr::Icmp( cvarSystem->GetCVarString( "com_title" ), "prey" ) == 0;
+	const char *headName = quake4 ? args.GetString( "override_head", args.GetString( "def_head" ) )
+						 : prey ? args.GetString( "model_head" ) : args.GetString( "def_head" );
 	if ( headName[0] == '\0' || re.joints == NULL ) {
 		return;
 	}
@@ -583,7 +623,22 @@ void AddModel( idRenderWorld *rw, int entityNum, const idDict &args, const idMat
 	ParseRenderEntityParms( headArgs, haveHeadDef ? &headModelDef : NULL, head, counts, gameTime );
 	// re.origin already carries offsetModel; the joints are model-space
 	head.origin = re.origin + re.joints[joint].ToVec3() * re.axis;
-	head.axis = quake4 ? re.joints[joint].ToMat3() * re.axis : re.axis;
+	if ( quake4 ) {
+		head.axis = re.joints[joint].ToMat3() * re.axis;
+	} else {
+		// Doom 3 and Prey (idActor::Spawn, SetupHead): the body stands on its "ik_pose" frame
+		// (the bind pose without one) when the head is bound to the joint with orientation, so
+		// from there the head turns with the joint. A body posed on an anim that turns its neck
+		// (Prey's rh_idle_chuck, about 154 degrees) needs that turn, or the head faces away.
+		const idMat3 bindAxis = JointAxisOnFrame0( model, def.anims.GetString( "ik_pose", "" ), joint );
+		head.axis = bindAxis.Transpose() * re.joints[joint].ToMat3() * re.axis;
+	}
+	if ( prey ) {
+		head.origin += args.GetVector( "head_offset" ) * re.axis;
+		if ( head.customSkin == NULL ) {
+			head.customSkin = re.customSkin;
+		}
+	}
 
 	// Quake 4 drives the head's listed joints from the body (idAFAttachment::InitCopyJoints /
 	// CopyJointsFromBody): "copy_joint*" on the head names a head joint; it takes the body
@@ -741,6 +796,7 @@ void NullGameDressing::Spawn( const idMapFile &mapFile, idRenderWorld *rw, int g
 	memset( &counts, 0, sizeof( counts ) );
 	// a game library cannot ask GameTitle; the resolved title is in com_title
 	const bool quake4 = idStr::Icmp( cvarSystem->GetCVarString( "com_title" ), "quake4" ) == 0;
+	const bool prey = idStr::Icmp( cvarSystem->GetCVarString( "com_title" ), "prey" ) == 0;
 	const bool inlineAllStatics = mapFile.GetEntity( 0 )->epairs.GetBool( "inlineAllStatics" );
 
 	for ( int i = 1; i < mapFile.GetNumEntities(); i++ ) {		// 0 is worldspawn
@@ -786,7 +842,12 @@ void NullGameDressing::Spawn( const idMapFile &mapFile, idRenderWorld *rw, int g
 			continue;
 		}
 		if ( idStr::Icmp( spawnclass, "idStaticEntity" ) == 0 && ( args.GetBool( "inline" ) || inlineAllStatics ) ) {
-			continue;
+			// Prey: "inline" "1" keeps the static's own .proc model, which the game draws as a
+			// world render entity (its SDK's hhGameLocal::InhibitEntitySpawn); other values were
+			// merged into the world by dmap
+			if ( !( prey && args.GetInt( "inline" ) == 1 && !args.GetBool( "neverInline" ) ) ) {
+				continue;
+			}
 		}
 
 		const idMaterial *lightShader = NULL;

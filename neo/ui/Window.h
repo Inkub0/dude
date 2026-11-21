@@ -225,6 +225,7 @@ public:
 	idWindow *SetFocus(idWindow *w, bool scripts = true);
 
 	idWindow *SetCapture(idWindow *w);
+	void ResetChildCapture( void );		// DUDE: Prey's resetCapture script command
 	void SetParent(idWindow *w);
 	void SetFlag(unsigned int f);
 	void ClearFlag(unsigned int f);

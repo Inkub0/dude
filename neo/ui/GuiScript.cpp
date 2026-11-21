@@ -35,6 +35,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "ui/UserInterfaceLocal.h"
 
 #include "ui/GuiScript.h"
+#include "framework/GameTitle.h"
 
 /*
 =========================
@@ -78,6 +79,42 @@ void Script_Set(idWindow *window, idList<idGSWinVar> *src) {
 	}
 	(*src)[0].var->Set((*src)[1].var->c_str());
 	(*src)[0].var->SetEval(false);
+}
+
+/*
+=========================
+Script_Inc
+
+DUDE: Prey (2006) - inc <var> [amount]: adds amount (default 1) to a numeric variable, a gui::
+state value included (the roadhouse card and slot games count bets with it).
+=========================
+*/
+void Script_Inc(idWindow *window, idList<idGSWinVar> *src) {
+	const float amount = ( src->Num() > 1 ) ? atof( (*src)[1].var->c_str() ) : 1.0f;
+	const float value = atof( (*src)[0].var->c_str() ) + amount;
+	if ( value == (float)(int)value ) {
+		(*src)[0].var->Set( va( "%d", (int)value ) );
+	} else {
+		(*src)[0].var->Set( va( "%g", value ) );
+	}
+	(*src)[0].var->SetEval( false );
+}
+
+/*
+=========================
+Script_ResetCapture
+
+DUDE: Prey (2006) - resetCapture <window>: see idWindow::ResetChildCapture.
+=========================
+*/
+void Script_ResetCapture(idWindow *window, idList<idGSWinVar> *src) {
+	idWinStr *parm = dynamic_cast<idWinStr*>((*src)[0].var);
+	if (parm) {
+		drawWin_t *win = window->GetGui()->GetDesktop()->FindChildByName(*parm);
+		if (win && win->win) {
+			win->win->ResetChildCapture();
+		}
+	}
 }
 
 /*
@@ -408,7 +445,10 @@ guiCommandDef_t commandList[] = {
 	{ "consoleCmd", Script_ConsoleCmd, 1, 999 },
 	{ "resetVideo", Script_ResetVideo, 1, 1 },
 	{ "nonInteractive", Script_NonInteractive, 1, 1 },
-	{ "setLightColor", Script_SetLightColor, 1, 1 }
+	{ "setLightColor", Script_SetLightColor, 1, 1 },
+	// DUDE: Prey (2006), accepted for the Prey title only (idGuiScript::Parse)
+	{ "inc", Script_Inc, 1, 2 },
+	{ "resetCapture", Script_ResetCapture, 1, 1 }
 };
 
 int	scriptCommandCount = sizeof(commandList) / sizeof(guiCommandDef_t);
@@ -520,6 +560,11 @@ bool idGuiScript::Parse(idParser *src) {
 		}
 	}
 
+	// DUDE: Prey's commands are Prey's; elsewhere they stay unknown, as in retail
+	if ( ( handler == &Script_Inc || handler == &Script_ResetCapture ) && GameTitle::Get().title != GAME_TITLE_PREY ) {
+		handler = NULL;
+	}
+
 	if (handler == NULL) {
 		src->Error("Unknown script call %s", token.c_str());
 	}
@@ -591,7 +636,7 @@ idGuiScriptList::FixupParms
 =========================
 */
 void idGuiScript::FixupParms(idWindow *win) {
-	if (handler == &Script_Set) {
+	if (handler == &Script_Set || handler == &Script_Inc) {		// DUDE: inc names its variable as set does
 		bool precacheBackground = false;
 		bool precacheSounds = false;
 		idWinStr *str = dynamic_cast<idWinStr*>(parms[0].var);

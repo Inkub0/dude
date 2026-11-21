@@ -47,6 +47,104 @@ If you have questions concerning this license or the applicable additional terms
 #include "tools/guied/GEWindowWrapper.h"
 
 #include "ui/Window.h"
+#include "framework/GameTitle.h"
+
+/*
+================
+DUDE: Prey (2006) GUIs under DUDE's parser (docs/prey-port.md P1; the real window types are P4)
+
+Prey's GUIs use window types DUDE does not have yet (buttonDef, superWindowDef, ...), event
+blocks of those types (onTabActivate, onSliderChange, ...) and comma-separated values on
+their properties. Doom 3's parser would read each of these as one-token user variables and
+lose its place, so for the Prey title only: Prey's window types parse as plain windowDefs,
+unknown "onSomething { ... }" blocks are skipped, and an unknown property keeps its whole
+comma-separated value. Each case is reported once per name; tools/prey/prey_gui_census.py
+lists every one offline. Doom 3 and Quake 4 parse exactly as before.
+================
+*/
+static bool Gui_IsPreyTitle( void ) {
+	return GameTitle::Get().title == GAME_TITLE_PREY;
+}
+
+// Prey window types drawn as windowDefs until P4 implements them
+static const char *preyStandInWindowTypes[] = {
+	"buttonDef", "superWindowDef", "tabContainerDef", "tabDef", "creditDef", "splineDef", "keyDef", "bindKeyDef"
+};
+static const int NUM_PREY_STANDIN_WINDOW_TYPES = sizeof( preyStandInWindowTypes ) / sizeof( preyStandInWindowTypes[0] );
+
+static bool Gui_PreyStandInWindowType( const char *token, const idUserInterfaceLocal *gui ) {
+	static bool reported[NUM_PREY_STANDIN_WINDOW_TYPES];
+	if ( !Gui_IsPreyTitle() ) {
+		return false;
+	}
+	for ( int i = 0; i < NUM_PREY_STANDIN_WINDOW_TYPES; i++ ) {
+		if ( idStr::Icmp( token, preyStandInWindowTypes[i] ) == 0 ) {
+			if ( !reported[i] ) {
+				reported[i] = true;
+				common->Printf( "GUI %s: Prey window type '%s' drawn as a windowDef (docs/prey-port.md P4)\n",
+					gui != NULL ? gui->GetSourceFile() : "?", preyStandInWindowTypes[i] );
+			}
+			return true;
+		}
+	}
+	return false;
+}
+
+// An event block this window type does not know ("onTabActivate { ... }"): skipped whole
+static bool Gui_SkipPreyEventBlock( const char *token, idParser *src, const idUserInterfaceLocal *gui ) {
+	static idStrList reported;
+	if ( !Gui_IsPreyTitle() || idStr::Icmpn( token, "on", 2 ) != 0 ) {
+		return false;
+	}
+	idToken brace;
+	if ( !src->ReadToken( &brace ) ) {
+		return false;
+	}
+	if ( brace != "{" ) {
+		src->UnreadToken( &brace );
+		return false;
+	}
+	src->SkipBracedSection( false );
+	idStr name = token;
+	name.ToLower();
+	if ( reported.FindIndex( name ) < 0 ) {
+		reported.Append( name );
+		common->Printf( "GUI %s: Prey event '%s' not implemented, its script is skipped (docs/prey-port.md P4)\n",
+			gui != NULL ? gui->GetSourceFile() : "?", token );
+	}
+	return true;
+}
+
+// Appends the ", value, value" that follows an unknown property's first value: "margins 25, 25, 7, 0"
+static void Gui_ReadPreyValueList( idParser *src, idStr &value, const char *name, const idUserInterfaceLocal *gui ) {
+	static idStrList reported;
+	if ( !Gui_IsPreyTitle() ) {
+		return;
+	}
+	bool isList = false;
+	idToken tok;
+	while ( src->ReadToken( &tok ) ) {
+		if ( tok != "," ) {
+			src->UnreadToken( &tok );
+			break;
+		}
+		if ( !src->ReadToken( &tok ) ) {
+			break;
+		}
+		idStr item = tok;
+		if ( tok == "-" && src->ReadToken( &tok ) ) {	// the lexer splits a negative number
+			item += tok;
+		}
+		value += " ";
+		value += item;
+		isList = true;
+	}
+	if ( isList && reported.FindIndex( name ) < 0 ) {
+		reported.Append( name );
+		common->Printf( "GUI %s: Prey property '%s' (a value list) kept as an unused variable (docs/prey-port.md P4)\n",
+			gui != NULL ? gui->GetSourceFile() : "?", name );
+	}
+}
 
 bool idWindow::registerIsTemporary[MAX_EXPRESSION_REGISTERS];		// statics to assist during parsing
 //float idWindow::shaderRegisters[MAX_EXPRESSION_REGISTERS];
@@ -588,6 +686,26 @@ idWindow *idWindow::SetCapture(idWindow *w) {
 	w->GainCapture();
 	gui->GetDesktop()->captureChild = w;
 	return last;
+}
+
+/*
+================
+idWindow::ResetChildCapture
+
+DUDE: Prey's "resetCapture <window>": the child of that window holding the mouse capture loses
+it, so the button last pressed stops getting mouse-exit events (Prey's main menu comment).
+================
+*/
+void idWindow::ResetChildCapture( void ) {
+	idWindow *desktop = gui->GetDesktop();
+	for ( int i = 0; i < children.Num(); i++ ) {
+		if ( children[i]->flags & WIN_CAPTURE ) {
+			children[i]->LoseCapture();
+			if ( desktop != NULL && desktop->captureChild == children[i] ) {
+				desktop->captureChild = NULL;
+			}
+		}
+	}
 }
 
 /*
@@ -2288,6 +2406,24 @@ bool idWindow::ParseRegEntry(const char *name, idParser *src) {
 	idWinFloat *varf;
 	idWinStr *vars;
 	if (src->ReadToken(&tok)) {
+		// DUDE: Prey only - a value list ("margins 25, 25, 7, 0") or a negative number, which the
+		// lexer splits in two, stays one string variable
+		idStr list = tok;
+		if ( tok == "-" && Gui_IsPreyTitle() && src->ReadToken( &tok ) ) {
+			list += tok;
+		}
+		Gui_ReadPreyValueList( src, list, work, gui );
+		if ( list != tok ) {
+			if ( var ) {
+				var->Set( list );
+			} else {
+				vars = new idWinStr();
+				*vars = list;
+				vars->SetName( work );
+				definedVars.Append( vars );
+			}
+			return true;
+		}
 		if (var) {
 			var->Set(tok);
 			return true;
@@ -2379,7 +2515,7 @@ bool idWindow::Parse( idParser *src, bool rebuild) {
 		// track what was parsed so we can maintain it for the guieditor
 		src->SetMarker ( );
 
-		if ( token == "windowDef" || token == "animationDef" ) {
+		if ( token == "windowDef" || token == "animationDef" || Gui_PreyStandInWindowType( token, gui ) ) {
 			if (token == "animationDef") {
 				visible = false;
 				rect = idRectangle(0,0,0,0);
@@ -2739,6 +2875,9 @@ bool idWindow::Parse( idParser *src, bool rebuild) {
 				rvGEWindowWrapper::GetWrapper ( this )->SetStateKey ( token, str, false );
 			}
 #endif
+		}
+		else if ( Gui_SkipPreyEventBlock( token, src, gui ) ) {
+			// DUDE: a Prey event block this window does not have (P4)
 		}
 		else {
 			ParseRegEntry(token, src);

@@ -433,9 +433,12 @@ their demos all assume 60 Hz). Returns whether the map runs at 62.5 Hz.
 */
 bool Com_LatchGameTicRate( bool wantClassic, bool multiplayer ) {
 	const char *why = NULL;
+	idStr titleWhy;
 	if ( wantClassic ) {
-		if ( GameTitle::Get().title == GAME_TITLE_QUAKE4 ) {
-			why = "Quake 4 runs at 60 Hz";
+		if ( GameTitle::Get().title != GAME_TITLE_DOOM3 ) {
+			// Quake 4's and Prey's game code are built around 60 Hz (Prey SDK USERCMD_HZ)
+			titleWhy = va( "%s runs at 60 Hz", GameTitle::Get().displayName );
+			why = titleWhy.c_str();
 		} else if ( multiplayer ) {
 			why = "multiplayer runs at 60 Hz";
 		} else if ( !com_gameTicRateAware ) {
@@ -1464,8 +1467,8 @@ static idCVar in_gamepadAutoBind( "in_gamepadAutoBind", "1", CVAR_BOOL | CVAR_AR
 	"1 = at startup, load the default gamepad layout (gamepad.cfg / gamepad-d3xp.cfg) if no gamepad button is bound; turns itself off afterwards" );
 
 static void Com_AutoBindGamepad( void ) {
-	if ( !in_gamepadAutoBind.GetBool() || GameTitle::Get().title == GAME_TITLE_QUAKE4 ) {
-		return;		// Quake 4's impulses differ and no default layout ships for it
+	if ( !in_gamepadAutoBind.GetBool() || GameTitle::Get().title != GAME_TITLE_DOOM3 ) {
+		return;		// Quake 4's and Prey's impulses differ and no default layout ships for them
 	}
 	// Resurrection of Evil, the Lost Mission and mods built on them number their weapons differently
 	const char *game = cvarSystem->GetCVarString( "fs_game" );
@@ -3643,8 +3646,10 @@ void idCommonLocal::LoadGameDLL( void ) {
 	GetGameAPI_t	GetGameAPI;
 
 	// DUDE: the base game library is named after the active title's base folder
-	// (base.so for Doom 3, q4base.so for Quake 4) - see GameTitle
+	// (base.so for Doom 3, q4base.so for Quake 4) or its own library name (prey.so for
+	// Prey, whose base folder is Doom 3's) - see GameTitle
 	const gameTitleProfile_t &title = GameTitle::Get();
+	const char *baseLibrary = GameTitle::BaseGameLibrary();
 
 	// DUDE: a title whose game library may only run with the full game (Quake 4's SDK licence)
 	// stops here on a demo or incomplete install, before any game library is loaded
@@ -3660,7 +3665,8 @@ void idCommonLocal::LoadGameDLL( void ) {
 	// title's own library speaks Quake 4's (quake4/GameLoaderQ4.h)
 	const bool nullGame = idStr::Icmp( fs_game, GAME_NULL_LIBRARY ) == 0;
 
-	sys->DLL_GetFileName(fs_game, dll, sizeof(dll));
+	// fs_game names the library, except the base game's own folder, whose library the title names
+	sys->DLL_GetFileName( idStr::Icmp( fs_game, title.baseGameDir ) == 0 ? baseLibrary : fs_game, dll, sizeof(dll) );
 
 	bool registryAsked = false;	// the registry library was offered already (Windows)
 #if defined(_WIN32)
@@ -3713,7 +3719,7 @@ void idCommonLocal::LoadGameDLL( void ) {
 		}
 
 		if ( !gameDLL ) {
-			sys->DLL_GetFileName(title.baseGameDir, dll, sizeof(dll));
+			sys->DLL_GetFileName(baseLibrary, dll, sizeof(dll));
 			LoadGameDLLbyName(dll, title.baseGameDir, s);
 		}
 

@@ -29,12 +29,15 @@ void *GLimp_GetSDLWindow( void );	// renderer/tr_local.h
 #endif
 
 idCVar com_title( "com_title", "", CVAR_SYSTEM | CVAR_INIT,
-	"game title to run, chosen at startup: doom3, quake4 (empty = detect from fs_basepath)" );
+	"game title to run, chosen at startup: doom3, quake4, prey (empty = detect from fs_basepath)" );
 
 static const gameTitleProfile_t titleProfiles[GAME_TITLE_COUNT] = {
 	{
 		GAME_TITLE_DOOM3, "doom3", "DOOM 3",
 		"base", "pak000.pk4",
+		NULL,							// gameLibrary: base.so
+		NULL,							// userFolder
+		"script/doom_main.script",		// mainScript
 		true,							// doom3Layout
 		false,							// recursiveDeclFolders: Doom 3 keeps its flat scan
 		false,							// entityFilters
@@ -58,10 +61,14 @@ static const gameTitleProfile_t titleProfiles[GAME_TITLE_COUNT] = {
 		1.0f,							// defaultBrightness
 		NULL,							// iconExe: the built-in Doom 3 icon
 		false,							// splashEdgeFill: black bars beside the splash
+		true,							// newGameIntro: guis/intro.gui
 	},
 	{
 		GAME_TITLE_QUAKE4, "quake4", "Quake 4",
 		"q4base", "pak001.pk4",
+		NULL,							// gameLibrary: q4base.so
+		NULL,							// userFolder
+		"scripts/main.script",			// mainScript (Quake 4 SDK Game.h)
 		false,							// doom3Layout
 		true,							// recursiveDeclFolders: 34 of 96 .mtr files live in subfolders
 		true,							// entityFilters: process1 and storage1 each hold a "first" and a "second" level
@@ -91,6 +98,47 @@ static const gameTitleProfile_t titleProfiles[GAME_TITLE_COUNT] = {
 		1.2f,							// defaultBrightness: retail Quake4.exe r_brightness "1.2"
 		"Quake4.exe",					// iconExe: Steam and GOG installs ship it next to q4base/ (GitHub #19)
 		true,							// splashEdgeFill: the splash's dark olive edges fill the bars
+		true,							// newGameIntro: as before (guis/intro.gui)
+	},
+	{
+		// Prey (2006), docs/prey-port.md. Human Head kept Doom 3's folder and asset layout:
+		// base/, textures/bigchars, guis/assets/, fonts/<lang>/fontImage_<pt>.dat,
+		// guis/map/loading.gui, per-map efxs/<map>.efx, flat decl folders.
+		GAME_TITLE_PREY, "prey", "Prey",
+		// probeFile: base/pak000.pk4 is Doom 3's probe too. The Windows executable next to base/
+		// (retail, Steam), the Linux one (Icculus' port), or the 1.8 GB texture pak of this
+		// install - none of them is in a Doom 3 or Quake 4 install
+		"base", "../prey.exe ../prey.x86 pak101.pk4",
+		"prey",							// gameLibrary: prey.so / prey.dll (docs/prey-port.md P5, dude-prey), never Doom 3's base.so
+		"prey",							// userFolder: ~/.local/share/dude/prey/base/, ~/.config/dude/prey/base/
+		"script/prey_main.script",		// mainScript (Prey SDK Game.h: SCRIPT_DEFAULT, SCRIPT_DEFAULTFUNC prey_main)
+		false,							// doom3Layout: no d3xp/ or demo/
+		false,							// recursiveDeclFolders: all 90 .mtr, .sndshd, .def, ... files are flat
+		false,							// entityFilters
+		1.0f,							// soundUnitsToMeters: P2 checks the sound shaders (only 2 of 181 set a distance)
+		false,							// bareSampleNames: every sample name has its extension
+		NULL,							// voLanguagePrefix
+		NULL,							// reverbPresets: efxs/<map>.efx, as Doom 3
+		"textures/bigchars",			// materials/gfx.mtr, as Doom 3
+		"splashScreen",					// materials/gfx.mtr "splashscreen": guis/assets/loading/loading.tga
+		"guis/assets/white.tga",
+		"guis/assets/",					// guicursor_arrow/hand, scrollbarv, scrollbar_thumb (no ui/assets/ copy)
+		"guis/assets/",
+		"fonts",						// fonts/english/fontImage_<pt>.dat (menu/ and alien/ are the GUIs' own)
+		"fonts/menu",					// no fonts/bank: the menu face is the closest condensed one
+		"guis/map/loading.gui",
+		"guis/assets/loading/loading",	// the generic loading picture (also the splash)
+		"guis/assets/loading/loading",
+		// fullGameFiles: the last level and its boss map, from pak000 - the 2006 demo stops long before
+		"maps/game/spherebrain.proc maps/game/keeperfortress.proc",
+		// gameLibrary*: none yet. The game library is built from the Prey SDK under its EULA, in its
+		// own repository (dude-prey, P5); until then Prey runs the null game (run-prey.sh)
+		NULL, NULL, NULL,
+		false,							// runByDefault: P5 checks retail (default.cfg binds no run key)
+		1.0f,							// defaultBrightness: retail preyconfig.cfg r_brightness "1"
+		"prey.exe",						// iconExe
+		false,							// splashEdgeFill
+		false,							// newGameIntro: straight into the game (intro.gui is an empty desktop)
 	},
 };
 
@@ -141,19 +189,61 @@ const gameTitleProfile_t &GameTitle::Get( void ) {
 
 /*
 ================
+GameTitle_ProbeFound
+
+The first of the title's probe files (space-separated, relative to its base folder) that is
+in folder, as a path from folder (base/pak000.pk4, prey.exe); empty when none is.
+================
+*/
+static idStr GameTitle_ProbeFound( const char *folder, const gameTitleProfile_t &title ) {
+	const char *next = title.probeFile;
+	while ( *next != '\0' ) {
+		const char *end = strchr( next, ' ' );
+		const idStr file( next, 0, end != NULL ? (int)( end - next ) : (int)strlen( next ) );
+		next = ( end != NULL ) ? end + 1 : next + file.Length();
+		if ( file.Length() == 0 ) {
+			continue;
+		}
+		idStr probe = folder;
+		probe.AppendPath( title.baseGameDir );
+		probe.AppendPath( file );
+		if ( GameTitle_FileExists( probe.c_str() ) ) {
+			// as found from the install folder: base/pak000.pk4, prey.exe
+			return ( file.Icmpn( "../", 3 ) == 0 ) ? file.Right( file.Length() - 3 ) : idStr( title.baseGameDir ) + "/" + file;
+		}
+	}
+	return idStr();
+}
+
+/*
+================
+GameTitle::BaseGameLibrary
+================
+*/
+const char *GameTitle::BaseGameLibrary( void ) {
+	return ( activeTitle->gameLibrary != NULL ) ? activeTitle->gameLibrary : activeTitle->baseGameDir;
+}
+
+/*
+================
 GameTitle_TitlesIn
 
-The titles whose probe file (a retail pak of theirs) is in folder: a bit per title.
+The titles whose probe file (a retail file of theirs) is in folder: a bit per title. A title
+that keeps its data in Doom 3's base/ (Prey) also matches Doom 3's probe, base/pak000.pk4;
+its own probe is the more specific one, so Doom 3 is dropped then.
 ================
 */
 static int GameTitle_TitlesIn( const char *folder ) {
 	int found = 0;
 	for ( int i = 0; i < GAME_TITLE_COUNT; i++ ) {
-		idStr probe = folder;
-		probe.AppendPath( titleProfiles[i].baseGameDir );
-		probe.AppendPath( titleProfiles[i].probeFile );
-		if ( GameTitle_FileExists( probe.c_str() ) ) {
+		if ( GameTitle_ProbeFound( folder, titleProfiles[i] ).Length() > 0 ) {
 			found |= 1 << i;
+		}
+	}
+	for ( int i = 0; i < GAME_TITLE_COUNT; i++ ) {
+		if ( i != GAME_TITLE_DOOM3 && ( found & ( 1 << i ) ) != 0
+			 && idStr::Icmp( titleProfiles[i].baseGameDir, titleProfiles[GAME_TITLE_DOOM3].baseGameDir ) == 0 ) {
+			found &= ~( 1 << GAME_TITLE_DOOM3 );
 		}
 	}
 	return found;
@@ -259,8 +349,8 @@ void GameTitle::Select( const char *basePath ) {
 				idStr list, choices;
 				for ( int i = 0; i < GAME_TITLE_COUNT; i++ ) {
 					if ( found & ( 1 << i ) ) {
-						list += va( "%s%s (%s/%s)", list.Length() ? " and " : "", titleProfiles[i].displayName,
-							titleProfiles[i].baseGameDir, titleProfiles[i].probeFile );
+						list += va( "%s%s (%s)", list.Length() ? " and " : "", titleProfiles[i].displayName,
+							GameTitle_ProbeFound( folders[f], titleProfiles[i] ).c_str() );
 						choices += va( "%s+set com_title %s", choices.Length() ? " or " : "", titleProfiles[i].name );
 					}
 				}
@@ -270,7 +360,7 @@ void GameTitle::Select( const char *basePath ) {
 			for ( int i = 0; i < GAME_TITLE_COUNT; i++ ) {
 				if ( found == ( 1 << i ) ) {
 					chosen = &titleProfiles[i];
-					why = va( "found %s/%s in %s", titleProfiles[i].baseGameDir, titleProfiles[i].probeFile, folders[f].c_str() );
+					why = va( "found %s in %s", GameTitle_ProbeFound( folders[f], titleProfiles[i] ).c_str(), folders[f].c_str() );
 				}
 			}
 		}
@@ -442,6 +532,12 @@ void GameTitle::GameLibraryMissing( const char *libraryName, bool incompatible )
 	if ( title.gameLibraryProject == NULL ) {
 		if ( incompatible ) {
 			common->FatalError( "'%s' is not a %s game library for this engine", libraryName, title.displayName );
+		}
+		if ( title.title != GAME_TITLE_DOOM3 ) {
+			// Prey until its game library exists (docs/prey-port.md P5): only the null game runs it
+			common->FatalError( "couldn't load game dynamic library '%s': DUDE has no %s game library yet - "
+				"start with +set fs_game %s (run-prey.sh does) to look around %s's maps without gameplay",
+				libraryName, title.displayName, GAME_NULL_LIBRARY, title.displayName );
 		}
 		common->FatalError( "couldn't load game dynamic library '%s'", libraryName );
 		return;

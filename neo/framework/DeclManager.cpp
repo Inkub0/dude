@@ -48,6 +48,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "framework/DeclGuides.h"
 #include "framework/DeclQuake4.h"
 #include "framework/GameTitle.h"
+#include "framework/DeclLenient.h"
 
 /*
 
@@ -278,6 +279,42 @@ private:
 	static void					TouchDecl_f( const idCmdArgs &args );
 	static void					LintDecls_f( const idCmdArgs &args );	// DUDE
 };
+
+// DUDE: a keyword the engine does not know inside a decl (materials, particles, sound shaders;
+// framework/DeclLenient.h). Retail Doom 3
+// and Quake 4 default the whole decl: a material then draws nothing, a particle draws the
+// default particle's squares. That stays the default (0), so retail and mod content look as they
+// always did; 1 (opt-in, user 2026-11-21) skips the keyword and its values with a warning and
+// keeps the rest, so content retail left blank can show - a fidelity change. Either way the
+// parsers' warnings name the keyword, the decl, its file and line, and what was done.
+idCVar decl_skipUnknown( "decl_skipUnknown", "0", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_BOOL,
+	"a keyword the engine does not know in a material, particle or sound shader: 0 = the whole decl is "
+	"defaulted (a material draws nothing, a particle draws as squares, a sound shader plays the default "
+	"sound), the retail Doom 3 / Quake 4 rule; 1 = the "
+	"keyword is skipped with a warning and the rest kept, so such content can show where retail showed "
+	"nothing. Applies to decls parsed after the change (reloadDecls re-parses them all)" );
+
+/*
+================
+Decl_SkipValuesOnLine (framework/DeclLenient.h)
+================
+*/
+void Decl_SkipValuesOnLine( idLexer &src ) {
+	idToken token;
+	bool afterComma = false;
+	while ( 1 ) {
+		if ( !src.ReadTokenOnLine( &token ) ) {
+			if ( !afterComma || !src.ReadToken( &token ) ) {
+				break;
+			}
+		}
+		if ( token == "{" || token == "}" ) {
+			src.UnreadToken( &token );
+			break;
+		}
+		afterComma = ( token == "," );
+	}
+}
 
 idCVar idDeclManagerLocal::decl_show( "decl_show", "0", CVAR_SYSTEM, "set to 1 to print parses, 2 to also print references", 0, 2, idCmdSystem::ArgCompletion_Integer<0,2> );
 

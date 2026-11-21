@@ -35,6 +35,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "ui/UserInterface.h"
 #include "sound/sound.h"
 #include "framework/GameTitle.h"
+#include "framework/DeclLenient.h"
 
 #include "renderer/Material.h"
 
@@ -321,6 +322,108 @@ static const infoParm_t	infoParms[] = {
 };
 
 static const int numInfoParms = sizeof(infoParms) / sizeof (infoParms[0]);
+
+/*
+================
+DUDE: Prey (2006) material keywords (docs/prey-port.md 3.2)
+
+Only for the Prey title: Doom 3 and Quake 4 parse exactly as before. Doom 3's parser defaults
+the whole material on a keyword it does not know, and nearly every Prey material starts with
+one (matter_metal, glowStage, decal_alphatest_macro, ...), so without these the world draws
+nothing. Prey keywords DUDE does not act on yet are reported once per keyword and their values
+skipped; keywords nobody knows follow decl_skipUnknown like every title's (below).
+================
+*/
+
+// Prey's surface types (Prey SDK Material.h surfTypes_t): Doom 3's first eight, then its own.
+// The game library reads them back with GetSurfaceType, so these are Prey's numbers.
+static const struct {
+	const char *	name;
+	int				surfaceType;
+} preySurfaceTypes[] = {
+	{ "matter_metal",		1 },
+	{ "matter_stone",		2 },
+	{ "matter_flesh",		3 },
+	{ "matter_wood",		4 },
+	{ "matter_cardboard",	5 },
+	{ "matter_liquid",		6 },
+	{ "matter_glass",		7 },
+	{ "glass_macro",		7 },
+	{ "matter_tile",		8 },
+	{ "wallwalk",			9 },
+	{ "matter_altmetal",	10 },
+	{ "forcefield",			11 },	// also CONTENTS_FORCEFIELD: Prey's content bits come with P3
+	{ "forcefield_nobullets", 11 },
+	{ "matter_pipe",		12 },
+	{ "pipe",				12 },
+	{ "spirit",				13 },
+};
+
+static bool Mtr_IsPrey( void ) {
+	return GameTitle::Get().title == GAME_TITLE_PREY;
+}
+
+static int Mtr_PreySurfaceType( const char *token ) {
+	for ( int i = 0; i < (int)( sizeof( preySurfaceTypes ) / sizeof( preySurfaceTypes[0] ) ); i++ ) {
+		if ( !idStr::Icmp( token, preySurfaceTypes[i].name ) ) {
+			return preySurfaceTypes[i].surfaceType;
+		}
+	}
+	return -1;
+}
+
+// A Prey keyword DUDE parses but does not act on yet: once per keyword
+static void Mtr_PreyReportOnce( const char *keyword, const char *material, const char *what ) {
+	static idStrList reported;
+	idStr key = keyword;
+	key.ToLower();
+	if ( reported.FindIndex( key ) >= 0 ) {
+		return;
+	}
+	reported.Append( key );
+	common->Printf( "material '%s': Prey keyword '%s' %s (docs/prey-port.md; reported once)\n", material, keyword, what );
+}
+
+// Prey material-level keywords parsed past for now (P3/P5 act on them)
+static bool Mtr_PreyIgnoredKeyword( const char *token ) {
+	static const char *ignored[] = {
+		"skipClip", "lightWholeMesh", "directPortal", "skyboxPortal", "hunterClip", "detail"
+	};
+	for ( int i = 0; i < (int)( sizeof( ignored ) / sizeof( ignored[0] ) ); i++ ) {
+		if ( !idStr::Icmp( token, ignored[i] ) ) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/*
+================
+DUDE: a keyword the engine does not know, in a material's body or in one of its stages, for
+every game title.
+
+Retail Doom 3 (and Quake 4) stop parsing there and default the whole material, which then
+draws nothing: one unknown word blanks a wall. That stays the default, so retail and mod
+content looks as it always did. decl_skipUnknown 1 (opt-in) skips the keyword and its
+values instead and keeps the rest of the material; a material that retail left blank can then
+draw (a fidelity change, hence opt-in). Either way the warning names the keyword, the material,
+the file and line, and what was done. Returns true when the parse goes on.
+================
+*/
+static bool Mtr_UnknownKeyword( idLexer &src, const idToken &token, const idMaterial *material, bool inStage ) {
+	const char *where = inStage ? "in a stage of" : "in";
+	if ( decl_skipUnknown.GetBool() ) {
+		common->Warning( "unknown material keyword '%s' %s '%s' (%s, line %d): SKIPPED, the rest of the material is kept "
+			"(decl_skipUnknown 1)", token.c_str(), where, material->GetName(), material->GetFileName(), token.line );
+		Decl_SkipValuesOnLine( src );
+		return true;
+	}
+	common->Warning( "unknown material keyword '%s' %s '%s' (%s, line %d): the WHOLE MATERIAL IS DEFAULTED and draws "
+		"nothing, as in retail - decl_skipUnknown 1 skips unknown keywords instead",
+		token.c_str(), where, material->GetName(), material->GetFileName(), token.line );
+	material->SetMaterialFlag( MF_DEFAULTED );
+	return false;
+}
 
 
 /*
@@ -679,6 +782,14 @@ int idMaterial::ParseTerm( idLexer &src ) {
 		return EmitOp( 0, 0, OP_TYPE_SOUND );
 	}
 
+	// DUDE: Prey's "distance": from the eye to the entity's (a light's) origin, in map units -
+	// near/far stage choices, distance fades, coronas. The renderer fills it (EvaluateRegisters'
+	// distanceOrigin), as Prey's engine did through its 13th entity shader parm.
+	if ( !token.Icmp( "distance" ) && Mtr_IsPrey() ) {
+		pd->registersAreConstant = false;
+		return EXP_REG_DISTANCE;
+	}
+
 	// parse negative numbers
 	if ( token == "-" ) {
 		src.ReadToken( &token );
@@ -697,7 +808,24 @@ int idMaterial::ParseTerm( idLexer &src ) {
 	// see if it is a table name
 	const idDeclTable *table = static_cast<const idDeclTable *>( declManager->FindType( DECL_TABLE, token.c_str(), false ) );
 	if ( !table ) {
-		src.Warning( "Bad term '%s'", token.c_str() );
+		// DUDE: an unknown word (framework/DeclLenient.h): retail defaults the material,
+		// decl_skipUnknown 1 reads it as 0 - an unknown table's "[index]" with it
+		if ( decl_skipUnknown.GetBool() ) {
+			src.Warning( "unknown material expression term '%s' in '%s': read as 0, the rest of the material is kept "
+				"(decl_skipUnknown 1)", token.c_str(), GetName() );
+			idToken next;
+			if ( src.ReadToken( &next ) ) {
+				if ( next == "[" ) {
+					ParseExpression( src );
+					MatchToken( src, "]" );
+				} else {
+					src.UnreadToken( &next );
+				}
+			}
+			return GetExpressionConstant( 0.0f );
+		}
+		src.Warning( "unknown material expression term '%s' in '%s': the WHOLE MATERIAL IS DEFAULTED and draws nothing, "
+			"as in retail - decl_skipUnknown 1 reads unknown terms as 0 instead", token.c_str(), GetName() );
 		SetMaterialFlag( MF_DEFAULTED );
 		return 0;
 	}
@@ -1475,8 +1603,16 @@ void idMaterial::ParseStage( idLexer &src, const textureRepeat_t trpDefault ) {
 				texGenRegisters[0] = ParseExpression( src );
 				texGenRegisters[1] = ParseExpression( src );
 				texGenRegisters[2] = ParseExpression( src );
+			} else if ( !token.Icmp( "screen" ) && Mtr_IsPrey() ) {
+				// DUDE: Prey - screen-aligned coordinates (scope and shuttle views, screen overlays)
+				ts->texgen = TG_SCREEN;
+			} else if ( decl_skipUnknown.GetBool() ) {
+				// DUDE: an unknown texGen (framework/DeclLenient.h): retail defaults the material
+				src.Warning( "unknown texGen '%s' in a stage of '%s': IGNORED, the stage keeps its own coordinates "
+					"(decl_skipUnknown 1)", token.c_str(), GetName() );
 			} else {
-				common->Warning( "bad texGen '%s' in material %s", token.c_str(), GetName() );
+				src.Warning( "unknown texGen '%s' in a stage of '%s': the WHOLE MATERIAL IS DEFAULTED and draws nothing, "
+					"as in retail - decl_skipUnknown 1 ignores unknown texGens instead", token.c_str(), GetName() );
 				SetMaterialFlag( MF_DEFAULTED );
 			}
 			continue;
@@ -1711,9 +1847,39 @@ void idMaterial::ParseStage( idLexer &src, const textureRepeat_t trpDefault ) {
 			continue;
 		}
 
+		// DUDE: Prey (2006) stage keywords (see Mtr_IsPrey)
+		if ( Mtr_IsPrey() ) {
+			// Stages DUDE does not keep: Prey's shader levels 1-3 draw with its own ARB programs
+			// (P9, opt-in; every one comes with a shaderFallback twin, or is an extra effect),
+			// and the rifle-scope, shuttle and spirit-walk views are not there until the game
+			// library has them (P3/P5). The rest of the stage is skipped unparsed: a shader-level
+			// tag leads its stage (its "blend shader" and program lines are never read), a view
+			// tag ends one made of ordinary keywords.
+			if ( !token.Icmpn( "shaderLevel", 11 ) || !token.Icmp( "scopeView" ) || !token.Icmp( "shuttleView" )
+				 || !token.Icmp( "spiritWalk" ) ) {
+				src.SkipBracedSection( false );
+				return;		// the slot is reused, as for a Quake 4 GLSL stage
+			}
+			// stages for the normal view: shaderFallback (decision 3: the default), not-scope,
+			// not-spirit-walk
+			if ( !token.Icmpn( "shaderFallback", 14 ) || !token.Icmp( "notScopeView" ) || !token.Icmp( "notSpiritWalk" ) ) {
+				continue;
+			}
+			if ( !token.Icmp( "glowStage" ) ) {
+				Mtr_PreyReportOnce( token, GetName(), "drawn as an ordinary stage (no glow overlay yet)" );
+				continue;
+			}
+			if ( !token.Icmp( "highres" ) || !token.Icmp( "specularExp" ) || !token.Icmp( "fragmentParm" ) ) {
+				Mtr_PreyReportOnce( token, GetName(), "ignored for now" );
+				Decl_SkipValuesOnLine( src );
+				continue;
+			}
+		}
 
-		common->Warning( "unknown token '%s' in material '%s'", token.c_str(), GetName() );
-		SetMaterialFlag( MF_DEFAULTED );
+		// DUDE: unknown keyword - retail defaults the material, decl_skipUnknown 1 skips it
+		if ( Mtr_UnknownKeyword( src, token, this, true ) ) {
+			continue;
+		}
 		return;
 	}
 
@@ -2395,9 +2561,43 @@ void idMaterial::ParseMaterial( idLexer &src ) {
 			ParseStage( src, trpDefault );
 			continue;
 		}
+		// DUDE: Prey (2006) material keywords (see Mtr_IsPrey)
+		else if ( Mtr_IsPrey() && Mtr_PreySurfaceType( token ) >= 0 ) {
+			surfaceFlags = ( surfaceFlags & ~SURF_TYPE_MASK ) | Mtr_PreySurfaceType( token );
+			continue;
+		}
+		else if ( Mtr_IsPrey() && ( !token.Icmp( "decal_alphatest_macro" ) || !token.Icmp( "scorch_macro" ) ) ) {
+			// Prey's decal macros: Doom 3's DECAL_MACRO (the alpha test is the stages' own)
+			SetMaterialFlag( MF_POLYGONOFFSET );
+			polygonOffset = 1;
+			surfaceFlags |= SURF_DISCRETE;
+			contentFlags &= ~CONTENTS_SOLID;
+			sort = SS_DECAL;
+			SetMaterialFlag( MF_NOSHADOWS );
+			continue;
+		}
+		else if ( Mtr_IsPrey() && !token.Icmp( "skybox_macro" ) ) {
+			// skybox surfaces: no fragments, decals or shadows, drawn opaque
+			surfaceFlags |= SURF_NOFRAGMENT;
+			coverage = MC_OPAQUE;
+			allowOverlays = false;
+			SetMaterialFlag( MF_NOSHADOWS );
+			continue;
+		}
+		else if ( Mtr_IsPrey() && ( !token.Icmp( "overlay_macro" ) || !token.Icmp( "seeThru" ) || !token.Icmp( "noSeeThru" ) ) ) {
+			// overlay_macro: wound overlays, a no-op as Prey expands it; seeThru: AI sight (P5)
+			continue;
+		}
+		else if ( Mtr_IsPrey() && Mtr_PreyIgnoredKeyword( token ) ) {
+			Mtr_PreyReportOnce( token, GetName(), "ignored for now" );
+			Decl_SkipValuesOnLine( src );
+			continue;
+		}
+		// DUDE: unknown keyword - retail defaults the material, decl_skipUnknown 1 skips it
+		else if ( Mtr_UnknownKeyword( src, token, this, false ) ) {
+			continue;
+		}
 		else {
-			common->Warning( "unknown general material parameter '%s' in '%s'", token.c_str(), GetName() );
-			SetMaterialFlag( MF_DEFAULTED );
 			return;
 		}
 	}
@@ -2738,7 +2938,7 @@ set to their apropriate values.
 ===============
 */
 void idMaterial::EvaluateRegisters( float *registers, const float shaderParms[MAX_ENTITY_SHADER_PARMS],
-									const viewDef_t *view, idSoundEmitter *soundEmitter ) const {
+									const viewDef_t *view, idSoundEmitter *soundEmitter, const idVec3 *distanceOrigin ) const {
 	int		i, b;
 	expOp_t	*op;
 
@@ -2769,6 +2969,8 @@ void idMaterial::EvaluateRegisters( float *registers, const float shaderParms[MA
 	registers[EXP_REG_GLOBAL5] = view->renderView.shaderParms[5];
 	registers[EXP_REG_GLOBAL6] = view->renderView.shaderParms[6];
 	registers[EXP_REG_GLOBAL7] = view->renderView.shaderParms[7];
+	// DUDE: Prey's distance term (only Prey materials read it)
+	registers[EXP_REG_DISTANCE] = ( distanceOrigin != NULL ) ? ( view->renderView.vieworg - *distanceOrigin ).Length() : 0.0f;
 
 	op = ops;
 	for ( i = 0 ; i < numOps ; i++, op++ ) {

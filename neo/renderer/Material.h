@@ -137,6 +137,8 @@ typedef enum {
 	EXP_REG_GLOBAL6,
 	EXP_REG_GLOBAL7,
 
+	EXP_REG_DISTANCE,	// DUDE: Prey's "distance" term (eye to entity / light origin); only Material.cpp uses these
+
 	EXP_REG_NUM_PREDEFINED
 } expRegister_t;
 
@@ -387,6 +389,7 @@ typedef enum {
 } surfaceFlags_t;
 
 class idSoundEmitter;
+class idVec3;
 
 class idMaterial : public idDecl {
 public:
@@ -674,8 +677,10 @@ public:
 	const int			GetNumRegisters() const { return numRegisters; }
 
 						// regs should point to a float array large enough to hold GetNumRegisters() floats
+						// DUDE: distanceOrigin feeds Prey's "distance" term (0 without one)
 	void				EvaluateRegisters( float *regs, const float entityParms[MAX_ENTITY_SHADER_PARMS],
-											const struct viewDef_s *view, idSoundEmitter *soundEmitter = NULL ) const;
+											const struct viewDef_s *view, idSoundEmitter *soundEmitter = NULL,
+											const idVec3 *distanceOrigin = NULL ) const;
 
 						// if a material only uses constants (no entityParm or globalparm references), this
 						// will return a pointer to an internal table, and EvaluateRegisters will not need

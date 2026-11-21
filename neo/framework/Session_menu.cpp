@@ -753,10 +753,17 @@ void idSessionLocal::HandleMainMenuCommands( const char *menuCommand ) {
 			// need to do this here to make sure com_frameTime is correct or the gui activates with a time that
 			// is "however long map load took" time in the past
 			common->GUIFrame( false, false );
-			SetGUI( guiIntro, NULL );
-			guiIntro->StateChanged( com_frameTime, true );
-			// stop playing the game sounds
-			soundSystem->SetPlayingSoundWorld( menuSoundWorld );
+			if ( GameTitle::Get().newGameIntro ) {
+				SetGUI( guiIntro, NULL );
+				guiIntro->StateChanged( com_frameTime, true );
+				// stop playing the game sounds
+				soundSystem->SetPlayingSoundWorld( menuSoundWorld );
+			} else {
+				// DUDE: no intro GUI after a new game (Prey): into the game at once, as the intro's
+				// own "startGame" does (HandleIntroMenuCommands)
+				menuSoundWorld->ClearAllSoundEmitters();
+				ExitMenu();
+			}
 
 			continue;
 		}

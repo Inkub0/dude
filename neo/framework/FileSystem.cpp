@@ -456,7 +456,8 @@ private:
 	// DUDE: mod-compat #include-dedup for .script files. Each entry is a
 	// lowercased relative path that has already been opened for reading in
 	// this program-compile cycle. Reset when script/doom_main.script (the
-	// SCRIPT_DEFAULT entry point that always begins a new cycle) is opened.
+	// SCRIPT_DEFAULT entry point that always begins a new cycle; the active
+	// title's GameTitle mainScript) is opened.
 	// Off unless fs_modCompatShim is set.
 	idStrList				compiledScripts;
 	idHashIndex				compiledScriptsHash;
@@ -3029,6 +3030,11 @@ void idFileSystemLocal::Init( void ) {
 	//   4. otherwise fall back to the per-user OS dir (read-only base install)
 	// The choice is logged with how to override it. (Per-install keying of the
 	// fallback and Steam/GOG base autodetection come in later Phase-1 steps.)
+	// DUDE: a title that keeps its data in Doom 3's base/ (Prey) gets its own subfolder of the
+	// per-user dirs (GameTitle userFolder), or it would share Doom 3's <user dir>/base/ config
+	// and saves. The co-located folder belongs to one install already, and an explicit
+	// fs_savepath / fs_configpath is used as given.
+	const char *titleUserFolder = GameTitle::Get().userFolder;
 	if ( fs_savepath.GetString()[0] == '\0' ) {
 		idStr userDir;
 		const bool haveUserDir = Sys_GetPath( PATH_SAVE, userDir );
@@ -3044,6 +3050,9 @@ void idFileSystemLocal::Init( void ) {
 				chosen = userDir;		why = "per-user dir (base data not writable)";
 			}
 		}
+		if ( titleUserFolder != NULL && chosen.Length() && chosen == userDir ) {
+			chosen.AppendPath( titleUserFolder );
+		}
 		if ( chosen.Length() ) {
 			fs_savepath.SetString( chosen.c_str() );
 			common->Printf( "dude folder (writable divergence): %s [%s]\n", chosen.c_str(), why );
@@ -3051,8 +3060,12 @@ void idFileSystemLocal::Init( void ) {
 		}
 	}
 
-	if (fs_configpath.GetString()[0] == '\0' && Sys_GetPath(PATH_CONFIG, path))
+	if (fs_configpath.GetString()[0] == '\0' && Sys_GetPath(PATH_CONFIG, path)) {
+		if ( titleUserFolder != NULL ) {
+			path.AppendPath( titleUserFolder );
+		}
 		fs_configpath.SetString(path);
+	}
 
 	if ( fs_devpath.GetString()[0] == '\0' ) {
 #ifdef WIN32
@@ -3427,7 +3440,11 @@ idFile *idFileSystemLocal::OpenFileReadFlags( const char *relativePath, int sear
 			const char *sep = ( slash > bslash ) ? slash : bslash;
 			idStr scriptBase = sep ? sep + 1 : relativePath;
 			scriptBase.ToLower();
-			if ( idStr::Icmp( scriptBase.c_str(), "doom_main.script" ) == 0 ) {
+			// DUDE: the active title's SCRIPT_DEFAULT (GameTitle mainScript): doom_main.script
+			// for Doom 3, prey_main.script for Prey
+			idStr mainScript = GameTitle::Get().mainScript;
+			mainScript.StripPath();
+			if ( idStr::Icmp( scriptBase.c_str(), mainScript.c_str() ) == 0 ) {
 				compiledScripts.Clear();
 				compiledScriptsHash.Free();
 			}

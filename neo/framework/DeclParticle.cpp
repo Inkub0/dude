@@ -31,7 +31,35 @@ If you have questions concerning this license or the applicable additional terms
 #include "framework/File.h"
 #include "renderer/RenderWorld.h"
 
+#include "idlib/containers/StrList.h"
 #include "framework/DeclParticle.h"
+#include "framework/GameTitle.h"
+#include "framework/DeclLenient.h"
+
+
+/*
+================
+DUDE: keywords the particle parser does not know (see decl_skipUnknown), and Prey's (2006):
+docs/prey-port.md 3.3. Every Prey particle starts with "bounds <6 numbers>" and 150 stages carry
+"lowSkippable", which Doom 3's rules turn into a defaulted particle: squares of _default.
+================
+*/
+
+static bool Prt_IsPrey( void ) {
+	return GameTitle::Get().title == GAME_TITLE_PREY;
+}
+
+// A Prey particle keyword DUDE parses but does not act on yet: once per keyword
+static void Prt_PreyReportOnce( const char *keyword, const char *particle, const char *what ) {
+	static idStrList reported;
+	idStr key = keyword;
+	key.ToLower();
+	if ( reported.FindIndex( key ) >= 0 ) {
+		return;
+	}
+	reported.Append( key );
+	common->Printf( "particle '%s': Prey keyword '%s' %s (docs/prey-port.md; reported once)\n", particle, keyword, what );
+}
 
 struct ParticleParmDesc {
 	const char *name;
@@ -423,7 +451,34 @@ idParticleStage *idDeclParticle::ParseParticleStage( idLexer &src ) {
 			continue;
 		}
 
-		src.Error( "unknown token %s\n", token.c_str() );
+		// DUDE: Prey (2006) stage keywords
+		if ( Prt_IsPrey() ) {
+			if ( !token.Icmp( "lowSkippable" ) ) {
+				// a stage Prey leaves out at low particle detail; DUDE draws every stage
+				src.ParseInt();
+				continue;
+			}
+			if ( !token.Icmp( "with" ) ) {
+				// "size 5.5 to 26.5 with 0.3": a random spread of the value before it (Prey's
+				// idParticleParm::randomp). Not kept: idParticleParm's layout is part of the frozen
+				// Doom 3 game interface, so Prey's particles are less varied until it has a home
+				src.ParseFloat();
+				Prt_PreyReportOnce( token, GetName(), "(random spread) ignored for now" );
+				continue;
+			}
+		}
+
+		// DUDE: an unknown keyword. Retail stops the stage here (the lexer's error flag), and the
+		// rest of the stage then fails at the particle's own level, which defaults the particle.
+		if ( decl_skipUnknown.GetBool() ) {
+			src.Warning( "unknown particle keyword '%s' in a stage of '%s': SKIPPED, the rest of the particle is kept "
+				"(decl_skipUnknown 1)", token.c_str(), GetName() );
+			Decl_SkipValuesOnLine( src );
+			continue;
+		}
+		src.Error( "unknown particle keyword '%s' in a stage of '%s': the stage stops here, which defaults the "
+			"WHOLE PARTICLE (it draws as squares), as in retail - decl_skipUnknown 1 skips unknown keywords instead",
+			token.c_str(), GetName() );
 	}
 
 	// derive values
@@ -472,7 +527,23 @@ bool idDeclParticle::Parse( const char *text, const int textLength ) {
 			continue;
 		}
 
-		src.Warning( "bad token %s", token.c_str() );
+		// DUDE: Prey writes each particle's bounds; DUDE computes them from the stages, as Doom 3 does
+		if ( Prt_IsPrey() && !token.Icmp( "bounds" ) ) {
+			for ( int i = 0; i < 6; i++ ) {
+				src.ParseFloat();
+			}
+			continue;
+		}
+
+		// DUDE: an unknown keyword - retail defaults the particle, decl_skipUnknown 1 skips it
+		if ( decl_skipUnknown.GetBool() ) {
+			src.Warning( "unknown particle keyword '%s' in '%s': SKIPPED, the rest of the particle is kept "
+				"(decl_skipUnknown 1)", token.c_str(), GetName() );
+			Decl_SkipValuesOnLine( src );
+			continue;
+		}
+		src.Warning( "unknown particle keyword '%s' in '%s': the WHOLE PARTICLE IS DEFAULTED (it draws as squares), "
+			"as in retail - decl_skipUnknown 1 skips unknown keywords instead", token.c_str(), GetName() );
 		MakeDefault();
 		return false;
 	}

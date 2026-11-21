@@ -29,6 +29,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "sys/platform.h"
 #include "framework/FileSystem.h"
 #include "framework/GameTitle.h"
+#include "framework/DeclLenient.h"
 
 #include "sound/snd_local.h"
 
@@ -155,6 +156,43 @@ bool idSoundShader::Parse( const char *text, const int textLength ) {
 idSoundShader::ParseShader
 ===============
 */
+/*
+===============
+DUDE: Prey (2006) sound shaders (docs/prey-port.md 3.4)
+
+Prey names its sound classes (its SDK's sound.h SOUNDCLASS_*: normal 0, voice ducker 1, spirit
+walk 2, voice 3, music 4 - one more than Doom 3's four) and adds keywords its game and mixer act
+on: subtitles, profanity bleeps, jaw flapping, no reverb, no portal flow, omni when close. Doom 3's
+parser rejects each of them and the whole shader plays the default sound instead.
+===============
+*/
+static bool Snd_IsPrey( void ) {
+	return GameTitle::Get().title == GAME_TITLE_PREY;
+}
+
+// Prey's soundclass value: a class name or a number; -1 when it is neither
+static int Snd_PreySoundClass( idToken &token ) {
+	static const char *names[] = { "SC_NORMAL", "SC_VOICEDUCKER", "SC_SPIRIT", "SC_VOICE", "SC_MUSIC" };
+	for ( int i = 0; i < (int)( sizeof( names ) / sizeof( names[0] ) ); i++ ) {
+		if ( !token.Icmp( names[i] ) ) {
+			return i;
+		}
+	}
+	return ( token.type == TT_NUMBER ) ? token.GetIntValue() : -1;
+}
+
+// A Prey keyword parsed but not acted on yet: once per keyword
+static void Snd_PreyReportOnce( const char *keyword, const char *shader, const char *what ) {
+	static idStrList reported;
+	idStr key = keyword;
+	key.ToLower();
+	if ( reported.FindIndex( key ) >= 0 ) {
+		return;
+	}
+	reported.Append( key );
+	common->Printf( "sound shader '%s': Prey keyword '%s' %s (docs/prey-port.md; reported once)\n", shader, keyword, what );
+}
+
 bool idSoundShader::ParseShader( idLexer &src ) {
 	int			i;
 	idToken		token;
@@ -310,10 +348,45 @@ bool idSoundShader::ParseShader( idLexer &src ) {
 		}
 		// soundClass
 		else if ( !token.Icmp( "soundClass" ) ) {
-			parms.soundClass = src.ParseInt();
-			if ( parms.soundClass < 0 || parms.soundClass >= SOUND_MAX_CLASSES ) {
-				src.Warning( "SoundClass out of range" );
-				return false;
+			if ( Snd_IsPrey() ) {
+				// DUDE: Prey writes the class by name (SC_VOICE ...) and has five of them
+				src.ReadToken( &token );
+				parms.soundClass = Snd_PreySoundClass( token );
+				if ( parms.soundClass < 0 || parms.soundClass >= SOUND_CLASS_SLOTS ) {
+					src.Warning( "SoundClass '%s' out of range", token.c_str() );
+					return false;
+				}
+			} else {
+				parms.soundClass = src.ParseInt();
+				if ( parms.soundClass < 0 || parms.soundClass >= SOUND_MAX_CLASSES ) {
+					src.Warning( "SoundClass out of range" );
+					return false;
+				}
+			}
+		}
+		// DUDE: Prey (2006) keywords the mixer and game library act on later (P4/P5)
+		else if ( Snd_IsPrey() && ( !token.Icmp( "noReverb" ) || !token.Icmp( "noPortalFlow" )
+				  || !token.Icmp( "omniWhenClose" ) || !token.Icmp( "jawFlap" ) ) ) {
+			Snd_PreyReportOnce( token, GetName(), "not acted on yet" );
+		}
+		else if ( Snd_IsPrey() && ( !token.IcmpPrefix( "subtitle" ) || !token.Icmp( "bleep" ) ) ) {
+			// "subtitle1 <time> <string>", "bleep <a> <b> <c>": subtitles and profanity bleeps
+			Snd_PreyReportOnce( token, GetName(), "read, not shown or played yet" );
+			Decl_SkipValuesOnLine( src );
+		}
+		else if ( Snd_IsPrey() && !token.Icmp( "if" ) ) {
+			// "if ( parm6 == 0 ) <sample>": one retail shader, which its own comment calls
+			// unfinished; the condition is read past and every sample kept
+			Snd_PreyReportOnce( token, GetName(), "condition ignored, every sample kept" );
+			if ( src.ExpectTokenString( "(" ) ) {
+				int depth = 1;
+				while ( depth > 0 && src.ReadToken( &token ) ) {
+					if ( token == "(" ) {
+						depth++;
+					} else if ( token == ")" ) {
+						depth--;
+					}
+				}
 			}
 		}
 		// altSound
@@ -431,7 +504,15 @@ bool idSoundShader::ParseShader( idLexer &src ) {
 				numEntries++;
 			}
 		} else {
-			src.Warning( "unknown token '%s'", token.c_str() );
+			// DUDE: an unknown keyword (framework/DeclLenient.h): retail defaults the shader
+			if ( decl_skipUnknown.GetBool() ) {
+				src.Warning( "unknown sound shader keyword '%s' in '%s': SKIPPED, the rest of the shader is kept "
+					"(decl_skipUnknown 1)", token.c_str(), GetName() );
+				Decl_SkipValuesOnLine( src );
+				continue;
+			}
+			src.Warning( "unknown sound shader keyword '%s' in '%s': the WHOLE SOUND SHADER IS DEFAULTED (it plays the "
+				"default sound), as in retail - decl_skipUnknown 1 skips unknown keywords instead", token.c_str(), GetName() );
 			return false;
 		}
 	}

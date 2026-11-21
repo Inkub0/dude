@@ -1249,7 +1249,7 @@ bool idUserInterfaceLocal::ReadFromSaveGame( idFile *savefile ) {
 
 	// no copy of the file reads it, but where it ends can still be told for the player's HUD:
 	// Doom 3's player saves its PDA right after it (idPlayer::Save)
-	if ( GameTitle::Get().title != GAME_TITLE_QUAKE4 && idStr::Icmp( source, "guis/hud.gui" ) == 0 ) {
+	if ( GameTitle::Get().title == GAME_TITLE_DOOM3 && idStr::Icmp( source, "guis/hud.gui" ) == 0 ) {
 		stateEnd = FindFollowingGuiState( savefile, start, fileEnd, "guis/pda.gui" );
 		if ( stateEnd >= 0 ) {
 			common->Printf( "Savegame: GUI %s was saved with a version of the file no longer installed (%s): its state values kept, its layout from the current file\n",

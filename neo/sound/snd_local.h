@@ -100,6 +100,9 @@ typedef enum {
 } soundDemoCommand_t;
 
 const int SOUND_MAX_CHANNELS		= 8;
+// DUDE: sound class slots the mixer keeps - Prey has five (music is its class 4); the game-facing
+// SOUND_MAX_CLASSES (sound.h) stays Doom 3's four, and Doom 3 / Quake 4 shaders are still held to it
+const int SOUND_CLASS_SLOTS		= 5;
 const int SOUND_DECODER_FREE_DELAY	= 1000 * MIXBUFFER_SAMPLES / USERCMD_MSEC;		// four seconds
 
 const int PRIMARYFREQ				= 44100;			// samples per second
@@ -669,7 +672,7 @@ public:
 
 	idList<idSoundEmitterLocal *>emitters;
 
-	idSoundFade				soundClassFade[SOUND_MAX_CLASSES];	// for global sound fading
+	idSoundFade				soundClassFade[SOUND_CLASS_SLOTS];	// for global sound fading (DUDE: Prey's five classes)
 
 	// avi stuff
 	idFile *				fpa[6];
