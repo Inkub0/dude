@@ -2353,9 +2353,24 @@ static bool RB_RHI_TessOrDeform( const drawSurf_t *surf, const srfTriangles_t *t
 static rhi::BufferHandle	s_rtPerfBoxBuf = 0;
 static unsigned long long	s_rtPerfBoxAddr = 0;
 
+// r_rtShadowDebug 1: what this setup handed the frame's lights - once per light per frame, printed with the
+// once-a-second readout (RB_RHI_RtShadowDbgFrame). [0] every light, [1] parallel (sun-type) lights only.
+struct rtPerfDbg_t { int lights, off, noBoxes, withBoxes, boxes, noList, noGeoTable; };
+static rtPerfDbg_t rhiRtPerfDbg[2];
+
 static void RB_RHI_FillPerforatedParms( rhi::RHI *r, rhi::RenderParams &parms, const viewLight_t *vLight ) {
 	memset( parms.shadowFalloffS, 0, sizeof( parms.shadowFalloffS ) );
+	static const viewLight_t *dbgLight = NULL;
+	static int dbgFrame = -1;
+	const bool dbgFirst = r_rtShadowDebug.GetInteger() > 0 && ( vLight != dbgLight || tr.frameCount != dbgFrame );
+	const int dbgPar = ( vLight != NULL && vLight->lightDef != NULL && vLight->lightDef->parms.parallel ) ? 1 : 0;
+	if ( dbgFirst ) {
+		dbgLight = vLight;
+		dbgFrame = tr.frameCount;
+		for ( int k = 0; k <= dbgPar; k++ ) { rhiRtPerfDbg[k].lights++; }
+	}
 	if ( !r_rtPerforatedShadows.GetBool() || !r_shadowMapPerforated.GetBool() ) {
+		if ( dbgFirst ) { for ( int k = 0; k <= dbgPar; k++ ) { rhiRtPerfDbg[k].off++; } }
 		return;
 	}
 	static const viewLight_t *cachedLight = NULL;
@@ -2402,11 +2417,19 @@ static void RB_RHI_FillPerforatedParms( rhi::RHI *r, rhi::RenderParams &parms, c
 			}
 		}
 	}
+	if ( dbgFirst ) {
+		for ( int k = 0; k <= dbgPar; k++ ) {
+			if ( cachedCount == 0 ) { rhiRtPerfDbg[k].noBoxes++; }
+			else if ( cachedCount < 0 ) { rhiRtPerfDbg[k].noList++; }
+			else { rhiRtPerfDbg[k].withBoxes++; rhiRtPerfDbg[k].boxes += cachedCount; }
+		}
+	}
 	if ( cachedCount == 0 ) {
 		return;
 	}
 	const unsigned long long geoTable = r->GetRtGeoTableAddress();
 	if ( geoTable == 0 ) {
+		if ( dbgFirst ) { for ( int k = 0; k <= dbgPar; k++ ) { rhiRtPerfDbg[k].noGeoTable++; } }
 		return;
 	}
 	RB_RHI_PackAddr( &parms.shadowFalloffS[0], geoTable );	// bit-cast, NOT a value cast
@@ -2496,6 +2519,14 @@ static void RB_RHI_RtShadowDbgFrame( const viewDef_t *viewDef ) {
 			                d.draws[c][RTSD_MAP] * f, d.draws[c][RTSD_NONE] * f,
 			                d.contactDraws[c] * f );
 		}
+		// see-through casters: which lights got the alpha-testing ray (boxes) and which can only trace them solid
+		for ( int k = 0; k < 2; k++ ) {
+			const rtPerfDbg_t &p = rhiRtPerfDbg[k];
+			const float avgBoxes = p.withBoxes > 0 ? (float)p.boxes / (float)p.withBoxes : 0.0f;
+			common->Printf( "  perforated, %s: lights %.1f | switches off %.1f, no grate box in volume %.1f, with boxes %.1f (%.1f boxes each), no list %.1f, no geometry table %.1f\n",
+			                k ? "parallel" : "all     ", p.lights * f, p.off * f, p.noBoxes * f, p.withBoxes * f, avgBoxes, p.noList * f, p.noGeoTable * f );
+		}
+		memset( rhiRtPerfDbg, 0, sizeof( rhiRtPerfDbg ) );
 		memset( &d, 0, sizeof( d ) );
 		d.lastPrintMs = now;
 	}
