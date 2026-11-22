@@ -9,7 +9,7 @@ the presets (on at Ultra and up) carry over.
 
 **Defaults (2026-11-18, the user's in-game tuning):** `r_smokeDarkBlend 1` (still set per preset: on at Ultra and
 Nightmare / Path Tracing, off below), `r_smokeDarkBlendFloor 0.55`, `r_smokeDarkBlendKnee 0.07`, `r_smokeLit 0.4`,
-`r_smokeLitRef 0.12`, `r_smokeDensity 0.6`, `r_useSoftParticles 1`. Lit smoke and density are not preset-owned: they act
+`r_smokeLitRef 0.8`, `r_smokeDensity 0.4`, `r_useSoftParticles 1`. Lit smoke and density are not preset-owned: they act
 wherever Soft Particles are on (Low and up). Fidelity: smoke no longer has its stock look by default; 0 restores each.
 
 Doom 3 draws smoke, steam and dust as self-lit sprites: the same grey puff in a black corridor and under a red alarm
@@ -35,7 +35,8 @@ sky and emissive fills are already down). The puff's opacity follows the luminan
 
 The smoke takes the **hue** and **level** of the light around it: `colour *= mix( 1, hue * clamp( level / ref, 0, 2 ),
 r_smokeLit )`, with hue and level by the light's brightest channel (luminance would blow a saturated light up: pure
-blue would be 14x in blue). `r_smokeLitRef` is the level at which the smoke keeps its authored brightness.
+blue would be 14x in blue). `r_smokeLitRef` is the level at which the smoke keeps its authored brightness: 0.8 since 2026-11-22 (was 0.12; user's
+choice), so smoke in a fully lit scene looks as stock and lit smoke only dims it in darker light.
 
 - **The light.** Path Tracing (ReSTIR DI applied this view): the DI buffer, direct light plus one bounce **without
   surface colour** (`RB_RHI_SmokeLightSource`, the same buffer the ambient floor reads), times a mid-grey 0.5 so its
@@ -74,4 +75,25 @@ backend draws classified **additive** smoke premultiplied (`ONE, ONE_MINUS_SRC_A
 - `windowCoord.y` = the gain (0 = off), `windowCoord.x` = the focal length in pixels (now always set for the taps).
 - Limit: the blur reads the pre-smoke capture, so each of several stacked puffs blurs the unsmoked scene and replaces
   part of the puffs drawn before it; thick stacks read a little thinner than they would.
-- Fidelity: on by default since 2026-11-18 (0.6); 0 = the stock steam, a pure glow.
+- Fidelity: on by default since 2026-11-18 (0.6; 0.4 since 2026-11-22, with the blur pyramid, user's choice); 0 = the
+  stock steam, a pure glow.
+
+## Blur pyramid (2026-11-22)
+
+The density blur and the background-light taps first read the full-size capture: nine (or five) sharp texels spread
+over up to 32 (64) px. Anything small and bright behind the smoke then came back as one copy per tap, a ring of ghosts
+around it (user report: a cyan editor box behind lotaa's fire in Prey, "multiplied many times through the smoke").
+
+- `RB_RHI_SmokeScenePyramid` (RhiWorld.cpp, `smoke_down.frag`) builds a mip pyramid of the pre-smoke capture right
+  after it is taken, once per view and only when density or lit smoke is on: level 0 = the capture at half size (one
+  bilinear tap per 2x2), then 2x2 boxes down to 1/32, RGBA16F. Five small GPU passes, nested in the scene pass like a
+  shadow map's. Every level keeps the capture's texel layout, so the particle shader samples it with the capture's own
+  texcoord; level 0 repeats the view's edge past its corner of an oversized capture, so no stale texel reaches the
+  coarse levels.
+- `softparticle.frag` `sceneAt( frag, width )` reads the level whose texels are at least `width` px (half-level bias:
+  the samplers snap to the nearest level). The density ring shrinks to 0.35 of the blur radius with `width` = the
+  ring, so the kernel still spans about the old radius but the taps overlap into one smooth blur. The background-light
+  taps read at `width` = their spread (the room's light, not the wall's detail). The darkness blend's single tap under
+  the fragment keeps the full-size capture; Path Tracing's DI buffer (lit smoke) is not pyramided.
+- Unit 4, `windowCoord.z` = last level, `windowCoord.w` = 1 when present; 0 (no mipped targets) = the old full-size
+  taps.

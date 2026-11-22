@@ -12,13 +12,32 @@ SAMPLER_BINDING(0) uniform sampler2D u_diffuseMap;   // particle diffuse
 SAMPLER_BINDING(1) uniform sampler2D u_currentDepth; // _currentDepth copy
 SAMPLER_BINDING(2) uniform sampler2D u_sceneColor;   // _currentRender copy (smoke-darkness blend, lit smoke)
 SAMPLER_BINDING(3) uniform sampler2D u_smokeLight;   // lit smoke: Path Tracing's albedo-free DI buffer (read when localParam1.z > 0)
+SAMPLER_BINDING(4) uniform sampler2D u_sceneBlur;    // the pre-smoke capture's mip pyramid, level 0 = half size (u_windowCoord.w > 0, .z = last level)
+
+// the pre-smoke capture's texcoord for a fragment position (u_localParam1.w flips the row on Vulkan, 0 on GL)
+vec2 sceneUV( vec2 frag ) {
+	return frag * u_localParam1.xy + vec2( 0.0, u_localParam1.w );
+}
+
+// DUDE: the scene behind the smoke averaged over about `width` pixels around frag - a level of the capture's pyramid
+// (RB_RHI_SmokeScenePyramid) whose texels are at least that wide, so taps spaced `width` apart overlap into one smooth
+// blur. Read from the full-size capture, each tap was one sharp texel and a small bright thing behind the smoke came back
+// as one copy per tap. The sampler snaps to the nearest level, hence the half-level bias: never finer than `width`.
+// Without a pyramid (no mipped targets): the capture, as before.
+vec3 sceneAt( vec2 frag, float width ) {
+	if ( u_windowCoord.w > 0.5 ) {
+		float lod = clamp( log2( max( width, 1.0 ) ) - 0.5, 0.0, u_windowCoord.z );	// level 0 texels are 2 px
+		return textureLod( u_sceneBlur, sceneUV( frag ), lod ).rgb;
+	}
+	return texture( u_sceneColor, sceneUV( frag ) ).rgb;
+}
 
 // DUDE lit smoke (r_smokeLit): the light around a puff, averaged over five taps spread across its size on screen, so
 // the smoke takes the room's light rather than stencilling the detail of the wall behind it. Path Tracing
 // (u_localParam1.z > 0): the DI buffer - direct + one bounce, no surface colour (1 = NRD YCoCg, 2 = linear), times its
 // scale and a mid-grey 0.5 so its level compares with a lit background. Otherwise the background capture, half
 // desaturated: it carries the wall's own colour, which should not paint the smoke.
-vec3 smokeLightTap( vec2 frag ) {
+vec3 smokeLightTap( vec2 frag, float r ) {
 	if ( u_localParam1.z > 0.5 ) {
 		vec3 c = texture( u_smokeLight, frag * u_screenCorrection.xy ).rgb;
 		if ( u_localParam1.z < 1.5 ) {
@@ -27,15 +46,15 @@ vec3 smokeLightTap( vec2 frag ) {
 		}
 		return max( c, vec3( 0.0 ) ) * ( u_screenCorrection.z * 0.5 );
 	}
-	return texture( u_sceneColor, frag * u_localParam1.xy + vec2( 0.0, u_localParam1.w ) ).rgb;
+	return sceneAt( frag, r );		// the room's light, not the detail of the wall behind
 }
 
 vec3 smokeLight( float particleDist ) {
 	// the puff's radius on screen, 4..64 px (windowCoord.x = focal length in pixels)
 	float r = clamp( u_particleRadius.x * u_windowCoord.x / max( particleDist, 1.0 ), 4.0, 64.0 );
 	vec2 f = gl_FragCoord.xy;
-	vec3 c = smokeLightTap( f ) + smokeLightTap( f + vec2( r, 0.0 ) ) + smokeLightTap( f - vec2( r, 0.0 ) )
-	       + smokeLightTap( f + vec2( 0.0, r ) ) + smokeLightTap( f - vec2( 0.0, r ) );
+	vec3 c = smokeLightTap( f, r ) + smokeLightTap( f + vec2( r, 0.0 ), r ) + smokeLightTap( f - vec2( r, 0.0 ), r )
+	       + smokeLightTap( f + vec2( 0.0, r ), r ) + smokeLightTap( f - vec2( 0.0, r ), r );
 	c *= 0.2;
 	if ( u_localParam1.z < 0.5 ) {
 		float l = dot( c, vec3( 0.2126, 0.7152, 0.0722 ) );
@@ -45,16 +64,17 @@ vec3 smokeLight( float particleDist ) {
 }
 
 // smoke density: the scene behind the puff (the pre-smoke capture), blurred over half the puff's radius on screen -
-// what scattering through the smoke leaves of its detail. Centre + an 8-tap ring.
+// what scattering through the smoke leaves of its detail. Centre + an 8-tap ring at about a third of that, each tap a
+// pyramid level as wide as the ring (sceneAt), so the whole kernel spans about the radius with no tap showing.
 vec3 sceneBlur( float particleDist ) {
 	float r = 0.5 * clamp( u_particleRadius.x * u_windowCoord.x / max( particleDist, 1.0 ), 4.0, 64.0 );
+	float ring = u_windowCoord.w > 0.5 ? 0.35 * r : r;		// no pyramid: the old full-size ring
 	vec2 f = gl_FragCoord.xy;
-	vec3 c = vec3( 0.0 );
-	c += texture( u_sceneColor, f * u_localParam1.xy + vec2( 0.0, u_localParam1.w ) ).rgb;
+	vec3 c = sceneAt( f, ring );
 	for ( int i = 0; i < 8; i++ ) {
 		float a = float( i ) * 0.785398;	// 45 degrees
-		vec2 o = vec2( cos( a ), sin( a ) ) * r;
-		c += texture( u_sceneColor, ( f + o ) * u_localParam1.xy + vec2( 0.0, u_localParam1.w ) ).rgb;
+		vec2 o = vec2( cos( a ), sin( a ) ) * ring;
+		c += sceneAt( f + o, ring );
 	}
 	return c / 9.0;
 }

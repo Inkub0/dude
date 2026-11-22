@@ -980,6 +980,9 @@ static int  rhiSsrDepthMinLevels = 0;					// mip count (0 = not built)
 // samples it at a roughness-proportional LOD so rough surfaces blur. Same mipped-target
 // machinery as the SSR Hi-Z above, but RGBA16F and an average (box) downsample.
 static rhi::RenderTargetHandle rhiSsrColorMipRT = 0;
+// DUDE smoke blur pyramid (RB_RHI_SmokeScenePyramid): the pre-smoke capture at half size and below
+static rhi::RenderTargetHandle rhiSmokePyrRT = 0;
+static int rhiSmokePyrW = 0, rhiSmokePyrH = 0, rhiSmokePyrLevels = 0;
 static int  rhiSsrColorMipW = 0, rhiSsrColorMipH = 0;	// == SSR march buffer size
 static int  rhiSsrColorMipLevels = 0;					// mip count (0 = not built)
 
@@ -5814,6 +5817,7 @@ void RB_RHI_ResetWorldTargets( void ) {
 	rhiSsrRT = 0;				rhiSsrW = rhiSsrH = 0;
 	rhiSsrDepthMinRT = 0;		rhiSsrDepthMinW = rhiSsrDepthMinH = rhiSsrDepthMinLevels = 0;
 	rhiSsrColorMipRT = 0;		rhiSsrColorMipW = rhiSsrColorMipH = rhiSsrColorMipLevels = 0;
+	rhiSmokePyrRT = 0;			rhiSmokePyrW = rhiSmokePyrH = rhiSmokePyrLevels = 0;
 	rhiSsrHistRT[0] = rhiSsrHistRT[1] = 0;
 	rhiSsrHistIdx = 0;			rhiSsrHistW = rhiSsrHistH = 0;
 	rhiSsrHistValid = false;
@@ -7279,6 +7283,72 @@ static void RB_RHI_DrawFullscreen( rhi::RHI *r, rhi::ShaderHandle prog,
 	r->Draw( da );
 
 	backEnd.pc.c_drawElements++;
+}
+
+/*
+=============
+RB_RHI_SmokeScenePyramid
+
+DUDE environment-aware smoke (softparticle.frag): a mip pyramid of the pre-smoke scene capture
+(_currentRender, just taken by RB_RHI_RenderSoftParticleStage), level 0 at half its size, down to
+1/32. The density blur and the lit-smoke light read the scene behind a puff at a level as coarse as
+the gaps between their taps, so the taps overlap into a smooth blur; read at full size, a small
+bright thing behind the smoke came back as one sharp copy per tap. Built once per view on the GPU
+(five small passes, nested in the scene pass like a shadow map's), only when smoke draws with
+density or lit smoke on. viewW/H = the view's size in the capture (its bottom-left corner). Returns
+the pyramid (0 = none: the backend has no mipped targets or the capture is missing; the shader then
+reads the capture as before), maxLod = its last level.
+=============
+*/
+rhi::ImageHandle RB_RHI_SmokeScenePyramid( rhi::RHI *r, int viewW, int viewH, float &maxLod ) {
+	maxLod = 0.0f;
+	idImage *cap = globalImages->currentRenderImage;
+	const bool vkMode = rhi::GetActiveBackendType() == rhi::BT_VULKAN;
+	if ( cap == NULL || cap->uploadWidth <= 1 || cap->uploadHeight <= 1 || ( vkMode && !cap->rhiCaptured ) ) {
+		return 0;
+	}
+	rhi::ShaderHandle prog = r->LoadShader( "smoke_down" );
+	if ( !prog ) {
+		return 0;
+	}
+	const int capW = cap->uploadWidth, capH = cap->uploadHeight;
+	if ( !RB_RHI_EnsureMippedRT( r, rhiSmokePyrRT, rhiSmokePyrW, rhiSmokePyrH, rhiSmokePyrLevels,
+			rhi::IF_RGBA16F, ( capW + 1 ) / 2, ( capH + 1 ) / 2, 5 ) ) {
+		return 0;
+	}
+
+	rhi::RenderParams cp;
+	memset( &cp, 0, sizeof( cp ) );
+	RB_RHI_IdentityMvp( cp.mvpMatrix );
+	// level 0: 2x2 box of the capture, the view's edge repeated past its corner of an oversized capture
+	cp.localParam0[1] = 0.0f;
+	cp.localParam0[2] = 1.0f / capW;
+	cp.localParam0[3] = 1.0f / capH;
+	cp.localParam1[0] = (float)( Max( 1, Min( viewW, capW ) ) - 1 ) / capW;
+	cp.localParam1[1] = (float)( Max( 1, Min( viewH, capH ) ) - 1 ) / capH;
+	r->BeginTargetPass( rhiSmokePyrRT, NULL );
+	if ( vkMode ) {
+		RB_RHI_DrawFullscreen( r, prog, cp, cap->rhiHandle );
+	} else {
+		RB_RHI_BindUnit( 0, cap );
+		RB_RHI_DrawFullscreen( r, prog, cp, 0 );
+	}
+	r->EndPass();
+	// levels 1..N: 2x2 box of the previous level (as the SSR glossy pyramid)
+	for ( int L = 1; L < rhiSmokePyrLevels; L++ ) {
+		rhi::RenderParams dp = cp;
+		dp.localParam0[0] = vkMode ? 0.0f : (float)( L - 1 );
+		dp.localParam0[1] = 1.0f;
+		rhi::ImageHandle src = r->GetRenderTargetMipImage( rhiSmokePyrRT, L - 1 );
+		r->BeginTargetMipPass( rhiSmokePyrRT, L, NULL );
+		RB_RHI_DrawFullscreen( r, prog, dp, src );
+		r->EndPass();
+	}
+	if ( !vkMode ) {
+		backEnd.glState.tmu[0].current2DMap = -1;	// direct binds bypassed the tmu cache
+	}
+	maxLod = (float)( rhiSmokePyrLevels - 1 );
+	return r->GetRenderTargetImage( rhiSmokePyrRT );
 }
 
 // Decal surface mask -> SSR. The reflection passes read roughness/metalness from the G-buffer's

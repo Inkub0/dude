@@ -305,6 +305,11 @@ bool RB_RHI_StageParallax( const drawSurf_s *surf, const viewDef_s *viewDef, rhi
 // multiplier, linear = false for NRD-YCoCg. 0 = none this view (other tiers, GL3): the caller uses the background colour.
 rhi::ImageHandle RB_RHI_SmokeLightSource( rhi::RHI *r, float &scale, bool &linear );
 
+// DUDE environment-aware smoke (RB_RHI_SmokeScenePyramid, RhiWorld.cpp): a mip pyramid of the pre-smoke capture, built
+// on the GPU right after it, so softparticle.frag's blur taps read a level as coarse as their spacing (no tap copies).
+// viewW/H = the view's size in the capture; maxLod = its last level; 0 = none (the shader reads the capture).
+rhi::ImageHandle RB_RHI_SmokeScenePyramid( rhi::RHI *r, int viewW, int viewH, float &maxLod );
+
 // screenshot support: composited desktops return garbage for front-buffer
 // reads, so R_ReadTiledPixels registers a destination and the executor
 // captures GL_BACK right before the next swap (GL_RGB, pack alignment 4)

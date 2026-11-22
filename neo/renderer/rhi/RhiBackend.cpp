@@ -3073,6 +3073,9 @@ static bool RB_RHI_RenderSoftParticleStage( rhi::RHI *r, const viewDef_t *viewDe
 	const bool smokeDark = smokeParticle && ( darkBlendOn || litStrength > 0.0f || smokeDensityOn );
 	const bool vkMode = rhi::GetActiveBackendType() == rhi::BT_VULKAN;
 	rhi::ImageHandle smokeLightImg = 0;
+	// the pre-smoke capture's blur pyramid (RB_RHI_SmokeScenePyramid), made with the capture: once per view
+	static rhi::ImageHandle smokePyrImg = 0;
+	static float smokePyrMaxLod = 0.0f;
 	if ( smokeDark ) {
 		if ( !backEnd.smokeBackgroundCaptured ) {
 			if ( vkMode ) {
@@ -3085,6 +3088,14 @@ static bool RB_RHI_RenderSoftParticleStage( rhi::RHI *r, const viewDef_t *viewDe
 				backEnd.glState.currenttmu = 0;
 			}
 			backEnd.smokeBackgroundCaptured = true;
+			// the density blur and the lit-smoke light read the scene behind a puff over several taps: a pyramid lets
+			// them read it as coarse as the taps' spacing, so they blend instead of showing a copy per tap
+			smokePyrImg = 0;
+			smokePyrMaxLod = 0.0f;
+			if ( darkBlendOn && ( r_smokeDensity.GetFloat() > 0.0f || litStrength > 0.0f ) ) {
+				smokePyrImg = RB_RHI_SmokeScenePyramid( r, viewDef->viewport.x2 - viewDef->viewport.x1 + 1,
+				                                        viewDef->viewport.y2 - viewDef->viewport.y1 + 1, smokePyrMaxLod );
+			}
 		}
 		parms.localParam0[0] = darkBlendOn ? 1.0f : 0.0f;			// dark-blend enable
 		parms.localParam0[1] = r_smokeDarkBlendFloor.GetFloat();	// opacity on a black background
@@ -3094,6 +3105,9 @@ static bool RB_RHI_RenderSoftParticleStage( rhi::RHI *r, const viewDef_t *viewDe
 		// screen); .y = the smoke-density gain (0 = off: the puff stays additive)
 		parms.windowCoord[0] = viewDef->projectionMatrix[0] * 0.5f * (float)( viewDef->viewport.x2 - viewDef->viewport.x1 + 1 );
 		parms.windowCoord[1] = smokeDensityOn ? 2.0f * idMath::ClampFloat( 0.0f, 1.0f, r_smokeDensity.GetFloat() ) : 0.0f;
+		// .z = the blur pyramid's last level, .w = 1 when there is one (unit 4; 0 = the taps read the capture)
+		parms.windowCoord[2] = smokePyrMaxLod;
+		parms.windowCoord[3] = smokePyrImg != 0 ? 1.0f : 0.0f;
 		if ( litStrength > 0.0f ) {
 			// the light: Path Tracing's albedo-free DI buffer (unit 3) when there is one, else the background capture.
 			// screenCorrection = ( 1 / view size for the DI buffer, its scale, the reference level ); windowCoord.x = the
@@ -3128,7 +3142,7 @@ static bool RB_RHI_RenderSoftParticleStage( rhi::RHI *r, const viewDef_t *viewDe
 	int uniOfs = r->AllocUniforms( &parms, sizeof( parms ), &ub );
 
 	// unit 0 = particle diffuse, unit 1 = _currentDepth
-	rhi::ImageHandle vkTex[4] = { 0, 0, 0, 0 };
+	rhi::ImageHandle vkTex[5] = { 0, 0, 0, 0, 0 };
 	if ( vkMode ) {
 		if ( pStage->texture.image ) {
 			pStage->texture.image->Bind();	// upload trigger only under Vulkan
@@ -3139,6 +3153,9 @@ static bool RB_RHI_RenderSoftParticleStage( rhi::RHI *r, const viewDef_t *viewDe
 			vkTex[2] = globalImages->currentRenderImage->rhiHandle;
 		}
 		vkTex[3] = smokeLightImg;		// lit smoke: the DI buffer (0 = none; the shader reads it only when localParam1.z > 0)
+		if ( smokeDark ) {
+			vkTex[4] = smokePyrImg;		// the blur pyramid (0 = none; read only when windowCoord.w > 0)
+		}
 	} else {
 		rhi::gl3ActiveTexture( GL_TEXTURE0 );
 		backEnd.glState.currenttmu = 0;
@@ -3153,6 +3170,12 @@ static bool RB_RHI_RenderSoftParticleStage( rhi::RHI *r, const viewDef_t *viewDe
 			rhi::gl3ActiveTexture( GL_TEXTURE2 );
 			backEnd.glState.currenttmu = 2;
 			globalImages->currentRenderImage->Bind();
+			if ( smokePyrImg != 0 ) {
+				// unit 4 = the blur pyramid (a render target, not an idImage: raw bind, the tmu cache told)
+				rhi::gl3ActiveTexture( GL_TEXTURE4 );
+				qglBindTexture( GL_TEXTURE_2D, (GLuint)smokePyrImg );
+				backEnd.glState.tmu[4].current2DMap = -1;
+			}
 		}
 		rhi::gl3ActiveTexture( GL_TEXTURE0 );
 		backEnd.glState.currenttmu = 0;
@@ -3190,6 +3213,7 @@ static bool RB_RHI_RenderSoftParticleStage( rhi::RHI *r, const viewDef_t *viewDe
 		da.textures[1] = vkTex[1];
 		da.textures[2] = vkTex[2];
 		da.textures[3] = vkTex[3];
+		da.textures[4] = vkTex[4];
 	}
 	r->Draw( da );
 
@@ -3203,6 +3227,12 @@ static bool RB_RHI_RenderSoftParticleStage( rhi::RHI *r, const viewDef_t *viewDe
 			rhi::gl3ActiveTexture( GL_TEXTURE2 );
 			backEnd.glState.currenttmu = 2;
 			globalImages->BindNull();
+			if ( smokePyrImg != 0 ) {
+				// the pyramid is rebuilt into this texture next view: never leave it bound while it is a target
+				rhi::gl3ActiveTexture( GL_TEXTURE4 );
+				qglBindTexture( GL_TEXTURE_2D, 0 );
+				backEnd.glState.tmu[4].current2DMap = -1;
+			}
 		}
 		rhi::gl3ActiveTexture( GL_TEXTURE0 );
 		backEnd.glState.currenttmu = 0;
