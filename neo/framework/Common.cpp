@@ -1533,6 +1533,8 @@ shutdown (otherwise the stamp would never reach disk and the wipe would re-fire 
 extern int Com_DudePresetContactShadows( int tier, int *steps );
 // Dhewm3SettingsMenu.cpp: whether a tier's RT overlay has RT contact shadows (0 / 1), -1 for none (stub without ImGui)
 extern int Com_DudePresetRtContactShadows( int tier );
+// Dhewm3SettingsMenu.cpp: a tier's RT skip-below-penumbra threshold where it blurs, -1 for none (stub without ImGui)
+extern float Com_DudePresetBlurMinPenumbra( int tier );
 
 void idCommonLocal::CheckConfigSchema( void ) {
 	if ( dude_cfgSchema.GetInteger() >= DUDE_CONFIG_SCHEMA ) {
@@ -1557,6 +1559,21 @@ void idCommonLocal::CheckConfigSchema( void ) {
 	}
 
 	if ( from >= 3 ) {
+		// 11 -> 12: RT shadow blur retuned (user, 2026-11-22): intensity 1.0 -> 0.33, falloff curve 0.47 -> 0.75 - a config
+		// still on an old default moves, a deliberate other value stays. The skip-below-penumbra threshold is the preset's
+		// where the RT overlay blurs: Nightmare's moved 2 -> 3 px, so a config on that tier with its ray tracing applied and
+		// still on 2 moves too (the registered default moved 2 -> 3 alongside, for configs off the presets).
+		if ( from < 12 ) {
+			static const comOldDefault_t rtBlurRetune2[] = {
+				{ "r_rtShadowBlurIntensity", 1.0f }, { "r_rtShadowBlurCurve", 0.47f },
+			};
+			Com_MoveOldDefaults( rtBlurRetune2, (int)( sizeof( rtBlurRetune2 ) / sizeof( rtBlurRetune2[0] ) ) );
+			const float tierPenumbra = Com_DudePresetBlurMinPenumbra( dude_preset.GetInteger() );
+			idCVar *minPenumbra = cvarSystem->Find( "r_rtShadowBlurMinPenumbra" );
+			if ( dude_rtx.GetInteger() > 0 && tierPenumbra == 3.0f && minPenumbra != NULL && minPenumbra->GetFloat() == 2.0f ) {
+				minPenumbra->SetFloat( tierPenumbra );
+			}
+		}
 		// 10 -> 11: screen-space contact shadows retuned with the between-steps hit and the new penumbra cone
 		// (r_contactShadowSoftness, user, 2026-11-16): occluder thickness 25 -> 23. A config still on the old
 		// default moves; a deliberate other value stays.

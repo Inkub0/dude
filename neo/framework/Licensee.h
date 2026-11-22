@@ -67,7 +67,9 @@ If you have questions concerning this license or the applicable additional terms
 // retuned: configs on the old defaults move, once.
 // 11 (2026-11-16): TARGETED step - screen-space contact shadow occluder thickness retuned 25 -> 23 alongside the new
 // r_contactShadowSoftness (8 deg) and the between-steps hit: configs on the old default move, once.
-#define DUDE_CONFIG_SCHEMA				11
+// 12 (2026-11-22): TARGETED step - RT shadow blur retuned again (intensity 0.33, falloff curve 0.75) and Nightmare (RTX)
+// skips the blur below 3 px instead of 2: configs on the old values move, once.
+#define DUDE_CONFIG_SCHEMA				12
 
 #ifdef ID_REPRODUCIBLE_BUILD
 	// for reproducible builds we hardcode values that would otherwise come from __DATE__ and __TIME__

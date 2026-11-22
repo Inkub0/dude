@@ -3522,7 +3522,7 @@ static const RtAugment rtAugment[PRESET_COUNT] = {
 /* Medium    */   { true,  true,  false, true,  0.75f, false, 0.75f, false, false, false, false, 0,    true,  -1.0f, -1.0f, -1.0f, 1.0f,  1.0f, false },
 /* High      */   { true,  true,  false, true,  0.8f,  false, 0.75f, true,  false, false, false, 0,    true,  -1.0f, -1.0f, -1.0f, 1.0f,  1.0f, true },
 /* Ultra     */   { true,  true,  true,  false, 1.0f,  true,  0.667f,true,  true,  true,  false, 0,    true,  0.5f,  1.0f,  1.0f,  1.0f,  4.0f, true },
-/* Nightmare */   { true,  true,  true,  false, 0.75f, true,  0.75f, true,  true,  false, true,  2,    true,  0.5f,  1.0f,  1.0f,  0.75f, 2.0f, true },
+/* Nightmare */   { true,  true,  true,  false, 0.75f, true,  0.75f, true,  true,  false, true,  2,    true,  0.5f,  1.0f,  1.0f,  0.75f, 3.0f, true },
 };
 
 
@@ -3732,7 +3732,7 @@ static void ApplyEnhancementPreset( int idx, int rtMode )
 		}
 		r_rtShadowBlur.SetBool( a.rtShadowBlur );
 		// sub-pixel-penumbra skip threshold: a per-tier default (Ultra skips harder at 4 px for a
-		// cheaper blur, Nightmare softens more lights at 2 px) owned only where the blur runs. It
+		// cheaper blur, Nightmare softens more lights at 3 px) owned only where the blur runs. It
 		// stays a free knob (the debug slider changes it without reading "Custom", and it is not
 		// matched in Detect), so leave it untouched on tiers that don't blur.
 		if ( a.rtShadowBlur ) {
@@ -5277,18 +5277,18 @@ static void DrawDbgGroup_RTShadows()
 	CvarSliderF( "Blur Intensity", r_rtShadowBlurIntensity, 0.0f, 4.0f, "%.2f", "How strongly the ray-traced shadows are blurred. The blur still follows the "
 		"scene - none where an object touches the surface, more as the gap grows - this scales "
 		"all of it. It tops out at 24 pixels, so high values mostly soften the edges near "
-		"contact further. 0 = hard shadows. Default 1.00." );
+		"contact further. 0 = hard shadows. Default 0.33." );
 
 	CvarSliderF( "Blur Falloff Curve", r_rtShadowBlurCurve, 0.25f, 4.0f, "%.2f", "How quickly a shadow softens as it gets further from the object casting it. "
 		"1 = the natural growth of a real light. Lower = soft almost straight away, then "
 		"levelling off (a more even blur). Higher = crisp for longer near the object, then "
-		"widening fast. Blur Intensity sets how much; this sets where. Default 0.47." );
+		"widening fast. Blur Intensity sets how much; this sets where. Default 0.75." );
 
 	CvarSliderF( "Skip Below Penumbra", r_rtShadowBlurMinPenumbra, 0.0f, 8.0f, "%.1f px", "Performance: a distant or small light casts a shadow edge finer than this many "
 		"screen pixels, so softening it would be invisible - skip its blur entirely and keep the "
 		"crisp hard ray (the whole per-light ray + blur chain is saved). Higher skips more lights "
-		"for more FPS; parallel suns are never skipped. 0 = blur every ray-served light. Default 2.0. "
-		"Preset defaults: 4 at Ultra(RTX), 2 at Nightmare(RTX). Watch rtblur.ray's calls/frame in r_vkGpuTime 2." );
+		"for more FPS; parallel suns are never skipped. 0 = blur every ray-served light. Default 3.0. "
+		"Preset defaults: 1 at High (RTX), 4 at Ultra (RTX), 3 at Nightmare (RTX). Watch rtblur.ray's calls/frame in r_vkGpuTime 2." );
 
 	ImGui::BeginDisabled( !r_rtShadowBlurStagger.GetBool() );
 	if ( !r_rtShadowBlurStagger.GetBool() ) {
@@ -7529,6 +7529,13 @@ int Com_DudePresetRtContactShadows( int tier )
 	return ( tier >= 0 && tier < PRESET_COUNT ) ? ( rtAugment[tier].rtContactShadows ? 1 : 0 ) : -1;
 }
 
+// DUDE: a tier's RT skip-below-penumbra threshold where its RT overlay blurs, or -1 (no blur there, or no such tier). For the
+// config-schema step that moves a config on the tier's old value (Common.cpp).
+float Com_DudePresetBlurMinPenumbra( int tier )
+{
+	return ( tier >= 0 && tier < PRESET_COUNT && rtAugment[tier].rtShadowBlur ) ? rtAugment[tier].blurMinPenumbra : -1.0f;
+}
+
 int Com_DudePresetContactShadows( int tier, int *steps )
 {
 	if ( tier < 0 || tier >= PRESET_COUNT ) {
@@ -8292,6 +8299,11 @@ int Com_DudePresetContactShadows( int tier, int *steps )
 int Com_DudePresetRtContactShadows( int tier )
 {
 	return -1;
+}
+
+float Com_DudePresetBlurMinPenumbra( int tier )
+{
+	return -1.0f;
 }
 
 int Com_DetectDudeRtx( void )

@@ -480,15 +480,16 @@ routing readout; G is the A against A control).
   shadow-casting light (see above). `r_rtShadowBlurStagger` is on there too (the preset owns the on/off, not the two distances).
 - `r_rtShadowBlurStagger` (0) / `r_rtShadowBlurStaggerNear` (192) / `r_rtShadowBlurStaggerFar` (380): see above.
 - `r_rtShadowBlur` (0): the toggle. Off = exactly the previous hard RT shadows.
-- `r_rtShadowBlurIntensity` (1.0, 0..4; Debugging -> RT Shadows -> "Blur Intensity"): scales the blur width. Replaced
+- `r_rtShadowBlurIntensity` (0.33, 0..4; Debugging -> RT Shadows -> "Blur Intensity"): scales the blur width. Replaced
   the "Light Size" / sun-angle pair (user, 2026-09-18: with the emitter model gone a "light size"
   has no reason to exist - it is a blur amount). Internally the width is still
   `3 * intensity * dOcc / (dLight - dOcc)` world units (point lights x `max(1, largest radius axis
   / 256)`; parallel suns 1 degree x intensity), so contact hardening is unchanged.
-- `r_rtShadowBlurCurve` (0.47, 0.25..4; Debugging -> RT Shadows -> "Blur Falloff Curve"): the exponent on the gap ratio -
+- `r_rtShadowBlurCurve` (0.75, 0.25..4; Debugging -> RT Shadows -> "Blur Falloff Curve"): the exponent on the gap ratio -
   width = `blurScale * g^curve`, `g = dOcc / (dLight - dOcc)` (caster-to-surface over
   caster-to-light distance). 1 = geometric growth; < 1 softens sooner then levels off; > 1 stays
-  crisp longer near the caster. Defaults 1.0 / 0.47 are the user's tuned look (retuned 2026-11-10 from 0.13 / 0.5,
+  crisp longer near the caster. Defaults 0.33 / 0.75 are the user's tuned look (retuned 2026-11-22 from 1.0 / 0.47,
+  which were retuned 2026-11-10 from 0.13 / 0.5,
   which were retuned 2026-10-19 from
   0.65 / 0.9, themselves retuned 2026-10-02 from the original 1.5 / 1.45: tighter, softer-sooner penumbra;
   the ReSTIR DI soft grate coverage shares both numbers); the
