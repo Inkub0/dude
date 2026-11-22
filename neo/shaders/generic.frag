@@ -41,5 +41,10 @@ void main() {
 		float luma = dot( c.rgb, vec3( 0.2126, 0.7152, 0.0722 ) );
 		c.rgb = max( mix( vec3( luma ), c.rgb, u_localParam0.x ), 0.0 );
 	}
+	// DUDE: a stage that multiplies the destination (filter / modulate) outputs 0..1 as on the stock 8-bit target, so it
+	// never brightens what it is meant to darken (localParam0.w, set only on the HDR float target; RB_RHI_FillStageParms)
+	if ( u_localParam0.w > 0.5 ) {
+		c = clamp( c, 0.0, 1.0 );
+	}
 	fragColor = c;
 }

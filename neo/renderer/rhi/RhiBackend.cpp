@@ -3409,6 +3409,22 @@ static void RB_RHI_FillStageParms( rhi::RenderParams &parms, const float mvp[16]
 		parms.localParam0[0] = r_hdrOverbrightSat.GetFloat();
 	}
 
+	// DUDE: the stock renderer drew into 8-bit targets, which clamp a stage's output to 0..1 before it blends, so a
+	// stage that multiplies what is already there - filter (dstColor, zero), modulate (zero, srcColor), 2x modulate
+	// (dstColor, srcColor), (zero, oneMinusSrcColor) - could only darken it or leave it, whatever its colour. Prey's
+	// floor grime decals (textures/decals/grime*: a filter with "rgb 2.0") rely on that: twice a mid-grey texture is
+	// neutral, darker grime darkens, and the brighter texels clip to 1. The HDR float scene buffer clamps nothing, so
+	// those texels brightened the floor and every decal showed as a lit rectangle. generic.frag clamps such a stage's
+	// output (localParam0.w) as the 8-bit target did. Additive and alpha-blended stages keep their HDR range.
+	if ( rbHdrActiveThisFrame ) {
+		const int srcBlend = pStage->drawStateBits & GLS_SRCBLEND_BITS;
+		const int dstBlend = pStage->drawStateBits & GLS_DSTBLEND_BITS;
+		if ( litHighlight || srcBlend == GLS_SRCBLEND_DST_COLOR
+		     || dstBlend == GLS_DSTBLEND_SRC_COLOR || dstBlend == GLS_DSTBLEND_ONE_MINUS_SRC_COLOR ) {
+			parms.localParam0[3] = 1.0f;
+		}
+	}
+
 	// fixed-function alpha test bits -> in-shader test (fail if a < ref)
 	switch ( pStage->drawStateBits & GLS_ATEST_BITS ) {
 	case GLS_ATEST_GE_128:
