@@ -364,3 +364,39 @@ it never had the gap.)
 
 Fidelity: with `r_hdr 0` (and no FSR / Vulkan post) the crop frames are unchanged. With HDR on they
 get the exposure the rest of play has, which is the point.
+
+## Multiplicative stages on the float target (2026-11-22, master 09525a39)
+
+The stock 8-bit target clamped a stage's output to 0..1 before it blended, so a stage that multiplies what is already
+there - filter (`gl_dst_color, gl_zero`), modulate (`gl_zero, gl_src_color`), 2x modulate (`gl_dst_color,
+gl_src_color`), `gl_zero, gl_one_minus_src_color` - could only darken it. The float buffer clamps nothing: Prey's floor
+grime decals (a filter with `rgb 2.0`) brightened the floor into lit rectangles. On the HDR target only,
+`RB_RHI_FillStageParms` flags such stages (`localParam0.w`) and `generic.frag` clamps their output to 0..1, as the 8-bit
+target did. Fidelity: back to the stock behaviour; additive and alpha-blended stages keep their HDR range. Not covered:
+the custom-ARB, texgen and soft-particle stage paths.
+
+The same flag covers DUDE's lit decal highlights (`r_decalLitHighlights`: a decal's additive `_add` stage redrawn as
+`gl_dst_color, gl_one`, so it adds in proportion to the light on the wall). Clamped, a highlight adds at most the
+wall's own light (2x at most), as that feature does on the 8-bit target; before the clamp a highlight stage coloured
+above 1 could add more under HDR.
+
+**To test (user, 2026-11-22): whether any decal highlight in DUDE Doom 3 is visibly capped by this.**
+- Stock data cannot change: a scan of `base/pak000-005.pk4` and `d3xp/pak000-001.pk4` finds a single decal
+  (`DECAL_MACRO`) with an `_add` stage, `textures/decals/ballburn_rev`, and the feature skips it (its name reads as
+  emissive). Neither Doom 3 nor Resurrection of Evil has a lit decal highlight at all.
+- Quake 4 cannot change either: its only lit decal highlights are `textures/decals/wallbullets1-4` (`decals.mtr`), a
+  2x-modulate stage plus `blend add` of `wallbullets*_add.tga` with no colour, so the highlight outputs at most the
+  texture's 1 and the clamp is a no-op on both stages. They are map-placed, 15 in 4 maps; viewpoints, the decal 72
+  units ahead at its own height (`noclip` first; DUDE takes a pitch after the yaw):
+  - `map game/airdefense1` (9 decals, the 2026-11-10 report): `setviewpos 9760 -2000 46 180` - two on the wall at
+    x 9664 (y -1963, -2034), a third at 9845 -1747; `setviewpos 10264 -2716 68 0` - two func_static ones at
+    x 10336 (y -2688, -2744); also 9884 -5606 96 (facing -y), 9412 -2193 59 and 9441 -2128 67, 10130 -2816 48.
+  - `map game/process2`: `setviewpos -68 -956 11452 180` - two func_static ones at x -140 (y -972, -940).
+  - `map game/tram1`: `setviewpos 10495 -1161 16 225` - one on a wall at 10445 -1211 16, another on the floor at
+    10472 -1200 -48.
+  - `map game/walker`: `setviewpos 12824 -18276 -2564 0` - one at 12896 -18276 -2564, another at 13184 -18242 -2532.
+  On any of them, `r_hdr 1` and `r_hdr 0` should match; `r_decalLitHighlights 0` / `1` shows the feature itself (the
+  rim shine follows the wall's light, gone on a dark wall).
+- So the clamp can only reach a lit decal highlight in a mod or pack whose `_add` decal stage carries a colour above 1
+  (an `rgb` / `color` expression; textures and vertex colours stop at 1): if one turns up, compare `r_hdr 1` with
+  `r_hdr 0` on a brightly lit wall.
