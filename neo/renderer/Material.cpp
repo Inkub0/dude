@@ -110,6 +110,7 @@ void idMaterial::CommonInit() {
 	numAmbientStages = 0;
 	stages = NULL;
 	stageExtras = NULL;
+	tessListed = false;
 	editorImage = NULL;
 	lightFalloffImage = NULL;
 	shouldCreateBackSides = false;
@@ -1342,6 +1343,92 @@ static bool R_BumpHeightScale( const char *imageProgram, float &outScale, idStr 
 }
 
 /*
+===============
+R_MaterialTessHeightImage
+
+DUDE (docs/tessellation.md): the signed displacement height for a bump stage's image program.
+Same source rule the parallax path uses (docs/parallax.md), and for the same reason. An `_h`
+inside addnormals( _local, heightmap( _h, N ) ) is only a COARSE SECONDARY layer -- the real
+surface detail lives in the authored `_local`. On the stock skeleton's skull the `_h` is nearly
+featureless (std 6.8/255, deepest pockets 0.06 below flat) while the height integrated out of
+the COMBINED normal carries 2.7x the variation and 3.3x deeper pockets (std 18.4, 0.21 below
+flat). Displacing from the `_h` there barely moves anything. Only when the normal was generated
+from a height map ALONE is the authored `_h` the ground truth -- integrating a height back out
+of a normal that was built from it is a lossy round trip.
+===============
+*/
+static idImage *R_MaterialTessHeightImage( const char *imageName ) {
+	float tessBake = 0.0f;
+	idStr tessAuthored;
+	if ( imageName[0] ) {
+		R_BumpHeightScale( imageName, tessBake, &tessAuthored );
+	}
+	const bool generatedNormal = imageName[0]
+		&& idStr::FindText( imageName, "heightmap", false ) >= 0
+		&& idStr::FindText( imageName, "addnormals", false ) < 0;
+	return R_CreateTessHeightImage( imageName, generatedNormal ? tessAuthored.c_str() : "" );
+}
+
+// Vulkan only: the GL3 backend's 3.3 core context has no tessellation stages, and the presets
+// set r_tessellation from High up on both backends, so GL3 would solve height fields for a
+// feature it never draws.
+static bool R_TessHeightBackend( void ) {
+	return r_tessellation.GetBool() && glConfig.rhiBackend && !glConfig.coreProfile;
+}
+
+static bool R_TessHeightWanted( const char *materialName ) {
+	return R_TessHeightBackend() && R_TessListContains( materialName );
+}
+
+/*
+===============
+idMaterial::ApplyTessList
+
+DUDE tessellation hard list (docs/tessellation.md "Hard list"). A listed material the renderer
+cannot tessellate is refused here, once, with a warning naming why, instead of being skipped
+silently per draw:
+  - a material that is never drawn (no stages: textures/common/shadow, the shadow-only hull some
+    monsters carry, clip surfaces) only casts shadows or blocks traces;
+  - a GUI surface is drawn by the GUI path, never through the tessellation stages;
+  - a per-view CPU deform (sprite, tube, flare, expand, move, turbulent, eyeBall) replaces the
+    surface with new geometry every view; a particle deform only emits particles from the
+    surface, which draws as it is, so it may be listed;
+  - an opaque surface with no lit stage is drawn only by the stage pass's helpers (custom /
+    built-in ARB programs, texgen), which draw the flat mesh: its depth would disagree with a
+    tessellated prepass under depth-EQUAL.
+===============
+*/
+void idMaterial::ApplyTessList( void ) {
+	tessListed = false;
+	if ( !R_TessListContains( GetName() ) ) {
+		return;
+	}
+	const char *why = NULL;
+	if ( !IsDrawn() ) {
+		why = "it is never drawn (a shadow-only or clip surface)";
+	} else if ( HasGui() ) {
+		why = "it is a GUI surface";
+	} else if ( deform != DFRM_NONE && deform != DFRM_PARTICLE && deform != DFRM_PARTICLE2 ) {
+		why = "its deform rebuilds the surface every view";
+	} else if ( coverage != MC_TRANSLUCENT && !ReceivesLighting() ) {
+		why = "it is opaque with no lit stage";
+	}
+	if ( why ) {
+		common->Warning( "tessellation list: '%s' is listed but %s - left flat", GetName(), why );
+		return;
+	}
+	tessListed = true;
+	// listed after the parse (reloadTessList, tessListAdd): build the height the parse skipped
+	if ( R_TessHeightBackend() && stageExtras ) {
+		for ( int i = 0; i < numStages; i++ ) {
+			if ( stages[i].lighting == SL_BUMP && stageExtras[i].tessHeightImage == NULL && stages[i].texture.image ) {
+				stageExtras[i].tessHeightImage = R_MaterialTessHeightImage( stages[i].texture.image->imgName );
+			}
+		}
+	}
+}
+
+/*
 =================
 idMaterial::ParseStage
 
@@ -1997,32 +2084,11 @@ void idMaterial::ParseStage( idLexer &src, const textureRepeat_t trpDefault ) {
 	// on a character UV atlas), so they do not share an image even when both are on.
 	// Gated at parse time like parallax, so off = no extra resident textures and
 	// bit-for-bit vanilla; toggling r_tessellation takes effect on the next map load.
-	// Only where a backend can tessellate: the GL3 backend's 3.3 core context has no
-	// tessellation stages (RB_RHI_TessellateSurf is Vulkan-only), and the presets set the
-	// cvar from High up on both backends, so GL3 was solving hundreds of height fields at
-	// every level load for a feature it never draws.
-	const bool backendTessellates = glConfig.rhiBackend && !glConfig.coreProfile;		// Vulkan
-	if ( r_tessellation.GetBool() && backendTessellates && ss->lighting == SL_BUMP ) {
-		float tessBake = 0.0f;
-		idStr tessAuthored;
-		if ( imageName[0] ) {
-			R_BumpHeightScale( imageName, tessBake, &tessAuthored );
-		}
-		// Same source rule the parallax path uses (docs/parallax.md), and for the same
-		// reason. An `_h` inside addnormals( _local, heightmap( _h, N ) ) is only a COARSE
-		// SECONDARY layer -- the real surface detail lives in the authored `_local`. On the
-		// stock skeleton's skull the `_h` is nearly featureless (std 6.8/255, deepest
-		// pockets 0.06 below flat) while the height integrated out of the COMBINED normal
-		// carries 2.7x the variation and 3.3x deeper pockets (std 18.4, 0.21 below flat).
-		// Displacing from the `_h` there barely moves anything.
-		// Only when the normal was generated from a height map ALONE is the authored `_h`
-		// the ground truth -- integrating a height back out of a normal that was built from
-		// it is a lossy round trip.
-		const bool generatedNormal = imageName[0]
-			&& idStr::FindText( imageName, "heightmap", false ) >= 0
-			&& idStr::FindText( imageName, "addnormals", false ) < 0;
-		pd->parseStageExtras[ ss - pd->parseStages ].tessHeightImage = R_CreateTessHeightImage( imageName,
-			generatedNormal ? tessAuthored.c_str() : "" );
+	// Only where a backend can tessellate (R_TessHeightBackend), and only for a material
+	// the tessellation hard list names: nothing else is ever displaced, so the world's
+	// bump materials no longer each solve a height field at level load for nothing.
+	if ( ss->lighting == SL_BUMP && R_TessHeightWanted( GetName() ) ) {
+		pd->parseStageExtras[ ss - pd->parseStages ].tessHeightImage = R_MaterialTessHeightImage( imageName );
 	}
 }
 
@@ -2880,6 +2946,9 @@ bool idMaterial::Parse( const char *text, const int textLength ) {
 	// DUDE PBR (docs/pbr-materials.md Phase B): pick up this material's
 	// metalness/roughness from the pbr table, if it has an entry
 	ApplyPbrTable();
+
+	// DUDE tessellation hard list (docs/tessellation.md "Hard list"): listed or not
+	ApplyTessList();
 
 	// finish things up
 	if ( TestMaterialFlag( MF_DEFAULTED ) ) {

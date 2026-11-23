@@ -198,6 +198,11 @@ typedef struct srfTriangles_s {
 	// dragged the lighting of its moving limbs behind them. Owner-only, never inherited. 0 = none.
 	unsigned int				tessDeformPrevVB;		// rhi::BufferHandle (0 = none)
 	unsigned long long			tessDeformPrevAddr;		// its device address (0 = no BDA / none)
+	// DUDE tessellation hard list (docs/tessellation.md): a decal overlay (blood, wounds) projected onto
+	// at least one surface whose material is listed. The overlay's own decal material is not in the list;
+	// it is tessellated in the blended pass so it curves with the body under it instead of sinking into
+	// it. Set each time idRenderModelOverlay::AddOverlaySurfacesToModel rebuilds the overlay.
+	bool						tessFollowsBase;
 } srfTriangles_t;
 
 typedef idList<srfTriangles_t *> idTriList;

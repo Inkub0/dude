@@ -1844,7 +1844,7 @@ void RB_RHI_FlushTessJobs( void ) {
 // Roadmap B: if this surface was deformed once this frame (Roadmap B) AND it is a classifier-approved
 // tess candidate (the caller passes `tess`, from RB_RHI_TessellateSurf), rebind the draw to the
 // pre-deformed expanded buffer + its expanded index count and disable fixed-function tess. Surfaces the
-// classifier excludes (eyes/teeth/headgear/etc.) keep `tess` false here, so they NEVER draw the deformed
+// tessellation list leaves flat (eyes, teeth, headgear, guns...) keep `tess` false here, so they NEVER draw the deformed
 // buffer even though it may have been dispatched -- they render their base geometry, exactly as today.
 void RB_RHI_ApplyDeform( const srfTriangles_s *tri, rhi::BufferHandle &vb, int &vertOfs,
                          rhi::BufferHandle &ib, int &idxOfs, int &idxCount, bool &tess ) {
@@ -3794,23 +3794,20 @@ static void RB_RHI_RenderShaderPasses( rhi::RHI *r, const viewDef_t *viewDef, co
 
 		// DUDE tessellation (docs/tessellation.md): this pass draws a material's ambient/emissive
 		// stages. Two cases:
-		//  - Roadmap B deform-once: a classifier-approved BODY surface was pre-deformed into
-		//    tri->tessDeformVB this frame -- draw THAT (the same expanded, uniform-L buffer the zfill
-		//    prepass sealed from) so a DEPTHFUNC_EQUAL emissive stage (e.g. the imp burning-corpse
-		//    glow) matches the deformed depth instead of failing EQUAL against it. The deform decision
-		//    uses TessellateSurf(surf,FALSE) -- NOT the forBlendPass=true call, whose all-additive
-		//    exclusion (RhiWorld.cpp) would reject the all-additive glow and keep the ember dropped.
-		//    Gating additionally on tessDeformVB!=0 means only a surface actually deform-dispatched (the
-		//    body) takes it; a view-oriented sprite/particle glow and the blood decal have none.
+		//  - Roadmap B deform-once: a listed BODY surface was pre-deformed into tri->tessDeformVB this
+		//    frame -- draw THAT (the same expanded, uniform-L buffer the zfill prepass sealed from) so a
+		//    DEPTHFUNC_EQUAL emissive stage (e.g. the imp burning-corpse glow) matches the deformed depth
+		//    instead of failing EQUAL against it. Gating on tessDeformVB!=0 means only a surface actually
+		//    deform-dispatched (the body) takes it; a particle glow and the blood decal have none.
 		//  - Otherwise (no deform buffer): fixed-function PN-tessellate via generic.tese (forBlendPass
 		//    =true). generic.tese ALSO runs dudeTessDisplace off the surface bump (bound on unit 1 below),
 		//    so an on-body EQUAL blend stage — the burning-corpse ember, a self-illum add, a mod emissive —
 		//    lands on the displaced zfill depth instead of failing EQUAL wherever the body is pushed out
-		//    (the bug that left the ember only on flat patches like the soles of the feet). A blood-overlay
-		//    decal is a SEPARATE surface with no bump stage, so it binds flatNormalMap => relief 0 => it
-		//    merely follows the PN base with no push, as before. (A PURELY additive glow — RoE soul aura —
-		//    is excluded from tessellation entirely by RB_RHI_TessellateSurf(forBlendPass), so it never
-		//    reaches here; only the deform-once buffer can carry it, hence the FALSE probe above.)
+		//    (the bug that left the ember only on flat patches like the soles of the feet). The hard list
+		//    gives a listed material the same answer here as in zfill, so the two always agree. A blood-
+		//    overlay decal is a SEPARATE surface with no bump stage, so it binds flatNormalMap => relief 0
+		//    => it merely follows the PN base with no push. Particles a corpse emits (`deform particle`,
+		//    e.g. the RoE soul aura) carry their own unlisted materials and stay flat.
 		bool useDeform = false;
 		bool tess = RB_RHI_TessellateSurf( surf, true );
 		if ( RB_RHI_TessellateSurf( surf, false ) && tri->tessDeformVB && tri->tessDeformIB ) {

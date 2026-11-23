@@ -1331,7 +1331,7 @@ idRenderModel *R_EntityDefDynamicModel( idRenderEntityLocal *def ) {
 
 			// add any overlays to the snapshot of the dynamic model
 			if ( def->overlay && !r_skipOverlays.GetBool() ) {
-				def->overlay->AddOverlaySurfacesToModel( def->cachedDynamicModel );
+				def->overlay->AddOverlaySurfacesToModel( def->cachedDynamicModel, def->parms.customSkin, def->parms.customShader );
 			} else {
 				idRenderModelOverlay::RemoveOverlaySurfacesFromModel( def->cachedDynamicModel );
 			}

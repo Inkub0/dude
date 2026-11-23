@@ -909,7 +909,7 @@ void idMD5Mesh::TransformScaledVerts( idDrawVert *verts, const idJointMat *entJo
 	path uses is deliberately NOT applied here: it is per-EDGE on the runtime, and any
 	per-triangle mix of subdivided/flat neighbours T-junction-cracks on a shared short
 	edge. r_tessMinEdge stays a fixed-function-path control; the eye/dense-cluster
-	over-inflation it guarded is handled by the classifier's name/path exclusions.
+	over-inflation it guarded is handled by the tessellation list leaving those parts flat.
 
 	FIDELITY: uniform integer L == equal_spacing, bit-identical to the shipping
 	fractional_odd_spacing only for ODD L (default r_tessLevel 5 is odd). Even L shifts

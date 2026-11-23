@@ -67,6 +67,7 @@ Staging layout (`dist/release-X.Y/`), one folder per platform, then zip/tar it:
 | `base/gamepad.cfg`, `base/gamepad-d3xp.cfg`, `base/mods-cvar-translation.cfg` | ✓ | ✓ |
 | `base/pbr/pbr_materials.cfg`, `base/pbr/pbr_overrides.cfg` (else PBR classifies nothing) | ✓ | ✓ |
 | `d3xp/pbr/pbr_game.cfg` — the RoE-only PBR rows, also read by LM (since 0.9.10), **loose**; take it from git | ✓ | ✓ |
+| `base/tess/doom3.cfg`, `d3xp/tess/roe.cfg`, `d3le/tess/lostmission.cfg` — the tessellation hard list (docs/tessellation.md "Hard list"; without it nothing tessellates), **loose**; take them from git | ✓ | ✓ |
 | `base/emissive/game/mars_city1.cfg` — the authored emissive-lights setup behind Graphics > Lights & Atmosphere > Emissive Lights (since 0.9.10), **loose**; take it from git, never the `.cfg.recovery` | ✓ | ✓ |
 | `base/def/*.def`, `d3xp/def/*.def`, `d3le/def/*.def` — the `g_extraLights` def overrides (since 0.9.7), **loose** (see below) | ✓ | ✓ |
 | `COPYING.txt`, `COPYING-QUAKE4-EXCEPTION.txt`, `README.md` | ✓ | ✓ |
@@ -202,9 +203,10 @@ tools/quake4/q4base_licence_audit.py --so build/q4base.so --sdk <pristine SDK so
 - The Quake 4 part of the notes and the dude-q4 release page carry **no donation link**.
 - Name Quake 4 only as what DUDE runs ("runs Quake 4 — not included"); no Quake 4 logo or art.
 - Never attach baked AO, env probes or other data generated from Quake 4 maps.
-- The dude-q4 archive carries one DUDE data file, `q4base/pbr/pbr_materials.cfg` (DUDE's
-  Quake 4 PBR table, GPLv3, since 0.9.10): package-q4.sh takes it from git HEAD and the README
-  says what it is. It holds DUDE's numbers keyed by material names, no game data.
+- The dude-q4 archive carries two DUDE data files, `q4base/pbr/pbr_materials.cfg` (DUDE's
+  Quake 4 PBR table, GPLv3, since 0.9.10) and `q4base/tess/quake4.cfg` (the tessellation hard
+  list, since 0.9.11): package-q4.sh takes them from git HEAD and the README says what they are.
+  They hold DUDE's numbers and choices keyed by material names, no game data.
   Optional Quake 4 PBR sidecar packs follow the baked-AO rule: published on Inkub0/dude-q4 only.
 
 ## 4. Release notes + publish (user action, never the agent)

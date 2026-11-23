@@ -55,12 +55,20 @@
 !/d3xp/pbr/pbr_game.cfg
 # the PBR editor's RoE per-texture steps ("Save for next bake"): a bake input of the RoE / LM sidecar packs
 !/d3xp/pbr/edits/
+# the tessellation hard list (docs/tessellation.md "Hard list"): the shipped RoE list; tess/user.cfg
+# (the in-game tessListAdd / tessListRemove edits, in the dude folder = the repo under run.sh) stays local
+!/d3xp/tess/
+/d3xp/tess/*
+!/d3xp/tess/roe.cfg
 # d3le (Lost Mission) game data is ignored (its pk4s and description.txt), EXCEPT DUDE's def
 # overrides (id's restored commented-out lights), mirroring d3xp/def
 /d3le/*
 !/d3le/def/
 /d3le/def/*
 !/d3le/def/*.def
+!/d3le/tess/
+/d3le/tess/*
+!/d3le/tess/lostmission.cfg
 savegames/
 /base/generated/
 /base/screenshots/
@@ -96,3 +104,6 @@ vkpipelinecache.bin
 
 # DUDE: tools/quake4/smoke-maps.sh sweep logs
 /logs/
+
+# the in-game tessellation list edits (tessListAdd / tessListRemove): local, fold with tools/tess_list_seed.py
+**/tess/user.cfg

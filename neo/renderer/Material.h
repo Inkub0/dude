@@ -464,6 +464,18 @@ public:
 						// (re)runs the table lookup for this material; called at parse time
 						// and by the reloadPbrTable console command
 	void				ApplyPbrTable( void );
+
+						// DUDE tessellation hard list (docs/tessellation.md "Hard list"): this material
+						// is named in a tess/*.cfg list, so a surface drawing it on an animated md5
+						// model is tessellated (Vulkan, r_tessellation). The list is the only thing that
+						// decides. A listed material the renderer cannot tessellate (never drawn, a GUI
+						// surface, a per-view CPU deform, an opaque surface with no lit stage) is refused with a
+						// warning and reports false.
+	bool				IsTessListed( void ) const { return tessListed; }
+						// (re)runs the list lookup for this material, and builds the displacement height
+						// the parse skipped if it is newly listed; at parse time, by reloadTessList and
+						// by the in-game list edits (tessListAdd / tessListRemove)
+	void				ApplyTessList( void );
 						// in-game material editor (Com_DrawPbrMaterialEditor): push params
 						// straight onto the material for real-time preview, bypassing the
 						// table. -1 = inherit, as in the table.
@@ -817,6 +829,7 @@ private:
 	shaderStageExtra_t *stageExtras;		// DUDE: numStages entries next to stages (GetStageExtra)
 	bool				decalBlood;			// DUDE: a blood decal (content flag or a blood-like name)
 	bool				decalGlass;			// DUDE: a glass pane / glass-named decal (its sheen stays)
+	bool				tessListed;			// DUDE: named in the tessellation hard list (IsTessListed)
 
 	void				ClassifyDecal( void );	// DUDE: fills the three decal classes above after a parse
 };

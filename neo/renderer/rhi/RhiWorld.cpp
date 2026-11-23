@@ -2057,27 +2057,42 @@ static int RB_RHI_ResolvePbrMaterial( const idMaterial *mat, float &metal, float
 RB_RHI_TessellateSurf
 
 DUDE tessellation (docs/tessellation.md): should this surface route through the
-PN-triangle tessellation pipeline? True only on the Vulkan backend with
-r_tessellation on, for a character/monster mesh — the worldspawn BSP (index 0),
-static props and the first-person viewmodel are left flat. The opaque prepass +
-interaction/ambient passes call with forBlendPass = false (they must agree under
-depth-EQUAL, so translucent / pure-emissive surfaces are excluded); the blended
-material pass calls with forBlendPass = true so blood-overlay decals — translucent,
-projected onto the monster's model — PN-tessellate too.
+PN-triangle tessellation pipeline? The tessellation hard list decides ("Hard list"):
+the surface's material must be named in a tess list, tess/<name>.cfg (idMaterial::IsTessListed,
+set once at parse), or, in the blended pass, the surface must be a decal overlay
+projected onto a listed surface (srfTriangles_t::tessFollowsBase, set where the overlay
+is attached). Nothing is guessed from model folders or material names any more.
+
+What remains here is what the renderer can do, not what the content is: Vulkan with
+r_tessellation on; an animated md5 entity (static props, the world BSP and particles
+never); not the first-person view weapon (its depth hack range). The opaque prepass +
+interaction / ambient passes call with forBlendPass = false and skip translucent
+surfaces (they cannot seal depth for depth-EQUAL); the blended material pass calls with
+forBlendPass = true. A listed material gets the same answer in every pass, so the
+prepass and every depth-EQUAL pass after it displace to the same depth.
 
 Under Roadmap B deform-once (r_tessDeform), the BODY is drawn from a pre-deformed
 buffer (tri->tessDeformVB), NOT this fixed-function path — RB_RHI_TessOrDeform /
 RB_RHI_ApplyDeform substitute it and clear the tess flag. The forBlendPass = true
-fixed-function path then only ever runs for a blood-overlay decal, which is a SEPARATE
-surface with no deform buffer; it follows the base mesh's (welded) normals — welded on
-tri->verts in idMD5Mesh::UpdateSurface so the decal rides the same PN surface as the
-deformed body instead of clipping through it.
+fixed-function path then only runs for surfaces with no deform buffer (blood-overlay
+decals, listed translucent cards such as squad badges); a decal follows the base
+mesh's (welded) normals, welded on tri->verts in idMD5Mesh::UpdateSurface so it rides
+the same PN surface as the deformed body instead of clipping through it.
 ===================
 */
 bool RB_RHI_TessellateSurf( const drawSurf_s *surfIn, bool forBlendPass ) {
 	const drawSurf_t *surf = surfIn;
 	if ( !r_tessellation.GetBool()
 	     || rhi::GetActiveBackendType() != rhi::BT_VULKAN ) {
+		return false;
+	}
+	const idMaterial *mat = surf->material;
+	if ( mat == NULL ) {
+		return false;
+	}
+	const bool listed = mat->IsTessListed();
+	const bool followsBase = forBlendPass && surf->geo != NULL && surf->geo->tessFollowsBase;
+	if ( !listed && !followsBase ) {
 		return false;
 	}
 	const viewEntity_t *space = surf->space;
@@ -2087,164 +2102,22 @@ bool RB_RHI_TessellateSurf( const drawSurf_s *surfIn, bool forBlendPass ) {
 	if ( space->weaponDepthHack || space->modelDepthHack != 0.0f ) {
 		return false;
 	}
-	const idMaterial *mat = surf->material;
-	if ( mat == NULL || mat->HasGui() ) {
-		return false;
-	}
-	// Translucent surfaces don't seal depth, so they can't tessellate in the opaque
-	// prepass/interaction passes (depth-EQUAL). The blended pass, though, draws them
-	// directly — where following the tessellated base is exactly what a blood decal
-	// needs — so allow them there.
 	if ( !forBlendPass && mat->Coverage() == MC_TRANSLUCENT ) {
 		return false;
 	}
-	// The blend pass tessellates conformal decal overlays (blood on the body) so they
-	// follow the deformed mesh. But a character entity can ALSO carry view-oriented
-	// additive glow/particle surfaces that inherit its model path — e.g. the RoE harvest
-	// "soul" aura, emitted from the corpse material via `deform particle` as
-	// textures/particles/ember_mid. Those are camera-facing sprite quads with degenerate
-	// normals; PN-tessellating + inward-displacing them collapses/clips the quads and the
-	// aura vanishes (Vulkan-only, only when r_tessellation is on — hence GL3 is unaffected).
-	// Blood decals alpha-blend and conform to the mesh; glows/particles are purely additive,
-	// so skip a surface whose ambient stages are ALL additive.
-	if ( forBlendPass ) {
-		bool anyAmbient = false, allAdditive = true;
-		for ( int i = 0; i < mat->GetNumStages(); i++ ) {
-			const shaderStage_t *st = mat->GetStage( i );
-			if ( st->lighting != SL_AMBIENT ) {
-				continue;
-			}
-			anyAmbient = true;
-			if ( ( st->drawStateBits & ( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS ) )
-			     != ( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE ) ) {
-				allAdditive = false;
-				break;
-			}
-		}
-		if ( anyAmbient && allAdditive ) {
-			return false;
-		}
-	}
-	const char *matName = mat->GetName();
-
-	// Characters/monsters only, gated on the ENTITY's model path rather than the
-	// surface material. A blood overlay is added to the monster's model but carries a
-	// textures/decals material — the entity's model still resolves to the monster md5,
-	// so it's recognised as monster geometry and can follow the deformed base. This is
-	// also more robust than IsDynamicModel() for props (a knocked-over moveable becomes
-	// a dynamic AF ragdoll and slipped a DM_STATIC test — that's how chair3 leaked).
-	// md5 model files live under models/md5/monsters/ (monsters), models/md5/chars/
-	// (human NPC bodies — security, marine, suit, labcoat...), models/md5/characters/
-	// (NPC def_head heads: models/md5/characters/npcs/heads|zheads/...) and
-	// models/md5/heads/ (the main-character def_heads — betruger, campbell, swann,
-	// sarge, player). Match all four substrings so every human/monster body AND head
-	// tessellates. Every md5mesh whose path contains "heads/" is a character/zombie
-	// head (verified — no props or world geometry live there), so "heads/" is safe.
-	// Props are models/mapobjects/. Cutscene actors live under models/md5/cinematics/
-	// but so does cinematic SCENERY (rocks, walls, clouds, wall meshes) and the actor's
-	// weapon props — so "cinematics/" can't be whitelisted wholesale. A cinematic ACTOR,
-	// though, wears a real character/monster SKIN (models/characters/mcneil/body,
-	// .../male_npc/soldier/soldier, models/monsters/imp/imp), while cinematic scenery and
-	// weapon props do not. So admit a cinematics/ mesh only when its MATERIAL is a
-	// character/monster skin — the intro McNeil + marine tessellate, the rocks stay flat.
-	// (Blood-overlay decals still ride in on the model path: their monster model resolves
-	// to monsters/… even though the decal material is textures/decals/….)
-	// Quake 4 keeps every head mesh under models/lipsync/marine_head/ (33 meshes, all
-	// heads - the lip-synced head entity bound to the body), which none of the Doom 3
-	// substrings matches ("marine_head/" is not "heads/"), so "lipsync/" admits them.
 	const idRenderModel *entModel = space->entityDef->parms.hModel;
-	const char *modelName = entModel ? entModel->Name() : "";
-	const bool modelIsChar = idStr::FindText( modelName, "monsters/", false ) != -1
-	  || idStr::FindText( modelName, "characters/", false ) != -1
-	  || idStr::FindText( modelName, "chars/", false ) != -1
-	  || idStr::FindText( modelName, "heads/", false ) != -1
-	  || idStr::FindText( modelName, "lipsync/", false ) != -1;
-	const bool cinematicActor = idStr::FindText( modelName, "cinematics/", false ) != -1
-	  && ( idStr::FindText( matName, "models/characters/", false ) != -1
-	    || idStr::FindText( matName, "models/monsters/", false ) != -1 );
-	if ( !modelIsChar && !cinematicActor ) {
+	if ( !R_TessModelIsMD5( entModel ) ) {
 		return false;
 	}
-	// Small, highly convex facial sub-meshes (eyes, teeth, tongue, mouth interiors,
-	// jaws, eyelashes) get inflated by PN straight through the surrounding face.
-	// Exclude them by material name so r_tessMinEdge can stay low enough to catch
-	// ears/fingers without touching them. The head *skin* (which carries the ears) is
-	// a different material and still tessellates.
-	//  - Monsters + player name these "...eye..."/"...teeth..."/"...tongue..."/
-	//    "...mouth..."/"...jaw..." (cacoeye, cacodemon_mouth, pinky/teeth, mtongue,
-	//    zjaw01...). The only non-facial "eye" matches (skcubeyellow, hell eyeskin
-	//    walls) are static/world, already excluded above.
-	//  - Human NPC eyes/teeth/tongue are the shared models/characters/common/ folder
-	//    (left*/right* eyes, teeth*, tongue) — all facial bits, no body geometry.
-	//  - "lashes" (not "lash") avoids matching the commando's muzzle flash (mflash).
-	// (docs/tessellation.md)
-	// Rigid headgear — helmets, goggles/visors, eyeglasses — is hard, thin, often
-	// near-flat shell geometry: PN smoothing balloons it and inward displacement
-	// cracks the visor/lens open (the security guard's goggles broke visibly). It
-	// gains nothing from tessellation (it isn't organic), so exclude it while the
-	// surrounding face skin/ears still smooth.
-	//  - "gog"      : security guard headgear when the regsec skin is applied
-	//                 (helmet+goggles+mask baked as one material,
-	//                 models/characters/male_npc/security/gog).
-	//  - "zsechead" : the security head *shell* itself (models/monsters/zsecurity/
-	//                 zsechead2/zsechead3) — the helmeted head, shared by the living
-	//                 guard and the zombie-sec (skins just pick which name shows, so
-	//                 both spellings turn up depending on the guard). The zsec zombie
-	//                 *body* is dsecurity/zsheild, not zsechead, so it still smooths.
-	//  - "gogs"/"marsec": the goggle lenses + mars-sec mask on that head
-	//                 (zsgogs/zsgogs2 also match "gog").
-	//  - "helmet"   : sarge/marine helmets (models/characters/sarge2/helmet...).
-	//  - "glasses"  : scientist eyeglasses (models/characters/scientist/head02/
-	//                 glasses2 + its glasses2_fx lens-reflection pass).
-	// (confirmed by r_tessDebug capture; docs/tessellation.md)
-	// Guns held by NPCs are often surfaces of the character mesh itself, so they pass
-	// the model test above and got PN-smoothed like flesh: Quake 4's marines, medic,
-	// tech and Strogg marines carry models/weapons/mp_guns/w_hb, w_mg_lo...; Doom 3's
-	// zombie security guards (w_pistol, shotgun, machinegun), the chaingun commando,
-	// Sawyer's chainsaw, the sentry, Campbell's / Sabaoth's BFG and the cyberdemon /
-	// revenant launchers likewise. Machined weapons are rigid - exclude every
-	// models/weapons/ material (the view weapon is already out via weaponDepthHack).
-	static const char * const tessSkipNames[] = {
-		"eye", "teeth", "tongue", "mouth", "jaw", "lashes", "characters/common/",
-		"gog", "zsechead", "marsec", "helmet", "glasses", "models/weapons/"
-	};
-	for ( int i = 0; i < (int)( sizeof( tessSkipNames ) / sizeof( tessSkipNames[0] ) ); i++ ) {
-		if ( idStr::FindText( matName, tessSkipNames[i], false ) != -1 ) {
-			return false;
-		}
-	}
-	// For the OPAQUE passes, exclude purely emissive surfaces (no lit stage) — a
-	// monitor/screen/glow panel is drawn only in the flat depth-EQUAL ambient pass,
-	// never tessellated, so sealing its depth at the PN position would drop it
-	// (dark/shimmering panels). A lit surface that ALSO carries an ambient/blend stage
-	// (e.g. the imp's conditional "burning corpse" FX over its bump/diffuse/specular)
-	// still tessellates. In the blended pass we ARE that ambient/decal draw, so a
-	// pure-ambient surface (a blood decal) is exactly what we want to tessellate there.
-	if ( !forBlendPass ) {
-		bool hasLitStage = false;
-		for ( int i = 0; i < mat->GetNumStages(); i++ ) {
-			if ( mat->GetStage( i )->lighting != SL_AMBIENT ) {
-				hasLitStage = true;
-				break;
-			}
-		}
-		if ( !hasLitStage ) {
-			return false;
-		}
-	}
 
-	// r_tessDebug: log each accepted material once, together with the model it belongs
-	// to, so a surface that shouldn't be tessellated (a leaked eye/glasses/visor
-	// material) can be pinned down by walking up to the offending character and reading
-	// the console — the model name tells us which .md5mesh (body vs def_head) it is.
+	// r_tessDebug: log each tessellated material once, with the model it belongs to, so a surface
+	// that should be flat can be traced to its .md5mesh (then tessListRemove it in game)
 	if ( r_tessDebug.GetBool() ) {
 		static idList<idStr> tessLogged;
-		if ( tessLogged.FindIndex( idStr( matName ) ) == -1 ) {
-			tessLogged.Append( idStr( matName ) );
-			const idRenderModel *m = space->entityDef->parms.hModel;
-			common->Printf( "tess: %s  <-  %s (dm=%d idx=%d)\n", matName,
-			                m ? m->Name() : "<null>",
-			                m ? (int)m->IsDynamicModel() : -1, space->entityDef->index );
+		if ( tessLogged.FindIndex( idStr( mat->GetName() ) ) == -1 ) {
+			tessLogged.Append( idStr( mat->GetName() ) );
+			common->Printf( "tess: %s  <-  %s (%s, idx=%d)\n", mat->GetName(), entModel->Name(),
+			                listed ? "listed" : "decal on a listed surface", space->entityDef->index );
 		}
 	}
 	return true;
@@ -2325,7 +2198,7 @@ static void RB_RHI_BindTessHeight( const drawSurf_t *surf, bool tess ) {
 // Roadmap B (docs/tessellation.md): classify a surface for the tessellated draw. Returns whether to
 // FIXED-FUNCTION tessellate (the shipping .tesc/.tese path); sets outUseDeform = draw the pre-deformed
 // expanded buffer instead (classifier-approved AND deform-once dispatched this frame). Mutually
-// exclusive; a classifier-excluded surface (eyes/teeth/headgear/etc.) gets BOTH false and draws its
+// exclusive; a surface the tessellation list leaves flat (eyes, teeth, headgear, guns...) gets BOTH false and draws its
 // base geometry, so deform never inflates what fixed-function tess correctly skips.
 static bool RB_RHI_TessOrDeform( const drawSurf_t *surf, const srfTriangles_t *tri, bool &outUseDeform ) {
 	const bool cand = RB_RHI_TessellateSurf( surf, false );
@@ -2553,7 +2426,7 @@ static float RB_RHI_QuadTurnPhase( void ) {
 
 // An animated character surface (md5: monsters, NPCs, heads) for the r_rtShadowDebug readout: not the view weapon or
 // another depth-hacked model and not translucent (eyeballs, glows). Wider than the tessellation classifier on
-// purpose: a character's untessellated parts (a body mesh, a collar, a skin the classifier excludes) count too.
+// purpose: a character's untessellated parts (a body mesh, a collar, a skin the tessellation list leaves flat) count too.
 static bool RB_RHI_CharacterSurf( const drawSurf_t *surf ) {
 	const viewEntity_t *space = surf->space;
 	if ( space == NULL || space->entityDef == NULL || space->entityDef->index == 0

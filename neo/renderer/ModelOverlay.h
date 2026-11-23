@@ -39,6 +39,9 @@ If you have questions concerning this license or the applicable additional terms
 
 const int MAX_OVERLAY_SURFACES	= 16;
 
+class idDeclSkin;
+class idMaterial;
+
 typedef struct overlayVertex_s {
 	int							vertexNum;
 	float						st[2];
@@ -76,7 +79,10 @@ public:
 	void						CreateOverlay( const idRenderModel *model, const idPlane localTextureAxis[2], const idMaterial *material );
 
 	// Creates new model surfaces for baseModel, which should be a static instantiation of a dynamic model.
-	void						AddOverlaySurfacesToModel( idRenderModel *baseModel );
+							// DUDE: skin / customShader = the entity's, so the overlay knows the materials the
+							// surfaces under it really draw (srfTriangles_t::tessFollowsBase)
+	void						AddOverlaySurfacesToModel( idRenderModel *baseModel, const idDeclSkin *skin = NULL,
+														   const idMaterial *customShader = NULL );
 
 	// Removes overlay surfaces from the model.
 	static void					RemoveOverlaySurfacesFromModel( idRenderModel *baseModel );

@@ -1372,6 +1372,11 @@ extern idCVar r_ssaoDepthMipMaxLod;		// depth-mip coarseness cap (kills far-tap 
 
 // DUDE: GPU tessellation of enemy/prop meshes (Vulkan only; docs/tessellation.md)
 extern idCVar r_tessellation;			// master toggle: PN-triangle smooth enemy/prop meshes
+// DUDE tessellation hard list (TessList.cpp, docs/tessellation.md "Hard list"): the only thing
+// that decides what is tessellated is the material being named in a tess/*.cfg list
+bool R_TessListContains( const char *materialName );	// named in the merged lists (+ the dude folder's tess/user.cfg)
+bool R_TessModelIsMD5( const idRenderModel *model );	// the list acts on animated md5 models only
+void R_TessListInitCommands( void );					// reloadTessList, tessListAdd / tessListRemove, listTessMaterials
 extern idCVar r_tessEyeOffset;			// DUDE: lift the iris decal clear of a tessellated face
 extern idCVar r_tessLevel;				// subdivision level (1 = flat .. capped by device / 32)
 extern idCVar r_tessMaxDist;			// distance the subdivision starts rolling back toward flat

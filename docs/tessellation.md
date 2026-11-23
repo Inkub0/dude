@@ -48,6 +48,92 @@ fine, but both passes must compute the same value from the same inputs). This is
 it is the core correctness requirement of the feature. It means the tess `.tesc`/`.tese` pair
 is shared by *both* the `zfill` and `interaction` pipelines.
 
+## Hard list — what gets tessellated *(2026-11-23, issue #38)*
+
+**A surface is tessellated only when its material is named in a tess list and the entity is an
+animated md5 model.** Nothing is guessed any more. Until this change `RB_RHI_TessellateSurf`
+decided per draw from the entity's model folder (`monsters/`, `characters/`, `chars/`, `heads/`,
+`lipsync/`, plus a `cinematics/` rule) minus a list of skip words (`eye`, `teeth`, `helmet`,
+`glasses`, `models/weapons/`…), and a few stage rules. Every rigid part that happened to live in
+those folders was PN-smoothed: issue #38's Quake 4 air-defense cannon
+(`models/monsters/air_defense_cannon/`), RoE's NPC-in-the-locker (the locker is part of
+`models/md5/chars/erebus2/spooked.md5mesh`), Quake 4's tanks, turrets and walkers, Doom 3's
+sentry bot, Sabaoth's treads, the zombie riot shield, Swann's glasses… Each earlier fix added a
+skip word; the sections further down that describe those rules are history now.
+
+**Files.** Every `tess/*.cfg` the game can see is read and merged (lowest search-path priority
+first, so a mod or pack shipping its own `tess/<name>.cfg` merges with the title's), then the
+dude folder's `tess/user.cfg` last, so its lines win.
+
+| Title | Shipped list | Notes |
+|---|---|---|
+| Doom 3 | `base/tess/doom3.cfg` | RoE and LM see it too (base fallback) |
+| Resurrection of Evil | `d3xp/tess/roe.cfg` | only what doom3.cfg does not cover |
+| The Lost Mission | `d3le/tess/lostmission.cfg` | only what doom3 + roe do not cover |
+| Quake 4 | `q4base/tess/quake4.cfg` | installed into the dude folder like `pbr/pbr_materials.cfg` |
+| Prey | `prey/base/tess/prey.cfg` | seed, not verified in game yet (the port is in progress) |
+| D3HDP texture pack | `base/tess/d3hdp.cfg` | the pack's renamed character materials (`world_arms*`, `campbell_new`); matches nothing without the pack |
+
+Format: one material per line = tessellated; `!name` takes a name back out (a pack or the user
+overriding a file loaded earlier); `#` starts a comment. The shipped files also keep every
+material that was considered and left flat as `# - name  (reason)`, grouped under the `.md5mesh`
+that carries it, so a line can be traced and flipped. Name the material the renderer draws, i.e.
+after a skin swap. Unknown names are harmless (a list may name a texture pack's material).
+
+**Runtime.** `idMaterial::IsTessListed()` is set once at parse (`ApplyTessList`) and again by
+`reloadTessList` and the in-game edits. `RB_RHI_TessellateSurf` keeps only what the renderer can
+do: Vulkan + `r_tessellation`; an md5 entity (`R_TessModelIsMD5`: static props and the world keep
+their old exclusion, now structural instead of by folder); not the view weapon (depth hack); the
+opaque passes skip translucent surfaces (they cannot seal depth). A listed material gets the same
+answer in every pass, so zfill and every depth-EQUAL pass after it always agree — this also means
+an opaque body's all-additive glow stage (the imp's burning-corpse ember) now tessellates in the
+stage pass exactly like its zfill depth, where the old blend-pass rule drew it flat.
+A listed material the renderer cannot tessellate is refused once with a console warning: a material
+that is never drawn (`textures/common/shadow`, the shadow-only hull some monsters carry), a GUI
+surface, a per-view CPU deform (sprite, tube, flare, expand, move, turbulent, eyeBall; `deform
+particle` only emits particles and may be listed), an opaque surface with no lit stage.
+
+**Decal overlays** (blood, wounds) are runtime surfaces with their own decal material, so they
+cannot be listed. One overlay surface gathers a decal material's patches from every surface it
+was projected onto; it is tessellated (blend pass) when any of them is listed
+(`srfTriangles_t::tessFollowsBase`, set in `idRenderModelOverlay::AddOverlaySurfacesToModel` with
+the entity's skin). Blood on an imp curves with it; blood on the cannon stays flat.
+
+**Height fields.** The displacement height (`_tessHeight/…`) is now built only for listed
+materials. Before, with `r_tessellation` on (Vulkan), every bump material a level parsed (the
+world's too) solved one at load, although only the tessellation stages ever sample it — an
+unlisted surface binds the 1×1 mid-grey "no displacement" image. Parallax keeps its own height
+image and is unaffected. Newly listed materials (in game) get theirs on the spot.
+
+**Editing in game** (writes the dude folder's `tess/user.cfg`, applies at once):
+
+| Command | Does |
+|---|---|
+| `tessListAdd` / `tessListRemove` | the material under the crosshair (traces animated models, looks past blood/grime decals, the player and never-drawn surfaces such as shadow-only hulls) |
+| `tessListAdd model` / `tessListRemove model` | every material of the md5 model under the crosshair |
+| `tessListAdd <name> [...]` | the materials named |
+| `listTessMaterials [all]` | the md5 models in the level with the materials left flat (`all`: every one; `[T]` tessellated, `[!]` listed but refused) |
+| `reloadTessList` | re-read every list file and re-apply |
+
+`r_tessDebug 1` still logs each tessellated material once with its model (and whether it is
+listed or a decal on a listed surface). Fold the in-game edits into a shipped list with
+`python3 tools/tess_list_seed.py fold --user <dude folder>/<game>/tess/user.cfg --into <list>
+[--clear-user]`: an added name is listed (uncommenting its `# - ` line), a removed one is
+commented out, or written `!name` when another file lists it.
+
+**Where the heuristics went.** `tools/tess_list_seed.py seed --title d3|roe|lm|q4|prey` is the
+only place the old rule survives: it finds the candidates the folder rule admitted (plus the
+materials skins swap onto them, from `skins/*.skin` and `def/*.def`), lists the PBR table's
+`skin`/`flesh` classes, comments out rigid classes, unlit / GUI / per-view-deform / all-additive
+materials and the old skip words, and applies the hand decisions kept in its `MANUAL` table (each
+with its reason). It refuses to overwrite a curated list without `--force`; `check` reports
+candidate materials a list does not mention (new content, e.g. as the Prey port grows).
+
+Not changed: the deform-once bake (`r_tessDeform`, opt-in) still bakes every md5 mesh at load; only
+listed surfaces draw it. Its relief comes from the mesh's own material (before any skin), as
+before; that height now exists only when the mesh's own material is listed, so a mesh whose
+unlisted material a skin swaps for a listed one deform-once smooths without displacement.
+
 ## Fidelity note
 
 This is an opt-in enhancement, **off by default = bit-for-bit vanilla** (no patch pipeline is

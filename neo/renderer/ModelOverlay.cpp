@@ -242,7 +242,7 @@ void idRenderModelOverlay::CreateOverlay( const idRenderModel *model, const idPl
 idRenderModelOverlay::AddOverlaySurfacesToModel
 ====================
 */
-void idRenderModelOverlay::AddOverlaySurfacesToModel( idRenderModel *baseModel ) {
+void idRenderModelOverlay::AddOverlaySurfacesToModel( idRenderModel *baseModel, const idDeclSkin *skin, const idMaterial *customShader ) {
 	int i, j, k, numVerts, numIndexes, surfaceNum;
 	const modelSurface_t *baseSurf;
 	idRenderModelStatic *staticModel;
@@ -301,6 +301,7 @@ void idRenderModelOverlay::AddOverlaySurfacesToModel( idRenderModel *baseModel )
 		}
 
 		newTri = newSurf->geometry;
+		newTri->tessFollowsBase = false;
 		numVerts = numIndexes = 0;
 
 		for ( i = 0; i < materials[k]->surfaces.Num(); i++ ) {
@@ -325,6 +326,14 @@ void idRenderModelOverlay::AddOverlaySurfacesToModel( idRenderModel *baseModel )
 					i--;
 					continue;
 				}
+			}
+
+			// DUDE tessellation hard list (docs/tessellation.md): one overlay surface gathers this decal
+			// material's patches from every surface it was projected onto, so it is tessellated when any
+			// of them is listed - blood on a monster curves with its body, blood on a machine stays flat
+			if ( !newTri->tessFollowsBase ) {
+				const idMaterial *under = R_RemapShaderBySkin( baseSurf->shader, skin, customShader );
+				newTri->tessFollowsBase = under != NULL && under->IsTessListed();
 			}
 
 			// copy indexes;

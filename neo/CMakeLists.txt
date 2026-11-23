@@ -854,6 +854,7 @@ set(src_renderer
 	renderer/tr_main.cpp
 	renderer/tr_rtemissive.cpp
 	renderer/RtEmissiveAuthor.cpp
+	renderer/TessList.cpp
 	renderer/tr_orderIndexes.cpp
 	renderer/tr_polytope.cpp
 	renderer/tr_render.cpp
