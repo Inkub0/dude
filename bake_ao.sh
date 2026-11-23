@@ -20,7 +20,7 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-DUDE="$HERE/build/dude"
+DUDE="${DUDE_BIN:-$HERE/build/dude}"	# DUDE_BIN: another build (e.g. from a git worktree)
 
 if [ ! -x "$DUDE" ]; then
 	echo "bake_ao.sh: '$DUDE' not found — build first (./build.sh)" >&2
@@ -41,7 +41,9 @@ AO_SIZE="${AO_SIZE:-0}"       # 0 = auto (match each surface's texture size)
 AO_THREADS="${AO_THREADS:-0}" # 0 = auto (all hardware threads) -- the CPU tracer
 AO_GPU="${AO_GPU:-1}"         # 1 = trace on the GPU (Vulkan ray query) when available, 0 = CPU only
 
-exec xvfb-run -a "$DUDE" \
+# headless means on xvfb's X display: under a Wayland session SDL would take WAYLAND_DISPLAY and open a real
+# (frozen-looking: the bake draws no frames) window on the desktop instead, so hide Wayland from it
+exec env -u WAYLAND_DISPLAY SDL_VIDEODRIVER=x11 SDL_VIDEO_DRIVER=x11 xvfb-run -a "$DUDE" \
 	+set fs_configpath "$CFG_THROWAWAY" \
 	+set r_occlusionMapBakeSize "$AO_SIZE" \
 	+set r_occlusionMapBakeRays "$AO_RAYS" \

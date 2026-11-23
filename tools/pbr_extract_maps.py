@@ -660,7 +660,9 @@ def collect_map_materials(fs, mapname):
         if classname.lower() not in defs:
             add_model(classname)	# def_head and friends may name a model decl directly
             return
-        for key in ("model", "model_view", "model_world", "model_ragdoll"):
+        # model_head: Prey's actors name their head model directly (Doom 3 and Quake 4 use def_head, below);
+        # the head wears the body's skin, added with it
+        for key in ("model", "model_view", "model_world", "model_ragdoll", "model_head"):
             add_model(def_key(classname, key))
         add_skin(def_key(classname, "skin"))
         for key in ("def_head", "def_attach", "def_weapon", "def_dropDeathItem"):
