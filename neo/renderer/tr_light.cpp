@@ -2292,6 +2292,283 @@ void R_AddDrawSurf( const srfTriangles_t *tri, const viewEntity_t *space, const 
 }
 
 /*
+===========================================================================================
+
+OCCLUSION-CULL MEASUREMENT (docs/moc-assessment.md)
+
+Sizes what an occlusion culler (Intel MOC or a ray-query one) could win before we build one.
+For the primary view only, every surface that survives the portal + frustum culls is tested:
+rays from the eye to a lattice of points on its bounding box are traced through the .proc BSP
+(FastWorldTrace). If every ray hits solid space, the surface sits fully behind structural walls.
+Only structural brushes count as occluders (no detail brushes, patches or models), so the
+numbers are a LOWER bound on what a full occluder set would hide; the point lattice can miss
+narrow gaps, which pushes the other way - raise r_occlusionStatsGrid to check convergence.
+
+r_occlusionStats 1 measures; 2 also skips the hidden surfaces' ambient draws (and with them
+their light interactions; their shadows stay), hidden lights entirely and hidden shadow-map
+casters (see R_OcclusionStatsLights) so GPU time can be A/B'd against 1. Prints two
+once-per-second averages to the console. Diagnostic only - remove once the decision is made.
+===========================================================================================
+*/
+static idCVar r_occlusionStats( "r_occlusionStats", "0", CVAR_RENDERER | CVAR_INTEGER,
+	"measure how many surfaces, lights and shadow casters sit fully behind structural walls after portal culling: 1 = report once/sec, 2 = also skip drawing them (GPU A/B; may pop)",
+	0, 2, idCmdSystem::ArgCompletion_Integer<0, 2> );
+static idCVar r_occlusionStatsGrid( "r_occlusionStatsGrid", "3", CVAR_RENDERER | CVAR_INTEGER,
+	"r_occlusionStats: points per bounding-box edge traced from the eye (2 = corners only)",
+	2, 8, idCmdSystem::ArgCompletion_Integer<2, 8> );
+
+struct occlusionStatsBucket_t {
+	double	surfs, surfsHidden;
+	double	tris, trisHidden;
+};
+static occlusionStatsBucket_t	s_occWorld, s_occModels;	// "_area" world geometry vs every other entity
+static double	s_occEnts, s_occEntsHidden;	// non-world entities with a surface in view / with every one hidden
+static double	s_occTraces, s_occMs;
+static int		s_occViews = 0;
+static double	s_occLastPrintMs = 0.0;
+
+// true when the current view is the one the player sees (no mirrors, remote cameras, probes)
+static bool R_OcclusionStatsView( void ) {
+	return r_occlusionStats.GetInteger() != 0 && tr.viewDef->renderWorld != NULL
+		&& tr.viewDef->renderView.viewID > 0 && !tr.viewDef->isSubview && !tr.viewDef->isXraySubview
+		&& !tr.takingEnvProbe;
+}
+
+static void R_OcclusionStatsFlushLights( int views );	// prints + resets the light half (below)
+
+static void R_OcclusionStatsBeginView( void ) {
+	if ( !R_OcclusionStatsView() ) {
+		return;
+	}
+	const double now = Sys_MillisecondsPrecise();
+	if ( now - s_occLastPrintMs >= 1000.0 ) {
+		if ( s_occViews > 0 ) {
+			const double n = s_occViews;
+			const occlusionStatsBucket_t &w = s_occWorld;
+			const occlusionStatsBucket_t &m = s_occModels;
+			const double allTris = w.tris + m.tris;
+			common->Printf( "occlusionStats: hidden behind walls, per frame -- ALL tris %.0fk/%.0fk (%.0f%%) | "
+				"world surfs %.0f/%.0f (%.0f%%) tris %.0fk/%.0fk (%.0f%%) | "
+				"entities %.0f/%.0f (%.0f%%) surfs %.0f/%.0f (%.0f%%) tris %.0fk/%.0fk (%.0f%%) | "
+				"%.0f traces %.2f ms [%d frames, grid %d]\n",
+				( w.trisHidden + m.trisHidden ) / n / 1000.0, allTris / n / 1000.0,
+				allTris > 0.0 ? 100.0 * ( w.trisHidden + m.trisHidden ) / allTris : 0.0,
+				w.surfsHidden / n, w.surfs / n, w.surfs > 0.0 ? 100.0 * w.surfsHidden / w.surfs : 0.0,
+				w.trisHidden / n / 1000.0, w.tris / n / 1000.0, w.tris > 0.0 ? 100.0 * w.trisHidden / w.tris : 0.0,
+				s_occEntsHidden / n, s_occEnts / n, s_occEnts > 0.0 ? 100.0 * s_occEntsHidden / s_occEnts : 0.0,
+				m.surfsHidden / n, m.surfs / n, m.surfs > 0.0 ? 100.0 * m.surfsHidden / m.surfs : 0.0,
+				m.trisHidden / n / 1000.0, m.tris / n / 1000.0, m.tris > 0.0 ? 100.0 * m.trisHidden / m.tris : 0.0,
+				s_occTraces / n, s_occMs / n, s_occViews, r_occlusionStatsGrid.GetInteger() );
+		}
+		R_OcclusionStatsFlushLights( s_occViews );
+		memset( &s_occWorld, 0, sizeof( s_occWorld ) );
+		memset( &s_occModels, 0, sizeof( s_occModels ) );
+		s_occEnts = s_occEntsHidden = s_occTraces = s_occMs = 0.0;
+		s_occViews = 0;
+		s_occLastPrintMs = now;
+	}
+	s_occViews++;
+}
+
+// true if every eye ray to a lattice of points on the box's faces (plus its centre) hits the
+// BSP's solid space before arriving
+static bool R_OcclusionStatsBoxHidden( const idBounds &bounds, const float modelMatrix[16] ) {
+	const idVec3 &eye = tr.viewDef->renderView.vieworg;
+	idVec3 localEye;
+	R_GlobalPointToLocal( modelMatrix, eye, localEye );
+	if ( bounds.Expand( 1.0f ).ContainsPoint( localEye ) ) {
+		return false;	// we are inside it
+	}
+	const idRenderWorldLocal *world = tr.viewDef->renderWorld;
+	const int n = idMath::ClampInt( 2, 8, r_occlusionStatsGrid.GetInteger() );
+	const idVec3 size = bounds[1] - bounds[0];
+	modelTrace_t mt;
+	// sample -1 is the centre, then every lattice point on a face of the box
+	for ( int s = -1; s < n * n * n; s++ ) {
+		idVec3 local;
+		if ( s < 0 ) {
+			local = bounds.GetCenter();
+		} else {
+			const int i = s % n, j = ( s / n ) % n, k = s / ( n * n );
+			const bool onFace = i == 0 || j == 0 || k == 0 || i == n - 1 || j == n - 1 || k == n - 1;
+			if ( !onFace ) {
+				continue;
+			}
+			const float inv = 1.0f / ( n - 1 );
+			local.Set( bounds[0].x + size.x * i * inv, bounds[0].y + size.y * j * inv, bounds[0].z + size.z * k * inv );
+		}
+		idVec3 p;
+		R_LocalPointToGlobal( modelMatrix, local, p );
+		idVec3 dir = eye - p;
+		if ( dir.Normalize() < 2.0f ) {
+			return false;
+		}
+		// stop one unit short so a point lying on a wall's front face counts as visible, and a
+		// point on a back face (pulled into the wall) as hidden
+		s_occTraces += 1.0;
+		if ( !world->FastWorldTrace( mt, eye, p + dir ) ) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/*
+Light and shadow-caster half of the measurement (literature ranks these above object culling for a
+shadow-defined renderer: reports/GPU occlusion culling literature.md). Runs once the view's light
+lists are final, at the top of R_RemoveUnecessaryViewLights.
+
+- Hidden light: the light volume's box sits fully behind structural walls, so no visible pixel can
+  be lit by it or receive its shadow. Fog and blend lights are left out.
+- Hidden caster (shadow-mapped, non-parallel lights that are themselves visible): the caster's box
+  pushed away from the light to the edge of the light volume, i.e. everywhere its shadow can land,
+  sits fully behind structural walls. Stencil-shadowed lights are counted but not tested.
+
+Mode 2 drops a hidden light's interaction and shadow lists, and a hidden caster from the light's
+shadow-map caster list, so their GPU cost can be A/B'd against mode 1. The shadow cache keys on
+the caster set, so cached lights may show little difference: that is part of the answer.
+*/
+static double	s_occLights, s_occLightsHidden;		// shadow/lit lights in view / with a hidden volume
+static double	s_occLightDraws, s_occLightDrawsHidden;	// their interaction + shadow draws
+static double	s_occCasters, s_occCastersHidden;	// shadow-map casters of visible lights / with a hidden shadow
+static double	s_occCasterTris, s_occCasterTrisHidden;
+static double	s_occCastersUntested;			// stencil-path or parallel-light casters (not tested)
+static double	s_occLightMs;
+
+static const float s_occIdentity[16] = { 1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  0, 0, 0, 1 };
+
+static void R_OcclusionStatsFlushLights( int views ) {
+	if ( views > 0 ) {
+		const double n = views;
+		common->Printf( "occlusionStats lights: hidden lights %.1f/%.1f (%.0f%%), their draws %.0f/%.0f (%.0f%%) | "
+			"shadow-map casters of visible lights with a hidden shadow %.0f/%.0f (%.0f%%) tris %.0fk/%.0fk (%.0f%%), "
+			"%.0f stencil/parallel casters untested | %.2f ms\n",
+			s_occLightsHidden / n, s_occLights / n, s_occLights > 0.0 ? 100.0 * s_occLightsHidden / s_occLights : 0.0,
+			s_occLightDrawsHidden / n, s_occLightDraws / n, s_occLightDraws > 0.0 ? 100.0 * s_occLightDrawsHidden / s_occLightDraws : 0.0,
+			s_occCastersHidden / n, s_occCasters / n, s_occCasters > 0.0 ? 100.0 * s_occCastersHidden / s_occCasters : 0.0,
+			s_occCasterTrisHidden / n / 1000.0, s_occCasterTris / n / 1000.0,
+			s_occCasterTris > 0.0 ? 100.0 * s_occCasterTrisHidden / s_occCasterTris : 0.0,
+			s_occCastersUntested / n, s_occLightMs / n );
+	}
+	s_occLights = s_occLightsHidden = s_occLightDraws = s_occLightDrawsHidden = 0.0;
+	s_occCasters = s_occCastersHidden = s_occCasterTris = s_occCasterTrisHidden = 0.0;
+	s_occCastersUntested = s_occLightMs = 0.0;
+}
+
+static int R_OcclusionStatsCountChain( const drawSurf_t *surf ) {
+	int c = 0;
+	for ( ; surf; surf = surf->nextOnLight ) {
+		c++;
+	}
+	return c;
+}
+
+// world-space box a caster's shadow can occupy: its own box plus every corner pushed away from the
+// light origin to where it leaves the light's box, clipped to the light's box
+static idBounds R_OcclusionStatsShadowRegion( const drawSurf_t *caster, const idVec3 &lightOrigin, const idBounds &lightBounds ) {
+	idBounds region;
+	region.Clear();
+	const idBounds &b = caster->geo->bounds;
+	for ( int c = 0; c < 8; c++ ) {
+		const idVec3 local( b[c & 1].x, b[( c >> 1 ) & 1].y, b[( c >> 2 ) & 1].z );
+		idVec3 p;
+		R_LocalPointToGlobal( caster->space->modelMatrix, local, p );
+		region.AddPoint( p );
+		const idVec3 d = p - lightOrigin;
+		float tExit = idMath::INFINITY;
+		for ( int a = 0; a < 3; a++ ) {
+			if ( d[a] > 1e-4f ) {
+				tExit = Min( tExit, ( lightBounds[1][a] - lightOrigin[a] ) / d[a] );
+			} else if ( d[a] < -1e-4f ) {
+				tExit = Min( tExit, ( lightBounds[0][a] - lightOrigin[a] ) / d[a] );
+			}
+		}
+		if ( tExit > 1.0f && tExit < idMath::INFINITY ) {
+			region.AddPoint( lightOrigin + d * tExit );
+		}
+	}
+	const idBounds clipped = region.Intersect( lightBounds );
+	return clipped.IsCleared() ? region : clipped;
+}
+
+static void R_OcclusionStatsLights( void ) {
+	if ( !R_OcclusionStatsView() ) {
+		return;
+	}
+	const bool cull = r_occlusionStats.GetInteger() == 2;
+	const double t0 = Sys_MillisecondsPrecise();
+	for ( viewLight_t *vLight = tr.viewDef->viewLights; vLight; vLight = vLight->next ) {
+		const idRenderLightLocal *ldef = vLight->lightDef;
+		if ( ldef == NULL || ldef->frustumTris == NULL || vLight->lightShader == NULL
+				|| vLight->lightShader->IsFogLight() || vLight->lightShader->IsBlendLight() ) {
+			continue;
+		}
+		const int lit = R_OcclusionStatsCountChain( vLight->localInteractions )
+			+ R_OcclusionStatsCountChain( vLight->globalInteractions )
+			+ R_OcclusionStatsCountChain( vLight->translucentInteractions );
+		const int shadows = R_OcclusionStatsCountChain( vLight->localShadows )
+			+ R_OcclusionStatsCountChain( vLight->globalShadows )
+			+ R_OcclusionStatsCountChain( vLight->shadowMapCasters );
+		if ( lit + shadows == 0 ) {
+			continue;
+		}
+		const idBounds &lightBounds = ldef->frustumTris->bounds;
+		s_occLights += 1.0;
+		s_occLightDraws += lit + shadows;
+		if ( R_OcclusionStatsBoxHidden( lightBounds, s_occIdentity ) ) {
+			s_occLightsHidden += 1.0;
+			s_occLightDrawsHidden += lit + shadows;
+			if ( cull ) {
+				vLight->localInteractions = vLight->globalInteractions = vLight->translucentInteractions = NULL;
+				vLight->localShadows = vLight->globalShadows = vLight->shadowMapCasters = NULL;
+			}
+			continue;
+		}
+
+		// the light is visible: which of its shadow-map casters throw a shadow nobody can see?
+		s_occCastersUntested += R_OcclusionStatsCountChain( vLight->localShadows )
+			+ R_OcclusionStatsCountChain( vLight->globalShadows );
+		if ( ldef->parms.parallel ) {
+			s_occCastersUntested += R_OcclusionStatsCountChain( vLight->shadowMapCasters );
+			continue;
+		}
+		// mode 2 rebuilds the chain without the hidden casters; mode 1 leaves it untouched
+		const drawSurf_t *kept = NULL;
+		drawSurf_t *keptTail = NULL;
+		for ( const drawSurf_t *surf = vLight->shadowMapCasters, *next; surf; surf = next ) {
+			next = surf->nextOnLight;
+			bool hidden = false;
+			if ( surf->geo != NULL && surf->space != NULL ) {
+				const idBounds region = R_OcclusionStatsShadowRegion( surf, vLight->globalLightOrigin, lightBounds );
+				hidden = R_OcclusionStatsBoxHidden( region, s_occIdentity );
+				s_occCasters += 1.0;
+				s_occCasterTris += surf->geo->numIndexes / 3;
+				if ( hidden ) {
+					s_occCastersHidden += 1.0;
+					s_occCasterTrisHidden += surf->geo->numIndexes / 3;
+				}
+			}
+			if ( cull && !hidden ) {
+				drawSurf_t *keep = const_cast<drawSurf_t *>( surf );	// frame-temp, owned by this view
+				if ( keptTail != NULL ) {
+					keptTail->nextOnLight = keep;
+				} else {
+					kept = keep;
+				}
+				keptTail = keep;
+			}
+		}
+		if ( cull ) {
+			if ( keptTail != NULL ) {
+				keptTail->nextOnLight = NULL;
+			}
+			vLight->shadowMapCasters = kept;
+		}
+	}
+	s_occLightMs += Sys_MillisecondsPrecise() - t0;
+}
+
+/*
 ===============
 R_AddAmbientDrawsurfs
 
@@ -2314,6 +2591,11 @@ static void R_AddAmbientDrawsurfs( viewEntity_t *vEntity ) {
 	} else {
 		model = def->parms.hModel;
 	}
+
+	// occlusion-cull measurement (see R_OcclusionStatsBoxHidden): the view weapon never counts
+	const bool occStats = R_OcclusionStatsView() && !vEntity->weaponDepthHack && def->parms.modelDepthHack == 0.0f;
+	const bool occWorld = occStats && def->parms.hModel != NULL && def->parms.hModel->IsStaticWorldModel();
+	int occSurfsInView = 0, occSurfsHidden = 0;
 
 	// add all the surfaces
 	total = model->NumSurfaces();
@@ -2378,6 +2660,25 @@ static void R_AddAmbientDrawsurfs( viewEntity_t *vEntity ) {
 		// decision so R_GpuCullLive() can prove the GPU cull reproduces it. No-op unless armed.
 		if ( R_GpuCullLiveActive() ) {
 			R_GpuCull_RecordCandidate( tri->bounds, vEntity->modelMatrix, tri->numIndexes, surfCulled );
+		}
+
+		if ( !surfCulled && occStats ) {
+			const double t0 = Sys_MillisecondsPrecise();
+			const bool hidden = R_OcclusionStatsBoxHidden( tri->bounds, vEntity->modelMatrix );
+			s_occMs += Sys_MillisecondsPrecise() - t0;
+			occlusionStatsBucket_t &b = occWorld ? s_occWorld : s_occModels;
+			b.surfs += 1.0;
+			b.tris += tri->numIndexes / 3;
+			occSurfsInView++;
+			if ( hidden ) {
+				b.surfsHidden += 1.0;
+				b.trisHidden += tri->numIndexes / 3;
+				occSurfsHidden++;
+				if ( r_occlusionStats.GetInteger() == 2 ) {
+					def->visibleCount = tr.viewCount;	// game-side visibility unchanged; only the draw goes
+					continue;
+				}
+			}
 		}
 
 		if ( !surfCulled ) {
@@ -2447,6 +2748,13 @@ static void R_AddAmbientDrawsurfs( viewEntity_t *vEntity ) {
 		}
 	}
 
+	if ( occStats && !occWorld && occSurfsInView > 0 ) {
+		s_occEnts += 1.0;
+		if ( occSurfsHidden == occSurfsInView ) {
+			s_occEntsHidden += 1.0;
+		}
+	}
+
 	// add the lightweight decal surfaces
 	for ( idRenderModelDecal *decal = def->decals; decal; decal = decal->Next() ) {
 		decal->AddDecalDrawSurf( vEntity );
@@ -2490,6 +2798,9 @@ void R_AddModelSurfaces( void ) {
 	// DUDE GPU-offload Phase 3.2 (r_gpuCullLive): arm the live-cull collector for this view (at
 	// most once/sec). When armed, R_AddAmbientDrawsurfs records each cull candidate below.
 	R_GpuCull_ResetLive();
+
+	// occlusion-cull measurement: count this view, print the last second's averages
+	R_OcclusionStatsBeginView();
 
 	// go through each entity that is either visible to the view, or to
 	// any light that intersects the view (for shadows)
@@ -2625,6 +2936,9 @@ R_RemoveUnecessaryViewLights
 */
 void R_RemoveUnecessaryViewLights( void ) {
 	viewLight_t		*vLight;
+
+	// occlusion-cull measurement, light half: the lists are final here
+	R_OcclusionStatsLights();
 
 	// go through each visible light
 	for ( vLight = tr.viewDef->viewLights ; vLight ; vLight = vLight->next ) {
