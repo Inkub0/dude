@@ -39,6 +39,14 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "renderer/Material.h"
 
+// DUDE: registers the engine reserves after dhewm3's predefined ones (time, parms, globals). They stay
+// out of expRegister_t so every value in it is dhewm3's (tools/check_dhewm3_abi.py: a 1.5.5 game
+// library sees the same enum), and the material code below starts its constants and temporaries at
+// EXP_REG_NUM_RESERVED, not EXP_REG_NUM_PREDEFINED. Same register layout as when the distance term sat
+// inside the enum: it is still register 21, the first constant still 22.
+static const int EXP_REG_DISTANCE		= EXP_REG_NUM_PREDEFINED;		// Prey's "distance" term (eye to entity / light origin)
+static const int EXP_REG_NUM_RESERVED	= EXP_REG_NUM_PREDEFINED + 1;
+
 /*
 
 Any errors during parsing just set MF_DEFAULTED and return, rather than throwing
@@ -542,7 +550,7 @@ idMaterial::GetExpressionConstant
 int idMaterial::GetExpressionConstant( float f ) {
 	int		i;
 
-	for ( i = EXP_REG_NUM_PREDEFINED ; i < numRegisters ; i++ ) {
+	for ( i = EXP_REG_NUM_RESERVED ; i < numRegisters ; i++ ) {
 		if ( !pd->registerIsTemporary[i] && pd->shaderRegisters[i] == f ) {
 			return i;
 		}
@@ -2254,7 +2262,7 @@ void idMaterial::ParseMaterial( idLexer &src ) {
 	int			i;
 
 	numOps = 0;
-	numRegisters = EXP_REG_NUM_PREDEFINED;	// leave space for the parms to be copied in
+	numRegisters = EXP_REG_NUM_RESERVED;	// leave space for the parms to be copied in
 	for ( i = 0 ; i < numRegisters ; i++ ) {
 		pd->registerIsTemporary[i] = true;		// they aren't constants that can be folded
 	}
@@ -2906,7 +2914,7 @@ static const char *opNames[] = {
 void idMaterial::Print() const {
 	int			i;
 
-	for ( i = EXP_REG_NUM_PREDEFINED ; i < GetNumRegisters() ; i++ ) {
+	for ( i = EXP_REG_NUM_RESERVED ; i < GetNumRegisters() ; i++ ) {
 		common->Printf( "register %i: %f\n", i, expressionRegisters[i] );
 	}
 	common->Printf( "\n" );
@@ -2961,7 +2969,7 @@ void idMaterial::EvaluateRegisters( float *registers, const float shaderParms[MA
 	expOp_t	*op;
 
 	// copy the material constants
-	for ( i = EXP_REG_NUM_PREDEFINED ; i < numRegisters ; i++ ) {
+	for ( i = EXP_REG_NUM_RESERVED ; i < numRegisters ; i++ ) {
 		registers[i] = expressionRegisters[i];
 	}
 

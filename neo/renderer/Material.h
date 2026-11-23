@@ -137,9 +137,8 @@ typedef enum {
 	EXP_REG_GLOBAL6,
 	EXP_REG_GLOBAL7,
 
-	EXP_REG_DISTANCE,	// DUDE: Prey's "distance" term (eye to entity / light origin); only Material.cpp uses these
-
-	EXP_REG_NUM_PREDEFINED
+	EXP_REG_NUM_PREDEFINED	// DUDE: keep every value dhewm3's (game ABI); the engine's own registers
+							// past these are in Material.cpp (EXP_REG_DISTANCE, EXP_REG_NUM_RESERVED)
 } expRegister_t;
 
 typedef struct {
