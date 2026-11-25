@@ -49,8 +49,8 @@ UBO_BINDING(0) uniform RenderParams {
 	vec4 u_texGen1S;
 	vec4 u_texGen1T;              // fog "enter" plane T (per-vertex fade); blendlight leaves this unused
 
-	vec4 u_clipPlane;            // subview near-clip plane in model-local space
-	                            // (zfill gl_ClipDistance[0]; 0 when unused)
+	vec4 u_clipPlane;            // subview clip plane in model-local space
+	                            // (zfill: discarded per fragment behind it; 0 when unused)
 
 	vec4 u_specularParms;        // interaction specular tuning (DUDE Phase 3.5):
 	                            // x = scale, y = exponent, z = shading model

@@ -2176,8 +2176,8 @@ void VulkanBackend::EnableDeviceFeatures( const devExtProbe_t &p, const devFeatu
 	if ( haveTessellation ) {
 		maxTessGenLevel = physProps.limits.maxTessellationGenerationLevel;
 	}
-	// zfill.vert always writes gl_ClipDistance[0] (subview near clip; zero
-	// plane when unused) — universal on desktop
+	// shaderClipDistance: no DUDE shader writes gl_ClipDistance any more (the subview clip plane is a
+	// per-fragment discard in zfill.frag since 2026-11-25); still enabled where supported, harmless
 	if ( supported.shaderClipDistance ) {
 		enabled.shaderClipDistance = VK_TRUE;
 	} else {

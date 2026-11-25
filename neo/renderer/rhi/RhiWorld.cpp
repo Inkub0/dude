@@ -37,11 +37,6 @@ Doom 3 GPL Source Code (see ArbProgram.cpp for license header)
 
 extern idCVar r_useCarmacksReverse;		// defined in RenderSystem_init.cpp, no tr_local decl
 
-// GL 3.0 core enum; not always pulled in by the legacy gl.h include path
-#ifndef GL_CLIP_DISTANCE0
-#define GL_CLIP_DISTANCE0 0x3000
-#endif
-
 /*
 ===================
 interaction draw context
@@ -3865,19 +3860,16 @@ static void RB_RHI_ZfillBatchEmit( rhi::RHI *r, const viewDef_t *viewDef, const 
 static void RB_RHI_FillDepthBuffer( rhi::RHI *r, const viewDef_t *viewDef, int phase = -1 ) {
 	rhi::ShaderHandle zfill = r->LoadShader( "zfill" );
 
-	// subview near-clip plane (mirror / camera views): the legacy path forces
+	// subview clip plane (mirror / camera views / game portals): the legacy path forces
 	// the alpha test to fail behind the plane with an alpha-notch texgen trick
-	// (RB_T_FillDepthBuffer). On core we clip geometrically with
-	// gl_ClipDistance[0], written by zfill.vert. Only the depth fill needs it:
-	// the interaction and opaque material passes are depth-EQUAL, so they
-	// inherit the clip exactly like the legacy notch. The plane is transformed
-	// into each surface's model space, matching R_GlobalPlaneToLocal() there.
+	// (RB_T_FillDepthBuffer). Here zfill.frag discards the fragments behind it - per
+	// fragment, like the notch, NOT gl_ClipDistance: clipping re-slices the triangles that
+	// cross the plane, and the depth-EQUAL lit passes, which draw them uncut, then missed
+	// their depth pixel by pixel (black dots on the walls running through a mirror's plane).
+	// Only the depth fill needs it: the interaction and opaque material passes are
+	// depth-EQUAL, so they inherit the clip. The plane is transformed into each surface's
+	// model space, matching R_GlobalPlaneToLocal() there.
 	const bool useClipPlane = viewDef->numClipPlanes > 0;
-	if ( useClipPlane && qglEnable != NULL ) {
-		// Vulkan needs no enable: zfill.vert always writes gl_ClipDistance[0]
-		// and the plane is zero when unused
-		qglEnable( GL_CLIP_DISTANCE0 );
-	}
 
 	if ( qglStencilFunc != NULL ) {
 		qglStencilFunc( GL_ALWAYS, 1, 255 );
@@ -3894,7 +3886,7 @@ static void RB_RHI_FillDepthBuffer( rhi::RHI *r, const viewDef_t *viewDef, int p
 	// scissor. Static-model props (their own per-entity scissors) stay per-surface. Gated off unless the
 	// VK backend has BDA + the batch shader; front-sided, non-clip views only. See DrawZfillBatch.
 	const bool batchZfill = r->ZfillBatchEnabled()
-		&& !useClipPlane		// the batch shader writes no gl_ClipDistance; a clip-plane subview must clip
+		&& !useClipPlane		// the batch shader has no clip plane test; a clip-plane subview must clip
 		&& ( RB_RHI_CullFor( viewDef, CT_FRONT_SIDED ) == CT_FRONT_SIDED );
 	static idList<rhi::RHI::ZfillBatchItem> zfillBatchItems;
 	static idList<idScreenRect> zfillBatchScissors;		// parallel to zfillBatchItems; the batch groups by this
@@ -4095,10 +4087,6 @@ static void RB_RHI_FillDepthBuffer( rhi::RHI *r, const viewDef_t *viewDef, int p
 	// bias once up front; the loop may have left a per-surface scissor, but every group sets its own.
 	if ( batchZfill && zfillBatchItems.Num() > 0 ) {
 		RB_RHI_ZfillBatchEmit( r, viewDef, zfillBatchItems, zfillBatchScissors );
-	}
-
-	if ( useClipPlane && qglDisable != NULL ) {
-		qglDisable( GL_CLIP_DISTANCE0 );
 	}
 
 	// make the early depth pass available to shaders (soft particles, SSAO, SSR, etc.)

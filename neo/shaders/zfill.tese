@@ -22,6 +22,7 @@ VARY(2) in vec4 i_ModelNormal[];
 VARY(3) in vec2 i_TexBump[];
 
 VARY(0) out vec2 var_TexCoord;
+VARY(4) out float var_ClipDist;		// subview clip plane distance (zfill.vert), from the PN position
 
 void main() {
 	vec3 tc = gl_TessCoord;
@@ -44,6 +45,6 @@ void main() {
 	pos = dudeTessDisplace( pos, geoN, u_tessHeightMap, texBump, seam );
 
 	// subview near-clip in model-local space, recomputed from the PN position
-	gl_ClipDistance[0] = dot( vec4( pos, 1.0 ), u_clipPlane );
+	var_ClipDist = dot( vec4( pos, 1.0 ), u_clipPlane );
 	gl_Position = u_mvpMatrix * vec4( pos, 1.0 );
 }

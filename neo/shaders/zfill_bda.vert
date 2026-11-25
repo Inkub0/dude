@@ -20,6 +20,7 @@ layout(push_constant) uniform PushConstants {
 } pc;
 
 VARY(0) out vec2 var_TexCoord;
+VARY(4) out float var_ClipDist;		// subview clip plane distance (zfill.vert)
 
 void main() {
 	uint base = uint( gl_VertexIndex ) * 15u;		// 60-byte idDrawVert stride / 4
@@ -33,6 +34,6 @@ void main() {
 	vec4 st = vec4( stc, 0.0, 1.0 );
 	var_TexCoord = vec2( dot( st, u_diffuseMatrixS ), dot( st, u_diffuseMatrixT ) );
 
-	gl_ClipDistance[0] = dot( vec4( xyz, 1.0 ), u_clipPlane );
+	var_ClipDist = dot( vec4( xyz, 1.0 ), u_clipPlane );
 	gl_Position = u_mvpMatrix * vec4( xyz, 1.0 );
 }
