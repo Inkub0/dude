@@ -1559,6 +1559,19 @@ void idCommonLocal::CheckConfigSchema( void ) {
 	}
 
 	if ( from >= 3 ) {
+		// 12 -> 13: textures are uploaded uncompressed by default for every title and preset, compression is an
+		// opt-in (user, 2026-11-25). Every config so far holds the old default 1, or a 1 a preset / machine spec
+		// wrote, which the player never chose: move both to 0, once. A 2 (BC7) only comes from the Graphics
+		// settings, so it stays.
+		if ( from < 13 ) {
+			static const char * const compressionCvars[] = { "image_useCompression", "image_usePrecompressedTextures" };
+			for ( int i = 0; i < 2; i++ ) {
+				idCVar *cv = cvarSystem->Find( compressionCvars[i] );	// absent without the renderer
+				if ( cv != NULL && cv->GetInteger() == 1 ) {
+					cv->SetInteger( 0 );
+				}
+			}
+		}
 		// 11 -> 12: RT shadow blur retuned (user, 2026-11-22): intensity 1.0 -> 0.33, falloff curve 0.47 -> 0.75 - a config
 		// still on an old default moves, a deliberate other value stays. The skip-below-penumbra threshold is the preset's
 		// where the RT overlay blurs: Nightmare's moved 2 -> 3 px, so a config on that tier with its ray tracing applied and
@@ -2079,10 +2092,10 @@ void Com_ExecMachineSpec_f( const idCmdArgs &args ) {
 		cvarSystem->SetCVarInteger( "image_downSizeBump", 0, CVAR_ARCHIVE );
 		cvarSystem->SetCVarInteger( "image_downSizeSpecularLimit", 64, CVAR_ARCHIVE );
 		cvarSystem->SetCVarInteger( "image_downSizeBumpLimit", 256, CVAR_ARCHIVE );
-		cvarSystem->SetCVarInteger( "image_usePrecompressedTextures", 1, CVAR_ARCHIVE );
+		cvarSystem->SetCVarInteger( "image_usePrecompressedTextures", 0, CVAR_ARCHIVE );	// DUDE: compression is opt-in
 		cvarSystem->SetCVarInteger( "image_downsize", 0, CVAR_ARCHIVE );
 		cvarSystem->SetCVarInteger( "image_anisotropy", 8, CVAR_ARCHIVE );
-		cvarSystem->SetCVarInteger( "image_useCompression", 1, CVAR_ARCHIVE );
+		cvarSystem->SetCVarInteger( "image_useCompression", 0, CVAR_ARCHIVE );	// DUDE: compression is opt-in
 		cvarSystem->SetCVarInteger( "image_ignoreHighQuality", 0, CVAR_ARCHIVE );
 		cvarSystem->SetCVarInteger( "s_maxSoundsPerShader", 0, CVAR_ARCHIVE );
 		cvarSystem->SetCVarInteger( "image_useNormalCompression", 0, CVAR_ARCHIVE );
@@ -2097,9 +2110,9 @@ void Com_ExecMachineSpec_f( const idCmdArgs &args ) {
 		cvarSystem->SetCVarInteger( "image_forceDownSize", 0, CVAR_ARCHIVE );
 		cvarSystem->SetCVarInteger( "image_roundDown", 1, CVAR_ARCHIVE );
 		cvarSystem->SetCVarInteger( "image_preload", 1, CVAR_ARCHIVE );
-		cvarSystem->SetCVarInteger( "image_useCompression", 1, CVAR_ARCHIVE );
+		cvarSystem->SetCVarInteger( "image_useCompression", 0, CVAR_ARCHIVE );	// DUDE: compression is opt-in
 		cvarSystem->SetCVarInteger( "image_useAllFormats", 1, CVAR_ARCHIVE );
-		cvarSystem->SetCVarInteger( "image_usePrecompressedTextures", 1, CVAR_ARCHIVE );
+		cvarSystem->SetCVarInteger( "image_usePrecompressedTextures", 0, CVAR_ARCHIVE );	// DUDE: compression is opt-in
 		cvarSystem->SetCVarInteger( "image_downSizeSpecular", 0, CVAR_ARCHIVE );
 		cvarSystem->SetCVarInteger( "image_downSizeBump", 0, CVAR_ARCHIVE );
 		cvarSystem->SetCVarInteger( "image_downSizeSpecularLimit", 64, CVAR_ARCHIVE );
@@ -2115,10 +2128,10 @@ void Com_ExecMachineSpec_f( const idCmdArgs &args ) {
 		cvarSystem->SetCVarInteger( "image_roundDown", 1, CVAR_ARCHIVE );
 		cvarSystem->SetCVarInteger( "image_preload", 1, CVAR_ARCHIVE );
 		cvarSystem->SetCVarInteger( "image_useAllFormats", 1, CVAR_ARCHIVE );
-		cvarSystem->SetCVarInteger( "image_usePrecompressedTextures", 1, CVAR_ARCHIVE );
+		cvarSystem->SetCVarInteger( "image_usePrecompressedTextures", 0, CVAR_ARCHIVE );	// DUDE: compression is opt-in
 		cvarSystem->SetCVarInteger( "image_downSize", 1, CVAR_ARCHIVE );
 		cvarSystem->SetCVarInteger( "image_anisotropy", 0, CVAR_ARCHIVE );
-		cvarSystem->SetCVarInteger( "image_useCompression", 1, CVAR_ARCHIVE );
+		cvarSystem->SetCVarInteger( "image_useCompression", 0, CVAR_ARCHIVE );	// DUDE: compression is opt-in
 		cvarSystem->SetCVarInteger( "image_ignoreHighQuality", 1, CVAR_ARCHIVE );
 		cvarSystem->SetCVarInteger( "s_maxSoundsPerShader", 1, CVAR_ARCHIVE );
 		cvarSystem->SetCVarInteger( "image_downSizeSpecular", 1, CVAR_ARCHIVE );

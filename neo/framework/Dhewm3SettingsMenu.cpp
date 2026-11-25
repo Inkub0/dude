@@ -3157,8 +3157,9 @@ static void DrawTextureOptions()
 			cvarSystem->SetCVarInteger( "image_useNormalCompression", 2 );
 		}
 	}
-	const char* descr = "Use precompressed (.dds) textures. Faster loading, use less VRAM, possibly worse image quality.\n"
-			"May also be used by highres retexturing packs for BC7-compressed textures (there image quality is not noticeably impaired)";
+	const char* descr = "Off by default: DUDE uses the uncompressed textures. Use precompressed (.dds) textures: faster loading, less VRAM,\n"
+			"worse image quality (DXT banding). May also be used by highres retexturing packs that ship only BC7-compressed .dds files\n"
+			"(there image quality is not noticeably impaired). Applying a quality preset turns this off again.";
 	AddCVarOptionTooltips( globalImages->image_usePrecompressedTextures, descr );
 	RestartMark();
 
@@ -3168,8 +3169,9 @@ static void DrawTextureOptions()
 	{
 		globalImages->image_useCompression.SetInteger(useCompression);
 	}
-	descr = "When loading non-precompressed textures, compress them so they use less VRAM.\n"
-			"Uncompressed has best quality. BC7 has better quality than S3TC, but may increase loading times";
+	descr = "Off by default. When loading non-precompressed textures, compress them so they use less VRAM (low-VRAM cards).\n"
+			"Uncompressed has best quality. BC7 has better quality than S3TC, but may increase loading times.\n"
+			"Applying a quality preset turns this off again.";
 	AddCVarOptionTooltips( globalImages->image_useCompression, descr );
 	RestartMark();
 
@@ -3441,11 +3443,12 @@ struct EnhancementPreset {
 	// to the device max at apply time, so a level above the card's cap quietly becomes the cap.
 	int   anisotropy;               // image_anisotropy
 	// Texture compression on load (appended; image_useCompression + image_usePrecompressedTextures).
-	// Only OpenGL compresses (S3TC/DXT at upload, and Doom 3's precompressed dds/ files); Vulkan always
-	// uploads uncompressed, so this is inert there. Potato/Low/Medium keep compression (the dhewm3
-	// defaults): about 5.6x less texture memory, for GL 3.3 cards with 1-2 GB. High and up upload
-	// uncompressed, as vanilla Doom 3's Ultra did (busy maps: Doom 3 ~350 MB, Quake 4 ~1 GB of textures).
-	// Not matched in Detect, so a hand change from the Graphics settings never reads "Custom".
+	// False on every tier: DUDE uploads textures uncompressed, every title, and compression (S3TC/DXT or
+	// BC7 at upload, the games' precompressed .dds files) is the player's opt-in in the Graphics settings
+	// (user, 2026-11-25 - DXT3's 16-level alpha banded Prey's menu halo on Medium). Uncompressed costs about
+	// 5.6x the texture memory (busy maps: Doom 3 ~350 MB, Quake 4 ~1 GB of textures), as vanilla Doom 3's
+	// Ultra did. Applying a tier turns compression off again. Not matched in Detect, so a hand change from
+	// the Graphics settings never reads "Custom".
 	bool  compressTextures;
 	// Decal highlights follow the light (appended, see note above; r_decalLitHighlights, GL3 + Vulkan):
 	// a decal's painted-on "_add" highlight (Quake 4's map bullet holes) is scaled by the light on the
@@ -3468,9 +3471,9 @@ struct EnhancementPreset {
 // defaults, which keep every enhancement off).
 static const EnhancementPreset enhancementPresets[PRESET_COUNT] = {
 	//                soft   smoke  emiss  ssao   shadow  aoRes aoSl aoSt aoNB   aoBN   smSz  smPt  pcf ptLim emLim grain  chrom  refl  shd sScl  sExp   szScl szRad   occl   hdr    pbr    ssr    ssrRes  grainSz aa aoRad   aoTmp   tess   tessDsp  parlx  parlxSh gpuSkn dMip   mv     fsr    dynDrop rtSun  rtMov  rtRefl aoTrade interp rtao   rtBlur rtAll  stagger  volum  rtaoRes  skin   rtgi  hdrGam aniso cmpTex decLit
-	{ "Potato",       false, false, false, false, false,  0.5f, 3,   1,   false, true,  512,  512,  5,  16,   16,   0.0f,  0.0f,  1.0f, 0,  1.0f, 62.0f, true, 380.0f, false, false, false, false, 1.0f,   1.5f,   0, 48.0f,  false,  false, 0.0f, false, 0.0f, false, false, false, false, 1,     false, false, false, true,  false, false, false, false, false, false, 1.0f, 0.0f, false, 1.20f, 1, true, false, false, 2 },
-	{ "Low",          true,  false, false, false, false,  0.5f, 3,   1,   false, true,  512,  512,  5,  16,   16,   0.05f, 0.0f,  1.0f, 1,  1.2f, 42.0f, true, 380.0f, true,  false, false, false, 1.0f,   1.5f,   2, 48.0f,  false,  false, 0.12f, false, 0.0f, false, false, false, false, 1,     false, false, false, true,  true , false, false, false, false, false, 1.0f, 0.6f, false, 1.20f, 1, true, true, false, 2 },
-	{ "Medium",       true,  false, true,  true,  true,   0.5f, 2,   4,   false, true,  512,  512,  8,  16,   16,   0.05f, 0.0f,  0.7f, 1,  1.2f, 42.0f, true, 380.0f, true,  true,  false, false, 1.0f,   1.5f,   2, 48.0f,  true,   false, 0.12f, true, 0.0f, true, true,  false, false, 1,     false, false, false, true,  true , false, false, false, false, false, 1.0f, 0.6f, false, 1.20f, 2, true, true, true,  2 },
+	{ "Potato",       false, false, false, false, false,  0.5f, 3,   1,   false, true,  512,  512,  5,  16,   16,   0.0f,  0.0f,  1.0f, 0,  1.0f, 62.0f, true, 380.0f, false, false, false, false, 1.0f,   1.5f,   0, 48.0f,  false,  false, 0.0f, false, 0.0f, false, false, false, false, 1,     false, false, false, true,  false, false, false, false, false, false, 1.0f, 0.0f, false, 1.20f, 1, false, false, false, 2 },
+	{ "Low",          true,  false, false, false, false,  0.5f, 3,   1,   false, true,  512,  512,  5,  16,   16,   0.05f, 0.0f,  1.0f, 1,  1.2f, 42.0f, true, 380.0f, true,  false, false, false, 1.0f,   1.5f,   2, 48.0f,  false,  false, 0.12f, false, 0.0f, false, false, false, false, 1,     false, false, false, true,  true , false, false, false, false, false, 1.0f, 0.6f, false, 1.20f, 1, false, true, false, 2 },
+	{ "Medium",       true,  false, true,  true,  true,   0.5f, 2,   4,   false, true,  512,  512,  8,  16,   16,   0.05f, 0.0f,  0.7f, 1,  1.2f, 42.0f, true, 380.0f, true,  true,  false, false, 1.0f,   1.5f,   2, 48.0f,  true,   false, 0.12f, true, 0.0f, true, true,  false, false, 1,     false, false, false, true,  true , false, false, false, false, false, 1.0f, 0.6f, false, 1.20f, 2, false, true, true,  2 },
 	{ "High",         true,  false, true,  true,  true,   0.667f, 3,   6,   true,  true,  1024, 1200, 10,  64,   24,   0.05f, 0.0f,  0.7f, 1,  1.2f, 42.0f, true, 380.0f, true,  true,  true,  false, 1.0f,   1.5f,   2, 48.0f,  false,  true,  0.12f, true, 1.0f, true, true,  false, false, 1,     false, false, false, true,  true , false, false, false, false, false, 1.0f, 0.6f, false, 1.20f, 4, false, true, true,  4 },
 	{ "Ultra",        true,  true,  true,  true,  true,   0.75f, 4,   8,   true,  true,  2400, 2400, 11,  96,   32,   0.05f, 0.0f,  0.7f, 1,  1.2f, 42.0f, true, 480.0f, true,  true,  true,  true,  0.5f,   1.5f,   2, 48.0f,  false,  true,  0.12f, true, 1.0f, true, true,  true,  false, 1,     false, false, false, true,  true , false, false, false, false, false, 1.0f, 0.6f, false, 1.20f, 8, false, true, true,  6 },
 	{ "Nightmare", true, true, true, true,  true,   0.8f, 5,   10,  true,  true,  3600, 3600, 12, 128,  48,   0.05f, 0.0f,  0.7f, 1,  1.2f, 42.0f, true, 480.0f, true,  true,  true,  true,  0.5f, 1.5f,   2, 48.0f, false,  true,  0.12f, true, 1.0f, true, true,  true,  true,  0,     false, false, false, false, true , false, false, false, false, false, 1.0f, 0.6f, false, 1.20f, 16, false, true, true,  8 },
@@ -3691,7 +3694,8 @@ static void ApplyEnhancementPreset( int idx, int rtMode )
 				reloadTextures = true;
 			}
 		}
-		// a compressing tier keeps a compression the player picked (2 = BC7 in the Graphics settings)
+		// a compressing tier would keep a compression the player picked (2 = BC7 in the Graphics settings);
+		// no tier compresses now (compressTextures), so a tier turns it off
 		idCVar *compressionCvars[] = { &globalImages->image_useCompression, &globalImages->image_usePrecompressedTextures };
 		for ( int i = 0; i < 2; i++ ) {
 			const int cur = compressionCvars[i]->GetInteger();

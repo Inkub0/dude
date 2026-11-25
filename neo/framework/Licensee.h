@@ -69,7 +69,9 @@ If you have questions concerning this license or the applicable additional terms
 // r_contactShadowSoftness (8 deg) and the between-steps hit: configs on the old default move, once.
 // 12 (2026-11-22): TARGETED step - RT shadow blur retuned again (intensity 0.33, falloff curve 0.75) and Nightmare (RTX)
 // skips the blur below 3 px instead of 2: configs on the old values move, once.
-#define DUDE_CONFIG_SCHEMA				12
+// 13 (2026-11-25): TARGETED step - textures uncompressed by default, compression opt-in: image_useCompression and
+// image_usePrecompressedTextures move from 1 to 0, once (a BC7 2 stays).
+#define DUDE_CONFIG_SCHEMA				13
 
 #ifdef ID_REPRODUCIBLE_BUILD
 	// for reproducible builds we hardcode values that would otherwise come from __DATE__ and __TIME__
