@@ -2994,17 +2994,26 @@ static bool RB_RHI_RenderSoftParticleStage( rhi::RHI *r, const viewDef_t *viewDe
 	}
 
 	// Particle colour. softparticle.vert computes
-	// var_Color = (attr_Color*modulate + add) * u_color. The particle system
-	// fades particles through the per-vertex colour, so use it raw; SVC_IGNORE
-	// particles (rare, discouraged) carry the fade in the stage colour instead,
-	// matching the old-style fallback in the legacy soft path.
-	if ( pStage->vertexColor == SVC_IGNORE ) {
+	// var_Color = (attr_Color*modulate + add) * u_color, exactly as the generic stage path fills it
+	// (RB_RHI_FillStageParms): the particle system fades particles through the per-vertex colour, and the
+	// stage colour multiplies it. DUDE (2026-11-25): this used to set the stage colour to 1 whenever the stage
+	// used vertex colour, and treated "inverseVertexColor" as plain vertex colour, so softened particles drew
+	// brighter than the same stage unsoftened - 20 times for Prey's light shafts (textures/particles/lightbeam1,
+	// "rgb 0.05"), seen as bright bands through its portals. Prey has 72 particle materials with vertex colour
+	// and a stage colour; Doom 3 and RoE one (textures/particles/p_lightning6), now back to its vanilla level.
+	switch ( pStage->vertexColor ) {
+	case SVC_IGNORE:
 		parms.vertexColorAdd[0] = parms.vertexColorAdd[1] = parms.vertexColorAdd[2] = parms.vertexColorAdd[3] = 1.0f;
-		parms.color[0] = color[0]; parms.color[1] = color[1]; parms.color[2] = color[2]; parms.color[3] = color[3];
-	} else {
+		break;
+	case SVC_MODULATE:
 		parms.vertexColorModulate[0] = parms.vertexColorModulate[1] = parms.vertexColorModulate[2] = parms.vertexColorModulate[3] = 1.0f;
-		parms.color[0] = parms.color[1] = parms.color[2] = parms.color[3] = 1.0f;
+		break;
+	case SVC_INVERSE_MODULATE:
+		parms.vertexColorModulate[0] = parms.vertexColorModulate[1] = parms.vertexColorModulate[2] = parms.vertexColorModulate[3] = -1.0f;
+		parms.vertexColorAdd[0] = parms.vertexColorAdd[1] = parms.vertexColorAdd[2] = parms.vertexColorAdd[3] = 1.0f;
+		break;
 	}
+	parms.color[0] = color[0]; parms.color[1] = color[1]; parms.color[2] = color[2]; parms.color[3] = color[3];
 
 	// env[23]: { radius, 1/fadeRange }. DUDE: a soft particle is drawn as it would be without softening -
 	// depth-tested, so what is in front of it hides it, near the viewer too - and fades out only over
