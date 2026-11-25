@@ -249,6 +249,15 @@ Original plan:
   alpha "even on tga normal maps"; the VK RGBA8 bridge uploaded plain TGA data, so
   every normal's x read as +1 (alpha=255) and all lighting leaned +X. The bridge
   now mirrors the swizzle for `TD_BUMP`.
+- **All-zero alpha (fixed 2026-11-25, all titles):** GL stores an image whose alpha is all 0
+  without alpha (`SelectInternalFormat`: "all 0 implies that the alpha channel isn't needed" -
+  `GL_RGB8`, DXT1), so it samples alpha 1; the VK compressing tiers matched (BC1), but the
+  uncompressed ones (High and up) uploaded the RGBA8 data as it was and sampled 0. A
+  `blend blend` stage over such an image drew nothing: `_black` behind every Prey menu panel
+  (user report), the darkening layer of Quake 4's `console`, Doom 3's `alpha parm3` screen wipes.
+  The VK uploads (`GenerateImage`, the parallel level load, cube maps) now set such an image's
+  alpha to 255 (`R_VulkanAlphaReadsOne`, Image_load.cpp); normal maps and `TD_MONO` excepted. No
+  engine binding of `globalImages->blackImage` reads its alpha.
 - **Verified headless:** alphalabs1 A/B at lockstep 60fps — GL3 (stencil path) vs
   Vulkan mean abs pixel diff **0.87/255** with stencil shadows on, band means
   identical; Carmack's reverse (default) and z-pass both exercised; Mars City runs

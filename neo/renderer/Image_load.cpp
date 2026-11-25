@@ -705,6 +705,35 @@ static void R_ImageStatsRGBA( const byte *pic, int w, int h, float avg[3], image
 }
 
 /*
+==============
+R_VulkanAlphaReadsOne
+
+DUDE: Vulkan uploads RGBA8 levels as they are, where GL stores an image whose alpha is all 0
+without alpha (SelectInternalFormat: "all 0 implies that the alpha channel isn't needed" -
+GL_RGB8, DXT1, ...), so the texture samples alpha 1 there. Vulkan's compressing tiers make the
+same choice (BC1, VulkanBlockFormat); its uncompressed ones kept the 0, so a material that blends
+by that alpha drew nothing: "_black" behind every Prey menu panel (blend blend, matColor 0.7) from
+the High tier up, and any other all-zero-alpha image. True when every alpha byte of the texels is
+0: the caller then uploads them with alpha 255, which samples as GL does. Not for normal maps (the
+RXGB swizzle puts red in alpha) or TD_MONO (R8, alpha 1 already).
+==============
+*/
+static bool R_VulkanAlphaReadsOne( const byte *pic, int texels ) {
+	for ( int i = 0; i < texels; i++ ) {
+		if ( pic[i * 4 + 3] != 0 ) {
+			return false;
+		}
+	}
+	return texels > 0;
+}
+
+static void R_SetAlphaOpaque( byte *pic, int texels ) {
+	for ( int i = 0; i < texels; i++ ) {
+		pic[i * 4 + 3] = 255;
+	}
+}
+
+/*
 ================
 R_ImageStatsCurrent
 
@@ -775,6 +804,13 @@ void idImage::GenerateImage( const byte *pic, int width, int height,
 					swizzled[ i + 3 ] = swizzled[ i ];
 					swizzled[ i ] = 0;
 				}
+				upload = swizzled;
+			} else if ( depth != TD_BUMP && depth != TD_MONO && R_VulkanAlphaReadsOne( upload, width * height ) ) {
+				// all-zero alpha samples as 1 on GL (R_VulkanAlphaReadsOne)
+				const int bytes = width * height * 4;
+				swizzled = (byte *)R_StaticAlloc( bytes );
+				memcpy( swizzled, upload, bytes );
+				R_SetAlphaOpaque( swizzled, width * height );
 				upload = swizzled;
 			}
 			const int bcFormat = VulkanBlockFormat( upload, width, height );
@@ -1205,8 +1241,30 @@ void idImage::GenerateCubeImage( const byte *pic[6], int size,
 				rhi::GetRHI()->DestroyImage( rhiHandle );
 				rhiHandle = 0;
 			}
-			rhiHandle = rhi::GetRHI()->CreateTextureCube( size, (const void * const *)pic,
+			// all six faces' alpha 0 samples as 1 on GL, which decides over the six (R_VulkanAlphaReadsOne)
+			const int texels = size * size;
+			bool alphaReadsOne = true;
+			for ( int f = 0; f < 6 && alphaReadsOne; f++ ) {
+				alphaReadsOne = R_VulkanAlphaReadsOne( pic[f], texels );
+			}
+			byte *opaque[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
+			const byte *faces[6];
+			for ( int f = 0; f < 6; f++ ) {
+				faces[f] = pic[f];
+				if ( alphaReadsOne ) {
+					opaque[f] = (byte *)R_StaticAlloc( texels * 4 );
+					memcpy( opaque[f], pic[f], texels * 4 );
+					R_SetAlphaOpaque( opaque[f], texels );
+					faces[f] = opaque[f];
+				}
+			}
+			rhiHandle = rhi::GetRHI()->CreateTextureCube( size, (const void * const *)faces,
 				(int)filter, true );
+			for ( int f = 0; f < 6; f++ ) {
+				if ( opaque[f] ) {
+					R_StaticFree( opaque[f] );
+				}
+			}
 			uploadWidth = size;
 			uploadHeight = size;
 		}
@@ -2612,6 +2670,8 @@ bool idImage::LoadImageCpu() {
 			pic[ i + 3 ] = pic[ i ];
 			pic[ i ] = 0;
 		}
+	} else if ( isVulkan && depth != TD_BUMP && depth != TD_MONO && R_VulkanAlphaReadsOne( pic, width * height ) ) {
+		R_SetAlphaOpaque( pic, width * height );		// all-zero alpha samples as 1 on GL (R_VulkanAlphaReadsOne)
 	}
 
 	// build the mip chain; allowMips == (filter == TF_DEFAULT) and preserveBorder ==
