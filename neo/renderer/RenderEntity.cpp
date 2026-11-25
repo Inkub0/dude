@@ -44,6 +44,9 @@ idRenderEntityLocal::idRenderEntityLocal() {
 	suppressSurfaceMask		= 0;
 	maskedSource			= NULL;
 	maskedMask				= 0;
+	maskedScale				= 1.0f;
+	deformScale				= 1.0f;
+	preyDeform				= 0;
 	referenceBounds			= bounds_zero;
 	viewCount				= 0;
 	viewEntity				= NULL;

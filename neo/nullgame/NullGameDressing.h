@@ -45,6 +45,10 @@ void		Clear( idRenderWorld *renderWorld );
 // listDressing: the MD5 entities placed, their animation frame and heads.
 void		List( void );
 
+// One game tic: what the dressing keeps moving (Prey's beams, whose nodes its game recomputes
+// every tic). gameTime: the null game's clock, in ms.
+void		Think( idRenderWorld *renderWorld, int gameTime );
+
 }
 
 #endif /* !__NULLGAMEDRESSING_H__ */

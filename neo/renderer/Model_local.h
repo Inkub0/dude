@@ -102,6 +102,7 @@ public:
 	// generated/<name>.bmodel in the writable dude folder, keyed on the source file's timestamp
 	bool						LoadBinaryModel( ID_TIME_T sourceTimestamp );
 	void						WriteBinaryModel( void ) const;
+	void						ApplyPreyFoliageNormals( void );	// DUDE r_preyLitFoliage (Model.cpp)
 
 	bool						ConvertASEToModelSurfaces( const struct aseModel_s *ase );
 	bool						ConvertLWOToModelSurfaces( const struct st_lwObject *lwo );
@@ -465,6 +466,25 @@ private:
 
 ===============================================================================
 */
+
+// DUDE: Prey's beam model (Model_preybeam.cpp, docs/prey-port.md 3.8 step 8): one per beam decl
+// ("beams/<name>.beam"), drawn from each entity's nodes (idRenderWorld::SetPreyBeamNodes)
+class idDeclBeam;
+
+class idRenderModelPreyBeam : public idRenderModelStatic {
+public:
+	virtual void				InitFromFile( const char *fileName );
+	virtual void				TouchData();
+	virtual dynamicModel_t		IsDynamicModel() const;
+	virtual idRenderModel *		InstantiateDynamicModel( const struct renderEntity_s *ent, const struct viewDef_s *view, idRenderModel *cachedModel );
+	virtual idBounds			Bounds( const struct renderEntity_s *ent ) const;
+
+								// the ribbons and end quads for one entity's nodes (R_EntityDefDynamicModel)
+	idRenderModel *				Instantiate( const idList<idVec3> &nodes, const struct renderEntity_s *ent, const struct viewDef_s *view, idRenderModel *cachedModel );
+
+private:
+	const idDeclBeam *			decl;
+};
 
 class idRenderModelBeam : public idRenderModelStatic {
 public:

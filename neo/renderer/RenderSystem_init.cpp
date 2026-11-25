@@ -878,6 +878,7 @@ float R_DecalSheenScale( const idMaterial *material ) {
 // With this on they are scaled by the light already on the wall instead, so they show only where
 // the wall is lit. A fix for an oversight in the material, so it is on by default and on every preset
 // except Potato, the faithful floor; 0 = as authored.
+idCVar r_preyLitFoliage( "r_preyLitFoliage", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "Prey (2006): its unlit, hand-tinted bushes (models/mapobjects/lota/shrub and the deathwalk twin: one alpha-blended stage, each bush's _color standing in for its light, no shadows) drawn as lit cutouts instead: every light and shadow reaches them, they cast shadows through their blades, and their tint keeps its hue but not the baked darkness. 0 = as authored (retail). Non-vanilla, opengl3/Vulkan; takes effect at once (the two materials are re-parsed and the world's interactions rebuilt)" );
 idCVar r_decalLitHighlights( "r_decalLitHighlights", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "decals' painted-on highlights (an additive \"_add\" texture over a darkening decal, e.g. Quake 4's bullet holes) are scaled by the light on the wall, so they no longer glow in the dark; real glows (embers, sparks, burns, symbols) are untouched (non-vanilla, opengl3/Vulkan only; 0 = as authored, the Potato preset's value)" );
 
 /*

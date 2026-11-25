@@ -111,6 +111,7 @@ void idMaterial::CommonInit() {
 	stages = NULL;
 	stageExtras = NULL;
 	tessListed = false;
+	preyDirectPortal = -1;
 	editorImage = NULL;
 	lightFalloffImage = NULL;
 	shouldCreateBackSides = false;
@@ -361,8 +362,6 @@ static const struct {
 	{ "matter_tile",		8 },
 	{ "wallwalk",			9 },
 	{ "matter_altmetal",	10 },
-	{ "forcefield",			11 },	// also CONTENTS_FORCEFIELD: Prey's content bits come with P3
-	{ "forcefield_nobullets", 11 },
 	{ "matter_pipe",		12 },
 	{ "pipe",				12 },
 	{ "spirit",				13 },
@@ -370,6 +369,72 @@ static const struct {
 
 static bool Mtr_IsPrey( void ) {
 	return GameTitle::Get().title == GAME_TITLE_PREY;
+}
+
+/*
+DUDE r_preyLitFoliage (opt-in, Prey only): Prey's bushes (models/mapobjects/lota/shrub and its deathwalk twin
+shrub_dw, the only two materials of this shape) are unlit by authoring - one alpha-blended stage tinted by the
+entity colour ("colored"), noshadows, two-sided - and each bush's _color stands in for its light (lotaa: 84 of 97
+bushes hand-tinted, about 0.3 to 0.77), so a bush keeps its brightness wherever the real shadows fall. With the
+cvar on, idMaterial::ParseMaterial parses such a material as a lit cutout instead: a diffuse stage cut out at
+alpha 0.35 (the blades cover 14% of the texture above 0.25, 11% above 0.5), lit and shadowed by every light. Its
+blades are vertical cards, sideways to a high sun and half of them facing away: lit by their own normals the
+bushes came out dark everywhere (user, 2026-11-23). So their surfaces take the ground's normal, straight up in
+model space (idRenderModelStatic::FinishSurfaces, R_PreyFoliageUpNormals), both faces alike (no reversed back
+faces): a bush is as lit as the ground it grows from, in the raster, G-buffer and ray-traced paths alike. It
+keeps "noshadows": a stencil volume cannot test alpha and cast solid cards (r_shadowMapSun 0 leaves the sun on
+stencil), while shadow maps and ray-traced shadows cast its blades through the perforated-caster override, as
+for Doom 3's grates. Its tint keeps the hue of the mapper's colour but not its darkness (the colour over its
+brightest channel), or a bush darkened for a shadow would be darkened twice, times 1.5 (PREY_FOLIAGE_GAIN, the
+user's pick on lotaa: at 1 the shaded ones read too dark). The names are kept so the
+reloadPreyFoliage command can re-parse just them, and reload the models that use them, when the cvar changes.
+*/
+static const int	MAX_PREY_FOLIAGE = 16;
+static const float	PREY_FOLIAGE_GAIN = 1.5f;		// how strongly the lit bushes answer the light (user-tuned, 2026-11-23)
+static const int	PREY_FOLIAGE_NAME = 256;
+static char			preyFoliage[MAX_PREY_FOLIAGE][PREY_FOLIAGE_NAME];	// plain arrays: no static idStr teardown at exit
+static int			numPreyFoliage = 0;
+
+static void Mtr_NotePreyFoliage( const char *name ) {
+	for ( int i = 0; i < numPreyFoliage; i++ ) {
+		if ( !idStr::Icmp( preyFoliage[i], name ) ) {
+			return;
+		}
+	}
+	if ( numPreyFoliage < MAX_PREY_FOLIAGE ) {
+		idStr::Copynz( preyFoliage[numPreyFoliage++], name, PREY_FOLIAGE_NAME );
+	}
+}
+
+// a Prey bush material (see above), whether r_preyLitFoliage is on or off
+bool R_PreyFoliageCandidate( const idMaterial *material ) {
+	if ( material == NULL ) {
+		return false;
+	}
+	for ( int i = 0; i < numPreyFoliage; i++ ) {
+		if ( !idStr::Icmp( preyFoliage[i], material->GetName() ) ) {
+			return true;
+		}
+	}
+	return false;
+}
+
+// a Prey bush material drawn lit (its surfaces take the ground's normal)
+bool R_PreyFoliageLit( const idMaterial *material ) {
+	return r_preyLitFoliage.GetBool() && Mtr_IsPrey() && R_PreyFoliageCandidate( material );
+}
+
+// the reloadPreyFoliage command's first half (ModelManager.cpp): re-parse the bush materials seen so far
+int R_ReparsePreyFoliageMaterials( void ) {
+	int reloaded = 0;
+	for ( int i = 0; i < numPreyFoliage; i++ ) {
+		const idMaterial *material = declManager->FindMaterial( preyFoliage[i], false );
+		if ( material != NULL ) {
+			material->base->Reload();
+			reloaded++;
+		}
+	}
+	return reloaded;
 }
 
 static int Mtr_PreySurfaceType( const char *token ) {
@@ -396,7 +461,7 @@ static void Mtr_PreyReportOnce( const char *keyword, const char *material, const
 // Prey material-level keywords parsed past for now (P3/P5 act on them)
 static bool Mtr_PreyIgnoredKeyword( const char *token ) {
 	static const char *ignored[] = {
-		"skipClip", "lightWholeMesh", "directPortal", "skyboxPortal", "hunterClip", "detail"
+		"skipClip", "lightWholeMesh", "detail"
 	};
 	for ( int i = 0; i < (int)( sizeof( ignored ) / sizeof( ignored[0] ) ); i++ ) {
 		if ( !idStr::Icmp( token, ignored[i] ) ) {
@@ -443,6 +508,38 @@ See if the current token matches one of the surface parm bit flags
 ===============
 */
 bool idMaterial::CheckSurfaceParm( idToken *token ) {
+
+	// DUDE: Prey's own content keywords, in Prey's numbering (Material.h PREY_CONTENTS_*): what its
+	// materials use and its compiled .cm data shows them carrying - a "forcefield" brush is
+	// "forcefield,block_radiusdamage,shootable" and not solid there, a "forcefield_nobullets" one
+	// "forcefield" alone. Doom 3's own keywords (bits 0-15) are the same in Prey.
+	if ( Mtr_IsPrey() ) {
+		static const struct {
+			const char *	name;
+			bool			clearSolid;
+			int				surfaceType;	// -1 = leaves it
+			int				contents;
+		} preyParms[] = {
+			{ "forcefield",				true,	11,	PREY_CONTENTS_FORCEFIELD | PREY_CONTENTS_BLOCK_RADIUSDAMAGE | PREY_CONTENTS_SHOOTABLE },
+			{ "forcefield_nobullets",	true,	11,	PREY_CONTENTS_FORCEFIELD },
+			{ "areaportal",				true,	-1,	PREY_CONTENTS_AREAPORTAL },
+			{ "qer_nocarve",			true,	-1,	PREY_CONTENTS_NOCSG },
+			{ "vehicleclip",			false,	-1,	PREY_CONTENTS_VEHICLECLIP },
+			{ "hunterclip",				false,	-1,	PREY_CONTENTS_HUNTERCLIP },
+		};
+		for ( int i = 0; i < (int)( sizeof( preyParms ) / sizeof( preyParms[0] ) ); i++ ) {
+			if ( !token->Icmp( preyParms[i].name ) ) {
+				if ( preyParms[i].surfaceType >= 0 ) {
+					surfaceFlags = ( surfaceFlags & ~SURF_TYPE_MASK ) | preyParms[i].surfaceType;
+				}
+				contentFlags |= preyParms[i].contents;
+				if ( preyParms[i].clearSolid ) {
+					contentFlags &= ~CONTENTS_SOLID;
+				}
+				return true;
+			}
+		}
+	}
 
 	for ( int i = 0 ; i < numInfoParms ; i++ ) {
 		if ( !token->Icmp( infoParms[i].name ) ) {
@@ -2174,13 +2271,34 @@ void idMaterial::ParseDeform( idLexer &src ) {
 		deformDecl = declManager->FindType( DECL_PARTICLE, token.c_str(), true );
 		return;
 	}
-	// DUDE: Prey's beam (view-facing beam quads), corona (view-facing glow) and jitter (vertex
-	// jitter) deforms: until the renderer has them (P3) the surface draws undeformed, two-sided
-	// and shadowless, instead of the whole material being defaulted
-	if ( Mtr_IsPrey() && ( !token.Icmp( "beam" ) || !token.Icmp( "corona" ) || !token.Icmp( "jitter" ) ) ) {
+	// DUDE: Prey's corona: each quad becomes a view-facing glow (tr_deform.cpp R_CoronaDeform);
+	// its size factor is optional, 1 when the line ends there
+	if ( Mtr_IsPrey() && !token.Icmp( "corona" ) ) {
+		deform = DFRM_CORONA;
 		cullType = CT_TWO_SIDED;
 		SetMaterialFlag( MF_NOSHADOWS );
-		Mtr_PreyReportOnce( va( "deform %s", token.c_str() ), GetName(), "drawn undeformed for now (renderer deforms, P3)" );
+		idToken next;
+		if ( src.ReadTokenOnLine( &next ) ) {
+			src.UnreadToken( &next );
+			deformRegisters[0] = ParseExpression( src );
+		} else {
+			deformRegisters[0] = GetExpressionConstant( 1.0f );
+		}
+		return;
+	}
+	// DUDE: Prey's jitter: the whole surface shifted and stretched by a code its expression
+	// picks each frame (tr_deform.cpp R_JitterDeform)
+	if ( Mtr_IsPrey() && !token.Icmp( "jitter" ) ) {
+		deform = DFRM_JITTER;
+		deformRegisters[0] = ParseExpression( src );
+		return;
+	}
+	// DUDE: Prey's beam deform: a beam render model's ribbon turned to show the viewer its broad side
+	// (tr_deform.cpp R_BeamDeform, Model_preybeam.cpp); two-sided, shadowless
+	if ( Mtr_IsPrey() && !token.Icmp( "beam" ) ) {
+		deform = DFRM_BEAM;
+		cullType = CT_TWO_SIDED;
+		SetMaterialFlag( MF_NOSHADOWS );
 		Decl_SkipValuesOnLine( src );
 		return;
 	}
@@ -2336,6 +2454,8 @@ void idMaterial::ParseMaterial( idLexer &src ) {
 	numStages = 0;
 
 	textureRepeat_t	trpDefault = TR_REPEAT;		// allow a global setting for repeat
+	bool preySkyboxPortal = false;				// DUDE: Prey's skyboxPortal (see below)
+	bool preyLitFoliage = false;				// DUDE: r_preyLitFoliage rewrote this material (see below)
 
 	while ( 1 ) {
 		if ( TestMaterialFlag( MF_DEFAULTED ) ) {	// we have a parse error
@@ -2680,6 +2800,21 @@ void idMaterial::ParseMaterial( idLexer &src ) {
 			// overlay_macro: wound overlays, a no-op as Prey expands it; seeThru: AI sight (P5)
 			continue;
 		}
+		else if ( Mtr_IsPrey() && !token.Icmp( "skyboxPortal" ) ) {
+			preySkyboxPortal = true;
+			continue;
+		}
+		// DUDE: Prey's game portals (docs/prey-port.md 3.8 step 7): the surface shows the view from
+		// its entity's remoteRenderView, drawn straight into this view as Doom 3's mirrors are
+		// (R_PreyPortalViewBySurface). The expression is the farthest the eye may be from the
+		// portal for the view to draw (below 0 never, 0 always).
+		else if ( Mtr_IsPrey() && !token.Icmp( "directPortal" ) ) {
+			preyDirectPortal = ParseExpression( src );
+			sort = SS_SUBVIEW;
+			coverage = MC_OPAQUE;
+			SetMaterialFlag( MF_NOSHADOWS );
+			continue;
+		}
 		else if ( Mtr_IsPrey() && Mtr_PreyIgnoredKeyword( token ) ) {
 			Mtr_PreyReportOnce( token, GetName(), "ignored for now" );
 			Decl_SkipValuesOnLine( src );
@@ -2691,6 +2826,56 @@ void idMaterial::ParseMaterial( idLexer &src ) {
 		}
 		else {
 			return;
+		}
+	}
+
+	// DUDE: Prey's skyboxPortal surfaces (func_skybox_portal brushes) are windows onto the sky
+	// camera's view: retail draws that view first and the surface keeps its colour while writing
+	// depth. DUDE renders the view as the portal sky subview, captured into _currentRender before
+	// this view's surfaces draw (R_PortalSkyRender), so the surface shows it in screen space as
+	// RoE's textures/smf/portal_sky does - in place of its "blend add _black" stage, opaque, sorted
+	// first so nothing has overwritten the capture yet.
+	if ( preySkyboxPortal ) {
+		numStages = 0;
+		idLexer skySrc;
+		const char *skyStage = "map _currentRender\nclamp\nscreen\n}\n";
+		skySrc.LoadMemory( skyStage, strlen( skyStage ), "skyboxPortal" );
+		skySrc.SetFlags( LEXFL_NOFATALERRORS | LEXFL_NOSTRINGCONCAT | LEXFL_NOSTRINGESCAPECHARS | LEXFL_ALLOWPATHNAMES );
+		ParseStage( skySrc, trpDefault );
+		skySrc.FreeSource();
+		sort = SS_PORTAL_SKY;
+		coverage = MC_OPAQUE;
+	}
+
+	// DUDE r_preyLitFoliage: Prey's unlit, hand-tinted bushes as lit cutouts (see Mtr_NotePreyFoliage)
+	if ( Mtr_IsPrey() && numStages == 1 && !idStr::Icmpn( GetName(), "models/", 7 ) ) {
+		const shaderStage_t &stage = pd->parseStages[0];
+		if ( stage.lighting == SL_AMBIENT && stage.texture.image != NULL && stage.texture.texgen == TG_EXPLICIT
+			 && !stage.texture.hasMatrix && !stage.hasAlphaTest
+			 && ( stage.drawStateBits & ( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS ) ) == ( GLS_SRCBLEND_SRC_ALPHA | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA )
+			 && stage.color.registers[0] == EXP_REG_PARM0 && stage.color.registers[1] == EXP_REG_PARM1
+			 && stage.color.registers[2] == EXP_REG_PARM2
+			 && TestMaterialFlag( MF_NOSHADOWS ) && cullType == CT_TWO_SIDED ) {
+			Mtr_NotePreyFoliage( GetName() );
+			if ( r_preyLitFoliage.GetBool() ) {
+				// the brightest channel of the entity colour (a tiny floor keeps a black _color finite)
+				const char *m01 = "( ( ( parm0 > parm1 ) * parm0 ) + ( ( parm0 <= parm1 ) * parm1 ) )";
+				const idStr maxRgb = va( "( ( ( %s > parm2 ) * %s ) + ( ( %s <= parm2 ) * parm2 ) + 0.001 )", m01, m01, m01 );
+				// times PREY_FOLIAGE_GAIN, how strongly the bushes answer the light (parenthesised: the expression parser
+				// groups equal operators from the right, so "a / b * c" would be a / ( b * c ))
+				const float gain = PREY_FOLIAGE_GAIN;
+				const idStr text = va( "blend diffusemap\nmap %s\nalphatest 0.35\nred ( ( parm0 / %s ) * %g )\ngreen ( ( parm1 / %s ) * %g )\n"
+					"blue ( ( parm2 / %s ) * %g )\n}\n", stage.texture.image->imgName.c_str(), maxRgb.c_str(), gain, maxRgb.c_str(), gain,
+					maxRgb.c_str(), gain );
+				numStages = 0;
+				idLexer litSrc;
+				litSrc.LoadMemory( text.c_str(), text.Length(), "r_preyLitFoliage" );
+				litSrc.SetFlags( LEXFL_NOFATALERRORS | LEXFL_NOSTRINGCONCAT | LEXFL_NOSTRINGESCAPECHARS | LEXFL_ALLOWPATHNAMES );
+				ParseStage( litSrc, trpDefault );
+				litSrc.FreeSource();
+				sort = SS_BAD;			// its "sort far" was for the blended stage; a cutout sorts as opaque
+				preyLitFoliage = true;	// "noshadows" stays: see above
+			}
 		}
 	}
 
@@ -2707,7 +2892,9 @@ void idMaterial::ParseMaterial( idLexer &src ) {
 
 	// we can't just call ReceivesLighting(), because the stages are still
 	// in temporary form
-	if ( cullType == CT_TWO_SIDED ) {
+	// DUDE: not Prey's lit bushes, whose faces all take the ground's normal (R_PreyFoliageUpNormals): a reversed
+	// back face would turn it down
+	if ( cullType == CT_TWO_SIDED && !preyLitFoliage ) {
 		for ( i = 0 ; i < numStages ; i++ ) {
 			if ( pd->parseStages[i].lighting != SL_AMBIENT || pd->parseStages[i].texture.texgen != TG_EXPLICIT ) {
 				cullType = CT_FRONT_SIDED;
@@ -2804,6 +2991,25 @@ bool idMaterial::Parse( const char *text, const int textLength ) {
 		} else if ( numStages != numAmbientStages ) {
 			// we have an interaction draw
 			coverage = MC_OPAQUE;
+			// DUDE: Prey (2006) gives a lighting stage a blend of its own on its six cave paintings
+			// (textures/dreamworld/cavepaint*: DECAL_MACRO, "blend diffusemap" then "blend filter",
+			// grey figures on pure black). Doom 3 ignores a lighting stage's blend, so the decal is
+			// opaque and hides the rock behind its black. Prey: a lighting stage blended with the
+			// destination makes the material translucent, so each light ADDS the lit figures onto
+			// the rock (Doom 3's translucent interactions) and the black adds nothing. Inferred from
+			// the textures, retail check in docs/prey-port.md 6.1.
+			if ( Mtr_IsPrey() ) {
+				for ( i = 0; i < numStages; i++ ) {
+					const shaderStage_t &stage = pd->parseStages[i];
+					const int src = stage.drawStateBits & GLS_SRCBLEND_BITS;
+					if ( stage.lighting != SL_AMBIENT && ( ( stage.drawStateBits & GLS_DSTBLEND_BITS ) != GLS_DSTBLEND_ZERO
+						|| src == GLS_SRCBLEND_DST_COLOR || src == GLS_SRCBLEND_ONE_MINUS_DST_COLOR
+						|| src == GLS_SRCBLEND_DST_ALPHA || src == GLS_SRCBLEND_ONE_MINUS_DST_ALPHA ) ) {
+						coverage = MC_TRANSLUCENT;
+						break;
+					}
+				}
+			}
 		} else if (
 			( pd->parseStages[0].drawStateBits & GLS_DSTBLEND_BITS ) != GLS_DSTBLEND_ZERO ||
 			( pd->parseStages[0].drawStateBits & GLS_SRCBLEND_BITS ) == GLS_SRCBLEND_DST_COLOR ||

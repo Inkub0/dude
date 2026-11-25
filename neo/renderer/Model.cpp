@@ -676,6 +676,7 @@ void idRenderModelStatic::InitFromFile( const char *fileName ) {
 			reloadable = true;
 			timeStamp = sourceTimestamp;
 			purged = false;
+			ApplyPreyFoliageNormals();
 			return;
 		}
 		loadTiming.bmodelMisses++;
@@ -714,6 +715,24 @@ void idRenderModelStatic::InitFromFile( const char *fileName ) {
 	if ( useCache ) {
 		idLoadTimingScope writeScope( loadTiming.bmodelWriteMs, loadTiming.bmodelWrites );
 		WriteBinaryModel();
+	}
+	ApplyPreyFoliageNormals();
+}
+
+/*
+================
+idRenderModelStatic::ApplyPreyFoliageNormals
+
+DUDE r_preyLitFoliage: Prey's lit bushes take the ground's normal (R_PreyFoliageUpNormals), on a freshly parsed model
+after the binary cache is written and on a cache hit alike, so the cache always holds the stock normals and the
+option applies on top whichever way the model loaded
+================
+*/
+void idRenderModelStatic::ApplyPreyFoliageNormals( void ) {
+	for ( int i = 0; i < surfaces.Num(); i++ ) {
+		if ( surfaces[i].geometry != NULL && R_PreyFoliageLit( surfaces[i].shader ) ) {
+			R_PreyFoliageUpNormals( surfaces[i].geometry );
+		}
 	}
 }
 
@@ -954,6 +973,24 @@ int idRenderModelStatic::NearestJoint( int surfaceNum, int a, int b, int c ) con
 
 //=====================================================================
 
+
+/*
+================
+R_PreyFoliageUpNormals
+
+DUDE r_preyLitFoliage: every vertex of a Prey bush surface takes the ground's normal, straight up in model space
+(the bush entities stand upright, tilted by a few degrees at most), with a matching tangent frame, so a bush is lit
+like the ground it grows from instead of by its sideways blade cards (Material.cpp)
+================
+*/
+void R_PreyFoliageUpNormals( srfTriangles_t *tri ) {
+	for ( int i = 0; i < tri->numVerts; i++ ) {
+		idDrawVert &v = tri->verts[i];
+		v.normal.Set( 0.0f, 0.0f, 1.0f );
+		v.tangents[0].Set( 1.0f, 0.0f, 0.0f );
+		v.tangents[1].Set( 0.0f, 1.0f, 0.0f );
+	}
+}
 
 /*
 ================

@@ -1278,6 +1278,173 @@ static void R_ParticleDeform( drawSurf_t *surf, bool useArea ) {
 R_DeformDrawSurf
 =================
 */
+/*
+=====================
+R_CoronaDeform
+
+DUDE: Prey's "deform corona <size>" (docs/prey-port.md 3.8). Coronas are authored as quads, like
+sprites; each becomes a view-facing glow whose half-size is its centre-to-corner distance times
+twice the size expression, pulled toward the viewer by up to that half-size so it does not cut into
+the surface it sits on. The behaviour is the one openPREY describes for retail Prey; the code is
+DUDE's own (decision 5).
+=====================
+*/
+static void R_CoronaDeform( drawSurf_t *surf ) {
+	const srfTriangles_t *tri = surf->geo;
+	if ( ( tri->numVerts & 3 ) != 0 || tri->numIndexes != ( tri->numVerts >> 2 ) * 6 ) {
+		static idStrList warned;
+		const char *name = surf->material->GetName();
+		if ( warned.FindIndex( name ) < 0 ) {
+			warned.Append( name );
+			common->Warning( "R_CoronaDeform: '%s' is not made of quads (%d verts, %d indexes) - drawn as it is (warned once)",
+				name, tri->numVerts, tri->numIndexes );
+		}
+		return;
+	}
+
+	const float scale = 2.0f * surf->shaderRegisters[ surf->material->GetDeformRegister( 0 ) ];
+	idVec3 localViewer, leftDir, upDir;
+	R_GlobalPointToLocal( surf->space->modelMatrix, tr.viewDef->renderView.vieworg, localViewer );
+	R_GlobalVectorToLocal( surf->space->modelMatrix, tr.viewDef->renderView.viewaxis[1], leftDir );
+	R_GlobalVectorToLocal( surf->space->modelMatrix, tr.viewDef->renderView.viewaxis[2], upDir );
+	if ( tr.viewDef->isMirror ) {
+		leftDir = vec3_origin - leftDir;
+	}
+
+	// frame memory, disposed of automatically
+	srfTriangles_t *newTri = (srfTriangles_t *)R_ClearedFrameAlloc( sizeof( *newTri ) );
+	newTri->numVerts = tri->numVerts;
+	newTri->numIndexes = tri->numIndexes;
+	newTri->indexes = (glIndex_t *)R_FrameAlloc( newTri->numIndexes * sizeof( newTri->indexes[0] ) );
+	idDrawVert *ac = (idDrawVert *)_alloca16( newTri->numVerts * sizeof( idDrawVert ) );
+
+	for ( int i = 0; i < tri->numVerts; i += 4 ) {
+		const idDrawVert *v = &tri->verts[i];
+		idVec3 mid = ( v[0].xyz + v[1].xyz + v[2].xyz + v[3].xyz ) * 0.25f;
+		float radius = ( v[0].xyz - mid ).Length() * scale;
+		if ( radius <= 0.0f ) {
+			radius = 1.0f;
+		}
+		idVec3 toViewer = localViewer - mid;
+		const float viewerDistance = toViewer.Normalize();
+		mid += toViewer * Min( radius, viewerDistance );
+
+		const idVec3 left = leftDir * radius;
+		const idVec3 up = upDir * radius;
+		for ( int k = 0; k < 4; k++ ) {
+			ac[i+k] = v[k];		// colour and the rest from the authored quad
+		}
+		ac[i+0].xyz = mid + left + up;	ac[i+0].st.Set( 0.0f, 0.0f );
+		ac[i+1].xyz = mid - left + up;	ac[i+1].st.Set( 1.0f, 0.0f );
+		ac[i+2].xyz = mid - left - up;	ac[i+2].st.Set( 1.0f, 1.0f );
+		ac[i+3].xyz = mid + left - up;	ac[i+3].st.Set( 0.0f, 1.0f );
+
+		glIndex_t *idx = &newTri->indexes[6 * ( i >> 2 )];
+		idx[0] = i;	idx[1] = i + 1;	idx[2] = i + 2;
+		idx[3] = i;	idx[4] = i + 2;	idx[5] = i + 3;
+	}
+
+	R_FinishDeform( surf, newTri, ac );
+}
+
+/*
+=====================
+R_JitterDeform
+
+DUDE: Prey's "deform jitter <expression>": not random. The expression (a snap table such as
+jacobLadder) gives an integer whose bits pick one shift and stretch for the whole surface, in
+model units: 0x01 / 0x02 x by +1 / -1, 0x04 / 0x08 y, 0x10 / 0x20 z, 0x1000 doubles the shift,
+0x40 / 0x80 / 0x100 stretch x / y / z by 1.1. Prey's jacobLadder table holds such codes (4097 =
+0x1001, ...). Behaviour as openPREY describes it; DUDE's own code.
+=====================
+*/
+static void R_JitterDeform( drawSurf_t *surf ) {
+	const float value = surf->shaderRegisters[ surf->material->GetDeformRegister( 0 ) ];
+	const int code = ( value == value && idMath::Fabs( value ) < 2147483520.0f ) ? (int)value : 0;
+
+	idVec3 shift( 0.0f, 0.0f, 0.0f );
+	idVec3 stretch( 1.0f, 1.0f, 1.0f );
+	for ( int axis = 0; axis < 3; axis++ ) {
+		if ( code & ( 1 << ( axis * 2 ) ) ) {
+			shift[axis] += 1.0f;
+		}
+		if ( code & ( 2 << ( axis * 2 ) ) ) {
+			shift[axis] -= 1.0f;
+		}
+		if ( code & ( 0x40 << axis ) ) {
+			stretch[axis] = 1.1f;
+		}
+	}
+	if ( code & 0x1000 ) {
+		shift *= 2.0f;
+	}
+	if ( shift == vec3_origin && stretch[0] == 1.0f && stretch[1] == 1.0f && stretch[2] == 1.0f ) {
+		return;
+	}
+
+	const srfTriangles_t *tri = surf->geo;
+	srfTriangles_t *newTri = (srfTriangles_t *)R_ClearedFrameAlloc( sizeof( *newTri ) );
+	newTri->numVerts = tri->numVerts;
+	newTri->numIndexes = tri->numIndexes;
+	newTri->indexes = tri->indexes;
+	idDrawVert *ac = (idDrawVert *)_alloca16( newTri->numVerts * sizeof( idDrawVert ) );
+	for ( int i = 0; i < tri->numVerts; i++ ) {
+		ac[i] = tri->verts[i];
+		for ( int axis = 0; axis < 3; axis++ ) {
+			ac[i].xyz[axis] = ac[i].xyz[axis] * stretch[axis] + shift[axis];
+		}
+	}
+
+	R_FinishDeform( surf, newTri, ac );
+}
+
+/*
+=====================
+R_BeamDeform
+
+DUDE: Prey's "deform beam", on the ribbons of its beam render model (Model_preybeam.cpp). The
+model lays each ribbon out in its entity's space - the nodes along local X, toward the target,
+the side rows beside them on Y (and Z for a beam that is not flat) - and this turns that space
+round the beam so its broad side faces the viewer: the beam's direction is taken from two of
+its centre-row vertices a third of the way in from each end, the second axis is square to it
+and to the eye position (in the entity's space, as a direction from its origin), the third to
+both; every vertex's X, Y, Z are read on those axes. Behaviour as openPREY reads it from the
+retail binary; DUDE's own code.
+=====================
+*/
+static void R_BeamDeform( drawSurf_t *surf ) {
+	const srfTriangles_t *tri = surf->geo;
+	if ( tri == NULL || tri->numVerts < 6 ) {
+		return;
+	}
+	const int third = tri->numVerts / 3;
+	idVec3 axis = tri->verts[ tri->numVerts - third - 1 ].xyz - tri->verts[ third ].xyz;
+	if ( axis.Normalize() <= 0.0f ) {
+		return;
+	}
+	idVec3 localView;
+	R_GlobalPointToLocal( surf->space->modelMatrix, tr.viewDef->renderView.vieworg, localView );
+	idVec3 right = localView.Cross( axis );
+	if ( right.Normalize() <= 0.0f ) {
+		return;		// looking straight down the beam
+	}
+	idVec3 up = axis.Cross( right );
+	up.Normalize();
+
+	srfTriangles_t *newTri = (srfTriangles_t *)R_ClearedFrameAlloc( sizeof( *newTri ) );
+	newTri->numVerts = tri->numVerts;
+	newTri->numIndexes = tri->numIndexes;
+	newTri->indexes = tri->indexes;
+	idDrawVert *ac = (idDrawVert *)_alloca16( newTri->numVerts * sizeof( idDrawVert ) );
+	for ( int i = 0; i < tri->numVerts; i++ ) {
+		ac[i] = tri->verts[i];
+		const idVec3 v = tri->verts[i].xyz;
+		ac[i].xyz = axis * v.x + right * v.y + up * v.z;
+	}
+
+	R_FinishDeform( surf, newTri, ac );
+}
+
 void R_DeformDrawSurf( drawSurf_t *drawSurf ) {
 	if ( !drawSurf->material ) {
 		return;
@@ -1315,6 +1482,15 @@ void R_DeformDrawSurf( drawSurf_t *drawSurf ) {
 		break;
 	case DFRM_PARTICLE2:
 		R_ParticleDeform( drawSurf, false );
+		break;
+	case DFRM_CORONA:
+		R_CoronaDeform( drawSurf );
+		break;
+	case DFRM_JITTER:
+		R_JitterDeform( drawSurf );
+		break;
+	case DFRM_BEAM:
+		R_BeamDeform( drawSurf );
 		break;
 	}
 }

@@ -444,6 +444,13 @@ public:
 	// (grime/scorch overlays coplanar with the wall), so a picker lands on the surface behind
 	// them (the PBR material editor). A separate call because Trace() keeps dhewm3's signature.
 	virtual bool			TraceExt( modelTrace_t &trace, const idVec3 &start, const idVec3 &end, const float radius, bool skipDynamic, bool skipPlayer, bool skipDecals ) const = 0;
+
+	// DUDE (appended, like SetPortalSkyCamera): a Prey beam's nodes (docs/prey-port.md 3.8 step 8),
+	// what Prey's renderEntity carried in beamNodes, which Doom 3's frozen renderEntity_t has no
+	// field for. For an entity whose model is a beam decl ("beams/<name>.beam"): numNodes per beam,
+	// beam after beam, in the entity's space, X toward the target. The entity keeps them until the
+	// next call or FreeEntityDef; its ribbons are rebuilt from them every frame it is seen.
+	virtual void			SetPreyBeamNodes( qhandle_t entityHandle, const idVec3 *nodes, int count ) = 0;
 };
 
 #endif /* !__RENDERWORLD_H__ */

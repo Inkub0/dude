@@ -6861,7 +6861,12 @@ static bool RB_RHI_NormalPrepass( rhi::RHI *r, const viewDef_t *viewDef, int pha
 		memcpy( parms.bumpMatrixT, bumpT, sizeof( bumpT ) );
 		// AO mask (gbuffer.frag alpha): 0 on the view weapon so SSAO skips it — its
 		// depth-hacked depth makes the horizon search read far geometry (desk edges etc.)
-		parms.localParam0[0] = surf->space->weaponDepthHack ? 0.0f : 1.0f;
+		// DUDE: and 0 on a Prey game portal, which shows another view (R_PreyPortalViewBySurface): every
+		// pass reading the mask (SSAO, SSR, RT reflections, RTGI, RTAO, RT shadows, the ReSTIR DI apply)
+		// leaves its pixels alone. Its own geometry, a recess 16 units deep, had them creasing its picture
+		// along a triangle edge and blacking it out at grazing angles (the recess read as occluded).
+		// It is still drawn here, so what lies behind it does not show through the G-buffer.
+		parms.localParam0[0] = ( surf->space->weaponDepthHack || shader->GetPreyDirectPortal() >= 0 ) ? 0.0f : 1.0f;
 		// R1/A2 velocity force-zero (gbuffer.frag localParam0.z): SEPARATE from the AO mask above.
 		// The view weapon gets REAL motion vectors by default so FSR2 / temporal reprojection stop
 		// garbling its bob/sway and the GUI displays on it (the depth hack only touches Z, so the

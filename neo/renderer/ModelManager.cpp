@@ -35,6 +35,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "renderer/ModelManager.h"
 #include "framework/LoadTiming.h"
+#include "framework/GameTitle.h"
 
 class idRenderModelManagerLocal : public idRenderModelManager {
 public:
@@ -74,6 +75,7 @@ private:
 	static void				PrintModel_f( const idCmdArgs &args );
 	static void				ListModels_f( const idCmdArgs &args );
 	static void				ReloadModels_f( const idCmdArgs &args );
+	static void				ReloadPreyFoliage_f( const idCmdArgs &args );	// DUDE r_preyLitFoliage
 	static void				TouchModel_f( const idCmdArgs &args );
 };
 
@@ -214,6 +216,8 @@ void idRenderModelManagerLocal::Init() {
 	cmdSystem->AddCommand( "listModels", ListModels_f, CMD_FL_RENDERER, "lists all models" );
 	cmdSystem->AddCommand( "printModel", PrintModel_f, CMD_FL_RENDERER, "prints model info", idCmdSystem::ArgCompletion_ModelName );
 	cmdSystem->AddCommand( "reloadModels", ReloadModels_f, CMD_FL_RENDERER|CMD_FL_CHEAT, "reloads models" );
+	cmdSystem->AddCommand( "reloadPreyFoliage", ReloadPreyFoliage_f, CMD_FL_RENDERER,
+		"applies r_preyLitFoliage: re-parses Prey's bush materials, reloads the models using them, rebuilds the world" );
 	cmdSystem->AddCommand( "touchModel", TouchModel_f, CMD_FL_RENDERER, "touches a model", idCmdSystem::ArgCompletion_ModelName );
 
 	insideLevelLoad = false;
@@ -333,6 +337,10 @@ idRenderModel *idRenderModelManagerLocal::GetModel( const char *modelName, bool 
 		model->InitFromFile( modelName );
 	} else if ( extension.Icmp( "liquid" ) == 0  ) {
 		model = new idRenderModelLiquid;
+		model->InitFromFile( modelName );
+	} else if ( extension.Icmp( "beam" ) == 0 && GameTitle::Get().title == GAME_TITLE_PREY ) {
+		// DUDE: a Prey beam decl (Model_preybeam.cpp)
+		model = new idRenderModelPreyBeam;
 		model->InitFromFile( modelName );
 	} else {
 
@@ -493,6 +501,42 @@ void idRenderModelManagerLocal::ReloadModels( bool forceAll ) {
 	// we must force the world to regenerate, because models may
 	// have changed size, making their references invalid
 	R_ReCreateWorldReferences();
+}
+
+/*
+=================
+idRenderModelManagerLocal::ReloadPreyFoliage_f
+
+DUDE r_preyLitFoliage changed (R_CheckCvars queues this): re-parse Prey's bush materials (Material.cpp), reload the
+models that use them - their normals follow the option (idRenderModelStatic::ApplyPreyFoliageNormals) - and rebuild
+the world's references and the RT scene, as ReloadModels does for a changed file. Nothing to do outside Prey or
+before a bush material was seen.
+=================
+*/
+void idRenderModelManagerLocal::ReloadPreyFoliage_f( const idCmdArgs &args ) {
+	const int materials = R_ReparsePreyFoliageMaterials();
+	if ( materials == 0 ) {
+		return;
+	}
+	R_FreeDerivedData();
+	int reloaded = 0;
+	for ( int i = 1 ; i < localModelManager.models.Num() ; i++ ) {	// 0 is the default model
+		idRenderModel *model = localModelManager.models[i];
+		if ( !model->IsReloadable() ) {
+			continue;
+		}
+		for ( int s = 0 ; s < model->NumSurfaces() ; s++ ) {
+			if ( R_PreyFoliageCandidate( model->Surface( s )->shader ) ) {
+				model->LoadModel();
+				reloaded++;
+				break;
+			}
+		}
+	}
+	R_ReCreateWorldReferences();
+	R_RtInvalidateScene();
+	common->Printf( "r_preyLitFoliage %d: %d bush material(s) re-parsed, %d model(s) reloaded, world rebuilt\n",
+		r_preyLitFoliage.GetInteger(), materials, reloaded );
 }
 
 /*

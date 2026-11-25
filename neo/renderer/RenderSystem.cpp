@@ -262,6 +262,13 @@ See if some cvars that we watch have changed
 static void R_CheckCvars( void ) {
 	globalImages->CheckCvars();
 
+	// DUDE: Prey's lit foliage is a parse-time rewrite of its bush materials (Material.cpp)
+	// (re-parsed, with their models reloaded and the world rebuilt, by a command, run where console commands run)
+	if ( r_preyLitFoliage.IsModified() ) {
+		r_preyLitFoliage.ClearModified();
+		cmdSystem->BufferCommandText( CMD_EXEC_APPEND, "reloadPreyFoliage\n" );
+	}
+
 	// gamma stuff
 	if ( r_gamma.IsModified() || r_brightness.IsModified() ) {
 		r_gamma.ClearModified();

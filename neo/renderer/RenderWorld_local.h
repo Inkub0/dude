@@ -111,6 +111,7 @@ public:
 
 	virtual bool			CheckAreaForPortalSky( int areaNum );
 	virtual void			SetPortalSkyCamera( bool enable, const idVec3 &origin );	// DUDE
+	virtual void			SetPreyBeamNodes( qhandle_t entityHandle, const idVec3 *nodes, int count );	// DUDE
 
 	virtual	void			GenerateAllInteractions();
 	virtual void			RegenerateWorld();

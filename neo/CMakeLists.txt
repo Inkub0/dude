@@ -834,6 +834,7 @@ set(src_renderer
 	renderer/Model_md3.cpp
 	renderer/Model_md5.cpp
 	renderer/Model_prt.cpp
+	renderer/Model_preybeam.cpp
 	renderer/Model_sprite.cpp
 	renderer/RenderEntity.cpp
 	renderer/RenderSystem.cpp
@@ -847,6 +848,7 @@ set(src_renderer
 	renderer/draw_common.cpp
 	renderer/tr_backend.cpp
 	renderer/tr_deform.cpp
+	renderer/tr_preydeform.cpp
 	renderer/tr_font.cpp
 	renderer/tr_guisurf.cpp
 	renderer/tr_light.cpp

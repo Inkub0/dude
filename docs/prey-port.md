@@ -56,8 +56,8 @@ Sources measured:
 | `pak101` | 1,770 | `dds/` (1.8 GB) |
 | `game00`..`game03` | | `gamex86.dll` / `gamex86.so` / Mac bundle, `binary.conf` |
 
-37 maps under `maps/game/`: 27 single-player (deathwalk1-3 are the spirit-world maps loaded next to
-a level) and 10 `dm*` multiplayer maps. AAS comes in per-creature sizes (`aas48`, `aas96`, `aas240`,
+37 maps under `maps/game/`: 25 single-player (22 levels; deathwalk1-3 are the spirit-world maps
+loaded next to a level) and 12 `dm*` multiplayer maps. AAS comes in per-creature sizes (`aas48`, `aas96`, `aas240`,
 `aasCreatureX`, `aasDroid`, `aasDroidIndoor`, `aasFodder`, `aasGasbag`, `aasJetpack`), all `1.07`.
 `.ppm` files are a binary precompiled-model cache (header `0x0139`, then the model path): every one
 of the 1,441 has its source `.lwo` (837) or `.ase` (604) shipped next to it, so the engine can ignore
@@ -81,7 +81,8 @@ them and load the source models, as Doom 3 does.
   has `FORCEFIELD` 16, `SPIRITBRIDGE` 17, `AREAPORTAL` 18, `NOCSG` 19, `BLOCK_RADIUSDAMAGE` 20,
   `SHOOTABLE` 21, `DEATHVOLUME` 22, `VEHICLECLIP` 23, `OWNER_TO_OWNER` 24, `GAME_PORTAL` 25,
   `SHOOTABLEBYARROW` 26, `HUNTERCLIP` 27. The compiled `.cm` / `.aas` / `.proc` data uses Prey's
-  values, so the engine needs them per title (Quake 4 did the same for its shotclip bit).
+  values, so the engine needs them per title (Quake 4 did the same for its shotclip bit). Done for what the engine
+  reads in P3 step 9 (3.8).
 - **CollisionModel.h**: `AppendMap`, `WillUseAlreadyLoadedCollisionMap` (deathwalk loads its map's
   collision next to the level's), `ContentsName`, optional inlined proc clip models.
 - **Model.h**: `IntersectBounds`; render-demo hooks; an optional new mesh-transform path.
@@ -252,7 +253,8 @@ over all 5,858 Prey materials with `tools/quake4/q4_material_census.py`. Prey ti
   `scopeView`, `shuttleView`, `spiritWalk` stages dropped (views the game library brings, P3/P5);
   `notScopeView`, `notSpiritWalk` kept. `glowStage` stages draw as ordinary stages (no glow
   overlay yet). `highres`, `specularExp`, `fragmentParm`, `skipClip`, `lightWholeMesh`,
-  `directPortal`, `skyboxPortal`, `hunterClip`, `detail`: parsed past, reported once.
+  `hunterClip`, `detail`: parsed past, reported once (`skyboxPortal` drawn since P3 step 2,
+  `directPortal` since step 7).
 - **Any other unknown keyword, every title**: cvar `decl_skipUnknown` (user, 2026-11-21:
   "All titles, opt-in cvar"; first built as `r_materialSkipUnknown`, widened to every decl parser
   touched here before release). 0 (default) keeps the retail rule: the whole decl is defaulted (a
@@ -333,7 +335,8 @@ null game reads `com_title`):
 - **Heads**: Prey names the head's model in `model_head` (Doom 3: `def_head`), at `head_joint`
   (`neck`) plus `head_offset`, on the body's axis, wearing the body's skin (its SDK's
   `idActor::SetupHead`). All four roadhouse characters resolve; the hunters' heads are part of
-  their body mesh. Prey's head `scale` (a `DEFORMTYPE_SCALE` deform) waits for the deforms (P3).
+  their body mesh. A scaled body's head (Prey's `DEFORMTYPE_SCALE`) sits at the scaled joint and
+  wears the same scale (P3 step 5).
 - **Head orientation** (sixth run: Chuck's and Dalton's heads faced backwards): Doom 3's and
   Prey's `idActor::Spawn` put the body on its `ik_pose` frame before `SetupHead` binds the head
   to the joint with orientation, so the head turns with the joint from there: head axis =
@@ -342,6 +345,12 @@ null game reads `com_title`):
   offline on `dalton.md5mesh`: `rh_idle_chuck` turns the neck 153.7 degrees from `ik_pose`,
   `rh_idle_dalton` 156.5, plain `d_idle` 0.8. Applied to Doom 3's dressing as well (same game
   rule; no change where the shown frame keeps the neck); Quake 4 keeps its joint-orientation rule.
+- **Up and down** (P3 step 7, 2026-11-23): Prey's `ParseSpawnArgsToRenderEntity`, which its
+  physics axis also comes from, reads `"angle" "-1"` as pointing up and `-2` as down (the
+  editor's buttons; pitch -90 / +90), else `pitch`, `angle`, `roll`. The dressing had taken them
+  as yaws of -1 and -2 degrees: 175 campaign entities without a `rotation` use them (49
+  `func_raindrop`, 53 cilia on floors and ceilings, 34 emitters / fx / smoke, 13
+  `trigger_gravityswitch`, 8 portals, 5 `info_null`, 3 alarm lights, 10 others).
 
 ### 3.6 P2: beams, deforms, FX (2026-11-21)
 
@@ -401,6 +410,443 @@ beam all 0.
 - **Second run (2026-11-21 15:36): gate passed.** particle 0 failed (781 checked); the only failures
   left are the 11 materials and 1 table listed above; no particle warning remains.
 
+### 3.8 P3 plan and progress (started 2026-11-21)
+
+The campaign is 22 levels (`def/maps.def`, `"singleplayer" "1"`) plus the three `deathwalk`
+spirit-world maps loaded next to them: 25 maps (the P0 count of 27 was wrong; the other 12 of the
+37 compiled maps are multiplayer). A survey of every entity in the 25 maps, by the spawnclass
+Prey's defs give it, sets the order:
+
+1. **Map sweep** - `tools/prey/smoke-maps.sh [vulkan|opengl3] [map ...]`: every map in the null
+   game, one run each, logs under `logs/prey-sweep-*`, the title-independent
+   `tools/quake4/smoke_summary.py` summary. Done.
+2. **Skybox portals** (`func_skybox_portal` / `hhSkybox`, 63 in 16 maps; usually one
+   `cameraTarget` per map): the null game puts the portal sky camera on the first visible
+   portal's target, and a Prey `skyboxPortal` material (`textures/editor/skyboxportal`, retail
+   `blend add _black`) draws the captured sky in screen space instead, opaque and sorted first,
+   as RoE's `portal_sky` does: retail draws the sky first and these surfaces keep it while writing
+   depth. Built, user check pending (e.g. `lotaa`, `feedingtowera`). Maps whose portals name two
+   targets (`feedingtowerb`, `harvestera`, `harvesterb`) get the first one's sky everywhere.
+3. **Spirit visibility** in the dressing: `onlyVisibleInSpirit` (61) hidden,
+   `onlyInvisibleInSpirit` (22) shown, as outside spirit walk. Built.
+4. **Material deforms** `beam`, `corona`, `jitter` (94 materials): CPU deforms beside Doom 3's
+   (`tr_deform.cpp`, `DFRM_CORONA` / `DFRM_JITTER` appended). `corona <size>` (22 materials;
+   map surfaces in lotaa, lotab, lotad, spherebrain, spindlea, spindleb): each quad becomes a
+   view-facing glow, half-size = centre-to-corner distance x 2 x size, pulled toward the viewer by
+   up to that much; two-sided, shadowless. `jitter <expr>` (10; the spirit-bridge fade-on in maps):
+   not random - the expression's integer (jacobLadder holds 4097, 4098, 4050, ...) is bit flags,
+   0x01/0x02 x +-1, 0x04/0x08 y, 0x10/0x20 z, 0x1000 doubles the shift, 0x40/0x80/0x100 stretch
+   x/y/z by 1.1. Behaviour as openPREY's renderer implements it (its corona code claims no
+   origin, its jitter comment says retail; its beam code says "recovered from PREY.exe"), the code
+   DUDE's own (decision 5). `beam` (62 materials, all used by beam decls) moves to step 8: the
+   beam render model. Built; user check pending (a corona_i in lotad is a 448-unit quad that
+   becomes a ~1,270-unit glow - the size to compare with retail).
+5. **Entity deforms** (Prey's `DEFORMTYPE_*` in shader parms 9-11: its game writes `deformType`,
+   `deformParm1/2` there, ranges translated as its `SetDeformationOnRenderEntity` does, and a
+   `scale` key or the game's `SetDeformation` makes it a scale deform; parm 10 = 0 turns it off).
+   The null game now writes them the same way. In the 25 maps: `scale` on 51 entities (props:
+   feedingtowerb's 16 light pods at 2x, salvageboss's truck tyres at 2.2x, lotaa's firepit at
+   1.25x, ...) plus every actor whose def scales it (`monster_droid` 2x, `monster_droid_indoor`
+   0.7x, `monster_wraith` 0.75x, `monster_recharger` 1.8x); ripple (type 4) on 83 shrubs
+   (spherebrain, deathwalk1-3); pod (16) on `object_pod` and gasbags; portal (20) on
+   `object_portal`; ripple centre (14) on a hidden trigger.
+   - **Scale, built** (2026-11-22), on the GPU where the data already lives, nothing per frame on
+     the CPU: `R_EntityDeformScale` (Prey only, static meshes and MD5s; Prey's beams, sprites and
+     MD3s use parms 8-11 for themselves) sets `idRenderEntityLocal::deformScale` in
+     `UpdateEntityDef`. An MD5's joint palette is scaled (all 12 floats of each joint matrix) before
+     `InstantiateDynamicModel`, so the CPU position skin (culling, traces) and the GPU skin kernel
+     both pose the scaled mesh, weight offsets included; normals are renormalised as before. A
+     static mesh is drawn through a per-entity copy scaled once (Quake 4's masked-model path,
+     rebuilt only when the scale changes; it then sits in the vertex cache like any static model).
+     Culling bounds: a static model's scale with it; an MD5's come from the game, which scales them
+     (Prey's `idAnimator::GetBounds`, so the null game does too). Ray tracing keeps one BLAS per
+     model and puts the scale in the instance matrix (`R_EntityStaticModelMatrix`; the hit shaders
+     normalise `mat3(ObjectToWorld) * n`); the emissive table and the perforated-caster boxes use
+     the same matrix. The scale is about the model origin. Prey's SDK scales an actor's bounds
+     with `hhUtils::ScaleBounds`, which also moves the box's centre onto the model origin (a
+     standing actor's box then reaches below its feet and stops short of its head); the null game
+     scales them about the origin, as the mesh. Its `SetupHead` puts a scaled actor's head at the
+     scaled joint, which the null game follows. D3/Q4: the scale is always 1, every path unchanged.
+   - **Built (2026-11-23): ripple, pod, ripple centre** (`tr_preydeform.cpp`, Prey only). Retail's renderer deformed
+     these entities on the CPU when the game re-presented them (its `TwentyHertzCallback` / `SixtyHertzCallback`);
+     the meshes are tiny (a bush 67 vertices, a pod 138, a pod wall 116), so DUDE does the same rather than the GPU
+     kernel planned below: an entity whose shader parm 9 holds 4, 14 or 16 on a static model gets, every frame it is
+     seen, a copy of its model whose vertices are moved and whose indexes, silhouette and edge data are the
+     model's own (shared, as an MD5's surfaces share their deform info), so stencil shadows, interactions and the
+     depth passes all draw the moved mesh. Its culling box grows by the largest move. The laws, from the clips
+     (t in seconds, the view's time; parm1, parm2 = shader parms 10, 11):
+     - ripple (4): each vertex along its card's facing (the average of its triangles' normals, not the vertex
+       normal, which `r_preyLitFoliage` points up), by 0.19 x parm2 x (height over the root / model height) x
+       sin( parm1 t + phase ), phase = the card facing's yaw (a two-sided card's flipped normal gives the same
+       move); an `xl` tip then moves +-0.35 units;
+     - pod (16): each vertex away from the model's vertical axis by 0.5 x parm2 x sin( parm1 t + k z ), k =
+       5.2 rad over the model's height (the top leads), faded in over the bottom 15% (the very bottom stays);
+     - ripple centre (14): each vertex along its normal by parm2 x sin( parm1 t - k r ), r its distance from the
+       model origin, k = 2 pi / 64 units (rings running outward; the spacing is a guess until an oblique clip),
+       the normals and tangents tilted to match (the frontal clip read the motion mostly as shading).
+     Fidelity notes: retail moved the bushes at 20 Hz, DUDE every frame; ray tracing (shadows, reflections, GI)
+     keeps each model's one undeformed BLAS, so a moved mesh's RT shadow is the still one (0.35-2.5 units off).
+     The pod walls carrying the ripple centre are `hhDamageTrigger`s (`trigger_pod_gack`), which the null game
+     used to skip with every trigger: a Prey trigger whose model is a mesh (a file or a model def, not its own
+     brush volume) is now dressed, as Prey's triggers do not hide themselves - the 6 pod walls, the 37 gravity
+     switches' shoot targets (`trigger_gravityswitch`; the invisible variant wears `skins/invisible`) and the 20
+     sphere-boss force-field panels.
+     **Portal (20)**: 245 portals carry it and no clip shows it apart from the opening anims: still undrawn.
+   - **Ripple, pod, portal, ripple centre** (the plan before the build): not drawn yet (the meshes stand undeformed). No
+     reference renders them (openPREY and idTech4A++ have no entity deforms), so their look comes
+     from retail (section 6.1); the plan is a compute kernel per deformed entity writing a vertex
+     buffer the raster and the RT BLAS both read, as `gpuSkinVB` does for skinned meshes. The defs
+     name the parms: pod "frequency" 3, "scale" 1 (gasbag 0.5); ripple centre "Frequency" 3,
+     "Amplitude" 2.5; the shrubs' ripple parm1 follows their size (m 1, l 1.15, xl 1.25), parm2
+     0.75 (m) to 1.85 (xl).
+   - **Ripple, measured from retail** (2026-11-23: the user's two spherebrain clips, 1080p60, 9-13 s each, analysed
+     frame by frame with ffmpeg + numpy; the user's word for it: "breathing"):
+     - period **5.0 s**: the image repeats after 5.03-5.05 s of real time in both clips, and at no shorter lag. Both
+       clips show `xl` bushes (parm1 1.25), and 2 pi / 1.25 = 5.03 s: the pod's law, parm1 the angular speed in
+       radians per second (corrected 2026-11-23; first read as "the period does not follow the size parms", but
+       both bushes were the same size). An `l` bush (1.15) then breathes in 5.46 s, an `m` (1) in 6.28 s;
+     - small and not rigid: between the two opposite poses (half a period apart, each averaged over two cycles)
+       different parts move different ways - the top about 2 px left, the middle-left right, the bottom centre right
+       while the bottom right goes left, everything slightly up - so neither a sway (the mean shift is a fifth of the
+       mean motion) nor a clean swell from the base. It fits the blade cards pushed in and out along their own
+       facing, each with its own phase;
+     - size: about +-1-1.5 px at the tips on a bush some 480 px tall (one tracked blade near the top: 5 px peak to
+       peak); for an `xl` (127 units tall) about +-0.3-0.4 units. The root stays put;
+     - stepped: the picture changes every 3-4 video frames, the SDK's `TwentyHertzCallback` re-instantiating the
+       entity at 20 Hz; DUDE would move it every frame (smoother; fidelity note when built);
+     - the models: 67 vertices each (a few blade cards), `xl` 127 x 132 units, `l` 74, `m` 45, `s` 24 tall.
+     For DUDE: displace each vertex along its card's own facing by sin(2 pi t / 5 s + its own phase), scaled by its
+     height over the root so the root stays, sized so an `xl` tip moves about +-0.35 units (parm2 1.85, presumably
+     in proportion for `l` / `m`). With `r_preyLitFoliage` the vertex normals point up, so the facing must come
+     from the geometry (the card's triangle normal), not the vertex normal.
+   - **Pod, measured from retail** (2026-11-23: two feedingtowerb clips of `object_pod_4`, 1080p60, 9.3-9.5 s; the
+     user: "stretched horizontally from top to bottom every few seconds"):
+     - period **2.094 s** = 2 pi / parm1 (`object_pod`: parm1 3, parm2 1): the image repeats at 2.10, 4.18 and 6.28 s
+       in both clips, so parm1 is the angular speed in radians per second;
+     - a width change, not a shift: per horizontal band of the pod the left and right edges move opposite ways
+       (correlation -0.99 near the top), the pod swelling and thinning about its vertical axis;
+     - it travels from top to bottom: each band peaks later the lower it is, the phase falling steadily by about 300
+       degrees from the top of the pod to its bottom, so a bulge takes about 1.75 s to run down and about one is on
+       the pod at a time;
+     - size: about +-0.5 units per side mid-pod (+-2 px on a 206 px wide pod = +-2% of its 24-unit radius), more near
+       the narrow top cap (up to about +-0.8), less near the bottom, the very bottom still;
+     - smooth: the SDK's `SixtyHertzCallback`, every frame;
+     - the model: `models/mapobjects/floatpod/floatpod.lwo`, 138 vertices, 48 x 37 units, 38 tall.
+     For DUDE: displace each vertex horizontally, away from the pod's vertical axis, by
+     parm2 * 0.5 units * sin( parm1 * t + k * z ), k making the phase run about 300 degrees (5.2 rad) from the top
+     of the model to its bottom with the top leading (presumably the same law for gasbags, parm2 scaling the
+     amplitude: gasbags use 0.5).
+   - **Ripple centre, measured from retail** (2026-11-23: two frontal feedingtowerb clips of `ftbPodGack1`, the
+     organic membrane over `door_biolab_3`, `mapobjects/pod_wall/pod_wall_biodoor.lwo`, parms 3 / 2.5 - the def calls
+     them "Frequency" and "Amplitude"):
+     - it is the wall's idle movement, always running (the SDK's `TwentyHertzCallback`): period **2.094 s** = 2 pi /
+       parm1, the image repeating at 2.12, 4.17 and 6.27 s; the same law as the pod's parm1;
+     - the whole membrane moves, mostly toward and away from the viewer: seen frontally it reads as shading and
+       highlights changing (up to 113 grey levels at a pixel) with little sideways motion (median 0.3 px, a few spots
+       up to 4 px, nearly all horizontal); no uniform swell about a centre (fit R2 0.03), and the ring layout and
+       their speed cannot be read from the front (an oblique clip would show the out-of-wall motion sideways);
+     - for DUDE: displace along the surface normal by parm2 (2.5 units) * sin( parm1 * t - k * r ), r = the distance
+       from the entity's origin (the ripple's centre), rings running outward; k to be set by eye against the clips
+       (or measured from an oblique one);
+     - triggered (`trigger ftbPodGack1`, the gack): the middle of the membrane dissolves away within about a second,
+       leaving the goo strands that frame the door, then about a second later `door_biolab_3` slides open: game-side
+       (a material dissolve and the door, P5), not this deform.
+   - **Portal opening, recorded in retail** (2026-11-23: feedingtowera, `trigger ftaExitPortal2`, the closed exit
+     glow portal, 140 units ahead; the view tilts up as it opens, so heights are rough):
+     - 0-0.5 s: the opening fx, a glowing spark at the portal's centre that lights the room orange (the glow
+       shrinking from about 112 to 50 px wide), then the ring appears (`model_object_portal`'s `open` anim fires
+       `showGlowPortal` at frame 21 of 45, 0.875 s at 24 fps);
+     - the ring grows from about 13% to full width in 0.23 s, nearly linearly (55-60 px per 1/30 s), easing out at the
+       end, with a ragged flame halo that fades over about 0.5 s into a crisp glowing ring;
+     - it settles elastically: the width wobbles about +-4% with a roughly 0.5 s rhythm for about a second;
+     - open, it loops: the image repeats every 4.00 s (the `opened` / `idle` anim, 97 frames at 24 fps = 4.04 s), with
+       weaker repeats every second (the rim material's flipbook stages), and now and then lightning sparks across the
+       inside (`EV_PortalSpark`);
+     - size: about 390 x 450 px at 140 units, some 76 x 88 units for `object_glowportal`.
+     The growth, settle and loop are the MD5's `open` and `idle` anims (game-side, P5: the null game poses frame 0);
+     the type 20 deform cannot be told apart from them in the clip - it most likely warps the portal's inside, which
+     the game shows alone while opening (`skin_onlyWarp`): look again when step 7 draws the view through portals.
+   - **Gasbag, recorded in retail** (2026-11-23: one spawned in lotaa, floating and then shot dead):
+     - it carries no deform of its own (no deform keys in `monster_gasbag`); its float - a gentle bob and the
+       tentacles swaying, repeating about every 3.0-3.1 s in the clip - is the MD5's `idle` / `fly` anims (3.71 s /
+       3.38 s at 24 fps): game-side. ("Pods on gasbags" are its launched pod projectiles, which pulse as `object_pod`.)
+     - its death (`hhGasbagSimple::Killed`): the `death` anim (10 frames, 0.42 s) with `skin_death`, a glowing yellow
+       body for about 0.75 s, then it bursts (`fx/gasbag_death`) into a large yellow-green acid cloud that spreads and
+       fades over some 2 s; the body is disposed at once, so the type 17 deform it sets (from 2.5 s after death, for
+       8 s) never shows on a gasbag;
+     - the type 17 deform shows on a monster killed by acid that has `acidburn` (Hunters, fodder, mutates, harvesters,
+       keepers): `skin_acidburn`, and the deform from 2.5 s after death for 8 s. The acid is the acid sprayer's
+       (`projectile_acidspray`, `missile_acidspray` "acid" 1) or a dying gasbag's cloud (`missile_acidspray_gasbag_death`).
+   - **Acid-burn death, recorded in retail** (2026-11-23: a spawned Hunter killed with the acid sprayer, key 6, the
+     Hider Weapon's primary fire, in lotaa): it drops into its death pose about 1.4 s in, wearing
+     `skins/monsters/hunter_acid` (`models/monsters/hunter/hunter_hidermelt`: pale green with dark blotches); a yellow
+     puddle spreads beside it; from about 2.5 s after death the body dissolves IN PLACE - holes open across it in a
+     blotchy pattern, upper body first, feet last - and is gone about 3.3 s later (13,000 changed pixels at 3.5 s,
+     9,000 at 4.5, 2,700 at 6.0, none at 7.25); the puddle fades slowly after. That is the material's Doom 3 burn-away
+     (`alphaTest 0.01 + 0.3 * (time - parm7)` over `models/monsters/shared/melted_body`, reaching 1 at 3.3 s; a
+     greenish trailing stage behind it), driven by parm7 = the time of death the game sets (P5): DUDE renders it as it
+     renders Doom 3's burning corpses. The type 17 deform's own share is not visible at this distance: the outline
+     keeps its size, nothing sinks or swells - a subtle vertex effect at most; left until a closer look is wanted.
+6. **Screen-space stages**: 131 kept Prey stages use `texgen screen` with their own texture; the
+   GL3/Vulkan path samples `_currentRender` for every screen stage (right for Doom 3's data only).
+   - **Survey** (2026-11-23): of the 537 `texgen screen` stages, the 131 kept are 108 `textures/sfx/mp_damageoverlay`
+     (the multiplayer bodies' damage flash, `*_mp` materials), 16 `textures/sfx/grandfather_glow` (the spirit glow
+     on the liquid Jen and grandfather: `girlfriend_liquid_lota`, `grandfather_liquid_lota` / `_lotad` and their
+     heads, two additive layers drifting slowly in screen space, rgb 0.025-0.085), 8 shuttle-cockpit growth stages
+     (`shuttlecockpit`, `railshuttleinterior`: `maskcolor` + `alphaTest` with `makealpha(cockpitgrowth)`, driven by
+     the game's parms) and the bow vision (`textures/sfx/bowvision`, game-spawned). Doom 3, RoE and Quake 4 ship no
+     such stage: RoE's `screen` stages map `_currentRender` (its portal sky) or `_scratch2` (its x-ray).
+   - **What DUDE did**: every non-mirror screen stage went to the portal-sky program, which samples `_currentRender`
+     pinned to the far plane, so on a character it drew nothing (and asked for a `_currentRender` copy).
+   - **Built** (2026-11-23): Doom 3's fixed-function `TG_SCREEN` (`draw_common.cpp` `RB_PrepareStageTexturing`) took
+     s, t, q from the clip-space position through the stage texture matrix and looked the stage's own image up
+     projectively. A screen stage whose image is not an engine capture (`_currentRender`, `_portalSky`,
+     `_currentDepth`, `_scratch`, `_scratch2`, `_accum`) and not a render map now draws through the generic stage
+     path with `generic_screen` (`generic.vert` / `.frag` / `.tese` under `DUDE_GENERIC_SCREEN`; `MaterialIR.cpp`
+     `IR_ScreenMapStage`): same colour, blend, alpha test, HDR handling, deform-once buffer and tessellation as any
+     other stage (the liquid bodies are on Prey's tessellation list), only the coordinates differ. Vulkan's clip
+     space matches GL's (the scene flips through the viewport), so the image is the same way up on both. Without
+     the define the generic shaders preprocess to what they were; Doom 3, RoE and Quake 4 data never reach it.
+   - **Gap**: the depth prepass tests an alpha-tested stage's coverage with the mesh's own coordinates, so the
+     shuttle cockpit's screen-space growth would cut its depth holes in the wrong place; it only runs when the game
+     drives it (P5), to be looked at then.
+7. **Game portals** (`hhPortal` 210 in 22 maps, `hhPortalFrame` 117): `directPortal` surfaces show
+   the paired portal's view; visibility flows through them.
+   - **Survey** (2026-11-23, the 22 maps): 189 portals name a target, 21 name none, 8 name an entity that is not in the
+     map. Of the 182 resolved in the 19 maps the area check reads (the deathwalks' `.proc` files have no BSP nodes),
+     146 lead to another `hhPortal` and 36 to an `info_null` marker (one-way views), 36 targets are turned (4 upside
+     down, 32 on their side: the wall-walk portals), and every target origin is inside one of the map's areas. No
+     portal's target aims at a `target_null`, so idEntity's re-aim rule (`Event_UpdateCameraTarget`) never fires. The
+     surfaces are always entity models: no `.proc` surface (world or inline) uses a `directportal` material. Six
+     materials do: `textures/portals/portal`, `textures/portals/directportal`, `textures/editor/directportal`,
+     `textures/portals/bio_ring`, `models/mapobjects/portal/portal_innerwarp` (the glow portal MD5's inside),
+     `models/mapobjects/portal/hiderportal_innerwarp`; all but the editor one say `directportal parm5`
+     (`object_portal`: parm5 600, parm6 400; the stages fade the view to black between parm6 and parm5 and draw it
+     black past parm5).
+   - **How the game sets it up** (SDK, `game_portal.cpp`, `Entity.cpp`, `game_renderentity.cpp`): the portal's
+     `cameraTarget` is its `partner` (deprecated) or `buddy` key, else its own `cameraTarget` key; a buddy that is an
+     `hhPortal` gets this portal as its `cameraTarget` (one portal of a pair carries the key; both carrying it is a
+     map error), except from a monster portal with a `closeDelay`. While the portal is in the player's PVS,
+     `Present` sets `renderEntity.remoteRenderView = cameraTarget->GetRenderView()`: the target's origin and axis,
+     fov 120. `startActive 0` hides the portal (`PORTAL_CLOSED`) until triggered; a glow portal that starts open
+     cycles its `opened` anim (= `idle.md5anim`, which the dressing already poses).
+   - **How the renderer draws it** (behaviour after openPREY's reading of the retail binary, `tr_subview.cpp`
+     `R_PortalSubviewBySurface`; written again in DUDE's own code, decision 5):
+     - material: `directPortal <expr>` keeps its expression register, sorts `SS_SUBVIEW`, coverage opaque, no shadows
+       (as Doom 3's `mirror`); D3/Q4 never parse it;
+     - per surface, in `R_GenerateSurfaceSubview` beside the mirror: no view without a `remoteRenderView`; the
+       distance gate (the register, truncated: below 0 no view, 0 always, above 0 no view once the eye is farther
+       than that from the portal's origin); the facing gate (the eye must be in front of the plane through the
+       portal origin along its axis 0, moved 16 units back for the player's view and 4 units forward inside a
+       subview); then the view: the entity's origin and axis are the surface frame, the camera frame is the remote
+       view's origin with axes ( -axis0, -axis1, axis2 ), and the eye goes through them with `R_MirrorPoint` /
+       `R_MirrorVector` (a proper rotation, so the view keeps its parent's handedness); one clip plane through the
+       remote origin facing its axis 0 (what lies behind the exit does not draw); the flood starts at the remote
+       origin (all 182 targets checked are inside an area); `viewID` 0 as for mirrors; the scissor is the
+       surface's;
+     - the parent keeps the subview's picture where the portal surface is (the depth fill's `SS_SUBVIEW`
+       modulate, already there for mirrors), and the material's stages draw over it (the distance fades);
+     - Prey only: the render-map subviews (remote screens) are generated before the direct ones, retail's order,
+       so a screen's bottom-left crop cannot overwrite a portal's picture; D3 and Q4 keep one walk in sort order;
+     - nesting: as Doom 3's mirrors, no view through a surface already being looked through, no other depth limit
+       (openPREY found none in retail either);
+     - fidelity notes: retail clears `isMirror` on a portal view (wrong culling for a portal seen in a mirror;
+       openPREY keeps the parent's, as does DUDE); DUDE's portal sky is drawn only for the top-level view, so a
+       portal's view shows the sky the player's view captured, at the same screen spot: right when the pair keeps
+       the view's direction, turned wrong when it rotates it (retail renders the sky again inside the portal view).
+       A sky view per portal needs its own capture image (`_portalSky` is one per frame, and the sky view clears
+       the colour buffer it shares with the portal's picture): left until 6.1 shows where it matters;
+     - every mode: a portal's view is a subview, drawn as Doom 3's mirrors are (the RT, temporal and screen-space
+       passes stay with the player's view).
+   - **Null game**: for each dressed `hhPortal`, resolve the target as above (warning on a missing target or a
+     double `buddy`) and hand the renderer a `renderView_t` kept with the dressing (the target's origin and
+     `SpawnAxis`, fov 120, the dressing time); `startActive 0` portals stay out (as hidden ones; `nullgame_dressing
+     2` shows them, open). Visibility needs nothing more in the null game: the subview floods from the exit, and the
+     game-PVS calls (`RegisterGamePortals`, `FindGamePortal`, `SetPortalState` on a game portal) belong to the game
+     library (P5). Other `cameraTarget` users (2 `hhConsole`, 1 `idCameraView`, 2 `idSpawnableEntity`; the 63
+     `hhSkybox` are handled in step 2) wait for P5.
+   - **Built** (2026-11-23, `feat/prey-p3-world`): `Material.cpp` (`directPortal`, `GetPreyDirectPortal`),
+     `tr_subview.cpp` (`R_PreyPortalViewBySurface`, Prey's subview order), `NullGameDressing.cpp`
+     (`PreyPortalTargets`, `PreyPortalView`, closed portals hidden, Prey's up / down spawn angles - see 3.5). Checked
+     offline: on `feedingtowera`'s 1b -> 1a pair the view comes out 90 units behind the exit, looking out of it,
+     upside down (the exit is), and on `salvage`'s turned pair the line through the entrance's centre maps onto
+     the exit's centre at the same distance; the clip plane keeps what lies in front of the exit; the gate refuses an
+     eye behind the entrance. Both portal meshes face +x in idTech 4's winding (`smallportal.ase`'s front quad,
+     the glow portal MD5's `portal_innerwarp`), the axis the gate uses. D3 / Q4: the keyword is never parsed there
+     and the subview walk is unchanged. Load message: `null game: N game portals show their camera target's view,
+     M show nothing`. User check in game pending.
+   - **Test**: `map game/feedingtowera`, `setviewpos 3398 3044 -2576 0` (`object_glowportal_ftaextra_1b`, 90 units
+     ahead; its exit `..._1a` is upside down) and `setviewpos 3320 3040 -2478 270` (`..._2b`, 140 ahead, down 10;
+     exit `..._2a` upside down too); `map game/salvage`, `setviewpos 828 -2228 418 270` (`thin_thing_portal`, 140
+     ahead, down 10; exit `thin_thing_office_portal`, turned 90 degrees). Fly up to each and through it: the view
+     must line up with the exit's surroundings, without a pop at the plane; back off past 400-600 units: the fade
+     to black. `r_skipSubviews 1` A/B.
+   - **Fixed 2026-11-24, the white wash** (user's screenshots, `feedingtowera` 2b: the view washed out pale
+     blue-white, clear up close, solid white from about 140 units, much milder on the Potato preset): the view's
+     camera sits behind the exit by the eye's distance from the entrance, and its clip plane was applied, Doom 3's
+     way, only in the depth fill. That stops the opaque surfaces behind the exit (their lit passes test depth
+     equal) but not the blended ones: behind exit 2a stand `lightbeam1.prt` light shafts and
+     `ftlight_dust1_color.prt` dust 148-160 units back, which drew over the whole view once the camera had passed
+     them, and the HDR target's boost of additive stages made that a white wash. A Prey portal's view
+     (`viewDef_t::preyPortalView`) now has its clip plane as the projection's near plane (an oblique frustum,
+     `tr_main.cpp` `R_PreyPortalObliqueNearPlane`, as openPREY does for its mirrors and portals): every pass
+     cuts what lies behind the exit. Only the projection's depth row changes (screen positions, light
+     scissors and culling stay); on Vulkan the GL-to-Vulkan depth remap keeps the same plane; checked offline
+     (behind the exit clipped, the room kept out to 5,000 units, depth still increasing). Mirrors, remote
+     cameras, x-ray views, Doom 3 and Quake 4 unchanged. Fidelity note: retail's renderer clipped only its depth
+     fill too, so its portals likely show a faint version of this leak (6.1).
+   - **Fixed 2026-11-24, black at grazing angles and a moving diagonal line** (user's screenshots after the fix
+     above; `dude_rtx 0` did not remove the line): the small portal (`smallportal.ase`) is not a flat quad but a
+     recess 16 units deep - a 48 x 48 back face and four slanted sides, no front face (hence the 16 units the
+     facing gate allows behind the portal's plane). The G-buffer took it as a lit surface, so SSAO, SSR, RT
+     reflections and the lighting composite were computed on the recess and laid over the portal's picture: its
+     back face's two triangles carry differently leaning vertex normals, which creased the view-dependent effects
+     along their diagonal, and seen obliquely the recess read as deeply occluded, which blacked the picture out.
+     A Prey portal surface now writes the G-buffer's mask as 0, the view weapon's flag, which every consumer
+     (SSAO, SSR, RT reflections, RTGI, RTAO, RT shadows, the ReSTIR DI apply) skips; it is still drawn there, so
+     nothing behind it shows through. `RhiWorld.cpp` `RB_RHI_NormalPrepass`.
+   - **Found 2026-11-25 (user bisect + `r_preyPortalDebug`, a temporary print since removed):**
+     - the diagonal bands are the exit room's own particles - `lightbeam1` light shafts, `dryice_floor` fog,
+       `ftlight_dust1_color` dust in front of exit 1a (`r_skipParticles 1` removes them, `r_skipInteractions 1` keeps
+       them; the user's clip shows the misty room): real content, seen close from the camera behind the exit;
+     - from the void the user's own view floods every area, builds those particle systems first (once a frame) with
+       their sprites facing the user, and the portal view reuses them edge-on: they vanish. A Doom 3 quirk mirrors
+       share; minor, left;
+     - black at a steep angle: Doom 3's `R_PreciseCullSurface` (written for flat mirrors; openPREY keeps it) drops
+       the whole surface as soon as one triangle faces away. The small portal's recess has walls slanting about 27
+       degrees off its axis, so from more than about 63 degrees off-axis one wall faces away and the view is not drawn
+       (portal 2b at 77 units, 49 in front of the gate plane: culled). Retail most likely does the same.
+     - **Fixed 2026-11-25, the bands were a broken effect** (user: "soft particles deactivated seem to make the
+       whole effect more subtle and dark"): the exit room's light shafts (`textures/particles/lightbeam1`: `blend add`,
+       `vertexcolor`, `rgb 0.05`) drew 20 times too bright on the soft-particle path, which set the stage colour to 1
+       whenever a stage used vertex colour (and took `inverseVertexColor` as plain vertex colour). The GL3/Vulkan soft
+       path (`RhiBackend.cpp` `RB_RHI_RenderSoftParticleStage`) now fills the colour exactly as the generic stage
+       path does. Every title: Prey has 72 particle materials with vertex colour and a stage colour (blood, chunks,
+       trails, the shafts); Doom 3 and RoE one, `textures/particles/p_lightning6`, now at its vanilla level. Gap: the
+       legacy ARB2 renderer's soft-particle code (`draw_common.cpp`, from The Dark Mod) has the same habit; left.
+     - **Fixed 2026-11-25, black dots on the walls in mirrors (every title)** (user: the roadhouse restroom mirror's
+       reflected wall in a dither of fully dark pixels that shift with the viewing angle; the wall seen directly
+       fine, the hand dryer in the mirror fine; none of `r_shadows`, `dude_rtx`, `r_shadowMapping`, `r_ssao` changed
+       it). A subview's clip plane was applied in the GL3/Vulkan depth fill with `gl_ClipDistance`, which re-slices
+       every triangle crossing the plane; the lit passes draw those triangles uncut and keep only fragments of
+       EQUAL depth, and a sliced triangle's interpolated depth differs from the uncut one in its last bits, so the
+       walls running through the mirror's plane lost their light pixel by pixel (the dryer, wholly in front of the
+       plane, was never cut). `zfill.frag` / `zfill_bda.frag` now discard behind the plane per fragment, as Doom 3's
+       alpha-notch clip did, so the triangles stay whole (`zfill.vert` / `.tese` / `zfill_bda.vert` pass the
+       distance). Doom 3's and Quake 4's mirrors share the fix.
+     - **Changed (user, 2026-11-25: "Draw it there too")**: for a Prey portal, `R_PreciseCullSurface` leaves out only
+       the triangles facing away and culls the surface only when none faces the eye, so the view is drawn at steep
+       angles as well. Fidelity note (an improvement over the likely retail black, chosen by the user); Doom 3
+       mirrors keep their rule.
+8. **Beams** (`hhBeamSystem` 47): a beam render model from `idDeclBeam`.
+   - **Survey** (2026-11-23, the 25 maps): 342 `hhBeamSystem` entities (the 47 above counted something else), 90 on
+     at spawn in 10 maps (`keeperfortress` 28, `spindleb` 11, `shuttleb` 11, `biolabsa` 10, `spindlea` 8, ...; 22
+     `keepercan`, 14 `forcefield`, 11 `blGunEnergy1`, 8 `turbineMedium`, ...), 252 `start_off` (scripts switch them
+     on). 341 name a `target` (300 `info_null`, 21 `script_controlpoint`, 12 `beam_droidarc`, 8 `gun_turbine`), 34
+     are bound with `bindOrientated`. Most decls wobble: sine waves of the time on the spline points and electric
+     jitter on the nodes. One retail decl, `beams/thunder_bolt` (a weapon's), asks for 64 nodes where Prey's
+     `hhBeamNodes_t` holds 32: kept to 32 with a warning.
+   - **How it works in retail** (SDK `prey_beam.cpp`, `declPreyBeam.h`, `RenderWorld.h`): the game runs the beam
+     decl's commands every tic, in world space - `SplineLinearToTarget` (6 control points origin to target),
+     `SplineAdd` (a fixed offset, world axes), `SplineAddSinTime[Scaled]` (`offset * sin(phase * t)` on the beam's
+     axes, t = (time - a random start up to 5 s) / 100 ms), `ConvertSplineToNodes` (Catmull-Rom through the control
+     points, straight where two are within 4 units; node i at 6 i / numNodes control points, so the last nodes of a
+     long beam sit on the target), `NodeLinearToTarget`, `NodeElectric` (random jitter on all but the end nodes) -
+     then puts the nodes in the entity's space (X toward the target) and hands them to the renderer in
+     `renderEntity.beamNodes`, with the decl in `declBeam`; its beam model draws them.
+   - **Built** (2026-11-23):
+     - `Model_preybeam.cpp`: `idRenderModelPreyBeam`, the model for a `beams/<name>.beam` name (Prey only), drawn from
+       an entity's nodes: per beam a ribbon of three rows (the middle on the nodes, the outer two half the
+       thickness to either side on local Y and half down on Z unless `flat`; t 0 / 0.5 / 1, s a thousandth per unit
+       of length; `taperEnds` closes the ends), plus the end quads facing the viewer. Layout as openPREY reads it
+       from the retail binary, DUDE's code;
+     - `deform beam` (`DFRM_BEAM`, `tr_deform.cpp` `R_BeamDeform`): turns the ribbon round the beam so its broad
+       side faces the eye, same source;
+     - `idRenderWorld::SetPreyBeamNodes` (appended, like `SetPortalSkyCamera`): Doom 3's frozen `renderEntity_t`
+       has no `beamNodes`, so the nodes go on the entity def (`idRenderEntityLocal::preyBeamNodes`), and
+       `R_EntityDefDynamicModel` builds the ribbons from them. The game library's facade will call it too (P5);
+     - the null game spawns the beams that are on at spawn and runs the decl commands every tic (`Think`, from its
+       `RunFrame`): the retail behaviour above, DUDE's code. Its clock is the null game's; the arc vector only the
+       game sets (`SplineArcToTarget`) is taken as straight; bound beams stay where they spawned.
+     D3 / Q4: no `.beam` model or `deform beam` is ever made there; `SetPreyBeamNodes` is never called.
+   - **Open question**: the order of `SplineAddSinTime`'s two vectors. DUDE (and openPREY) read (offset) (phase),
+     the order of `beamCmd_t`'s fields; nothing in the files proves it. The other reading swaps how far and how
+     fast each beam wobbles (6.1).
+9. **Content bits**: check what the engine itself reads; the rest is the game library's (P5).
+   - **What the engine reads** (2026-11-23): material content keywords (the material parser), the brush contents in
+     `.cm` files, stored as names (`ContentsFromString`), and the area-portal / no-CSG strip when it builds collision
+     from materials (map brushes when a `.cm` is missing or stale, render models used as clip models). Everything
+     else (trace masks, AAS, triggers) is the game's.
+   - **Found**: Prey's own content keywords fell to Doom 3's and Quake 4's table - `areaportal` and `qer_nocarve`
+     on Doom 3's bits 20 / 21 (Prey's are 18 / 19), `vehicleclip` on Quake 4's 19 (Prey's 23), `hunterclip` ignored,
+     `forcefield` a surface type only, still solid - and the `.cm` loader dropped the names it did not know:
+     retail's force-field brushes, stored as `forcefield,block_radiusdamage,shootable` (59 + 6 in the shipped maps)
+     or `forcefield` (3), loaded with no contents at all; its 53 `hunterclip` brushes too; its 88 `vehicleclip` ones
+     came in on Quake 4's bit.
+   - **Built** (2026-11-23, Prey only): `Material.h` `PREY_CONTENTS_*` (Prey's numbering from bit 16);
+     `CheckSurfaceParm` gives `forcefield` force field + block radius damage + shootable and clears solid,
+     `forcefield_nobullets` force field alone (both surface type 11, as before), and `areaportal`, `qer_nocarve`,
+     `vehicleclip`, `hunterclip` Prey's bits - exactly what retail's `.cm` data shows for them; the `.cm` loader
+     reads (and writes) Prey's names for bits 16 and up, and Doom 3's first 14 names, never Quake 4's; the
+     collision builder strips Prey's area-portal / no-CSG bits. The null game's moveable drop names the force-field
+     bit. D3 / Q4 unchanged (the tables and the strip are chosen by title).
+10. **Gate**: the sweep on GL3 and Vulkan, all 25 maps load and render; screenshots of
+    `roadhouse` and a portal map.
+    - **Sweep passed** (2026-11-23, steps 5-9 built, `logs/prey-sweep-vulkan-20261123-221551`,
+      `logs/prey-sweep-opengl3-20261123-221815`): on both renderers 25/25 maps load and quit cleanly, 0 errors,
+      2-6 s a map; the same 86 distinct warnings on both, all known (Prey's main menu GUI and its multiplayer cvars,
+      P4; the jukebox's `gui::amplitude`, 2 maps), none from P3's work; every model key loads (the beams' did not
+      before step 8). The dressing reports 90 beams on in 10 maps (the survey's 90) and 95 open game portals with
+      their target's view in 17 maps, 7 showing nothing (no target, or one not in the map).
+    - **Left**: the user's screenshots of `roadhouse` and a portal map, and the visual checks of steps 5-9 (6.1).
+
+**Order from here** (2026-11-22; the user: "you choose the best order of doing things based on what can block what").
+Steps 6-9 do not wait on each other: the game portal materials (`textures/portals/*`, `directportal parm5`) have the
+renderer draw the paired view itself, and their stages are plain overlays (distance fades, `blend add _black`), not
+screen texgen; the 131 screen stages are what is left after the scope, shuttle, spirit-walk and shader-level stages are
+dropped (155 of the 236 `texgen screen` stages are `scopeView`); beams and content bits touch neither. The one outside
+blocker is the retail look of the moving deforms (step 5: ripple, pod, portal, ripple centre), which nothing documents:
+those three observations (6.1, "Entity deforms that move") are asked for at the start, not in the end pass, so they
+are in before the work that needs them. Checked again 2026-11-22 (openPREY at that day's tip, idTech4A++): both only
+declare the `DEFORMTYPE_*` enum and the parm slots the game library writes; neither draws ripple, pod, portal or
+ripple centre, so retail stays the only source. openPREY does implement game portals (`RenderWorld_portals.cpp`:
+`RegisterGamePortals`, `FindGamePortal`, `DrawGamePortals`; `tr_subview.cpp`: `directportal`), reconstructed from the
+retail binary (it cites its `sub_...` functions): a behaviour reference for step 7, written again in DUDE's own code
+(decision 5), with its `docs/dev/prey-subviews.md`.
+
+1. Step 7, game portals: the phase's risk and its biggest piece, and the gate needs a portal map. The portal's opening
+   deform (type 20) goes with it if its retail look is in by then, else with the other deforms.
+2. Step 6, screen-space stages: small, and it fixes surfaces across many maps.
+3. Step 8, beams, with the `beam` material deform moved there from step 4.
+4. Step 5's moving deforms (ripple, pod, ripple centre, and portal if still open), built from the retail notes.
+5. Step 9, content bits: small; only what the engine itself reads (the null game's moveable drop maps Prey's
+   `MASK_SOLID` by hand meanwhile). Before the gate, since P5 starts from it.
+6. Step 10, the gate. The pending user checks (skybox portals, corona size) join the end pass of 6.1.
+
+**Side quest, any time** (user, 2026-11-22: "baking ORM files so we can test PBR and occlusion"): P7's PBR and baked AO
+pulled forward. No P3 step blocks it (both bakes work per texture or per model, in model space, so the scale deform
+and the moving deforms do not touch them). What it needs:
+- ORM sidecars: `tools/pbr_extract_maps.py --map` over Prey's maps and pk4s (check Prey's normal maps use Doom 3's
+  green sign, -1), a Prey runner beside `tools/bake_pbr_sidecars.sh` and a `pack_pbr_sidecars_prey.sh`; the PBR
+  classes for Prey's texture families (`tools/pbr_classify*.py` has Doom 3's and Quake 4's).
+- Baked AO: a `bake_ao_prey.sh` beside `bake_ao_q4.sh` (`com_title prey`, `fs_basepath` = the Prey install,
+  `bakeAOFolder models`) and a pack script. The user runs the bakes (they launch the game).
+- Where the files live: Prey's folder is named `base/` like Doom 3's, so nothing of Prey's goes under the repo's or
+  Doom 3's `base/pbr` / `generated/aomaps`; Prey's user folder is `~/.local/share/dude/prey/<game>/` (profile
+  `userFolder`), and the packs are Prey's own artifacts.
+- No head start from openPREY (checked 2026-11-22): it ships no PBR maps and no baked AO for Prey. Its PBR is
+  openQ4's opt-in `pbr` material block, which "does not convert retail PREY materials", with no Prey content authored
+  yet (its `docs/user/pbr-materials.md`); its image files are menu and loading-screen art; its "baked" lighting is
+  openQ4's per-map irradiance grid, not texture maps. Its `ormMap` packs R occlusion, G roughness, B metal, the same
+  order as DUDE's `_orm` sidecars.
+
+**Open, to revisit** (user, 2026-11-22: "keep this problem in the todo list"):
+- **Mappers' fake bounce lights on the GI tiers.** `lotaa`'s overhang ceiling is lit by `light_299`, an unshadowed
+  light under the floor that fakes the sun's bounce; on Ultra / Nightmare RTX the ray-traced GI adds the real bounce
+  on top, so the underside reads brighter than the retail scene. Retail check pending (section 6.1, "Lit overhang
+  ceiling"). If retail is dimmer: an opt-in per-map list of fake bounce lights to fade where RTGI runs (the light
+  editor's deletes only reach Path Tracing today). A heuristic detector is not reliable.
+
 ## 4. Phases, gates, estimates
 
 | # | Phase | Scope | Gate | Est. (person-weeks) |
@@ -408,7 +854,7 @@ beam all 0.
 | P0 | **Recon** | this document | user reads it, takes section 8's decisions | done |
 | P1 | **Title profile + boot** (done 2026-11-21, section 3.1) | `com_title prey`, `run-prey.sh`, null game, fonts, `default.cfg` | Prey's console and main menu draw on GL3 and VK | 1 |
 | P2 | **Decls and materials** (done 2026-11-21, sections 3.2-3.7; `lintDecls` gate passed) | material keywords, macros, shader levels (fallback default), view filters, `hhDeclBeam`, PDA, sound shader flags, `lintDecls` | `lintDecls` reports 0 failures except listed retail quirks; Doom 3 unchanged | 2 |
-| P3 | **World and renderer** | content bits, deforms, game portals (render + visibility), portal skybox, spirit visibility, beams, null-game dressing | null game renders all 27 SP maps on GL3 and VK; user screenshots of `roadhouse` and a portal map | 4-6 |
+| P3 | **World and renderer** | content bits, deforms, game portals (render + visibility), portal skybox, spirit visibility, beams, null-game dressing | null game renders all 25 SP maps (22 levels + 3 deathwalk) on GL3 and VK; user screenshots of `roadhouse` and a portal map | 4-6 |
 | P4 | **GUI and sound** | Prey window types, `.guifragment`, subtitles, ducking, spirit-walk effect | main menu and HUD GUIs navigable; sound plays with subtitles | 2 |
 | P5 | **Game library** | separate repo, build script, facades for API 7 + additions, `AppendMap`, ASAN pass | `roadhouse` playable through to `salvage`: spawn, HUD, weapons, AI, scripts, wall-walk, portals, deathwalk, save and load | 5-7 |
 | P6 | **Campaign pass** | per-map issue log, shuttles, spirit puzzles, gravity rooms, bosses, ending | user finishes the campaign on one backend, then the other | 3-4 |
@@ -438,6 +884,236 @@ Total P1-P8: **18-26 person-weeks**. P3 (portals) and P5 (game library) carry th
 Reuse the Quake 4 harness: `lintDecls`, the null-game map sweep, ASAN runs, Vulkan validation, a
 Doom 3 regression smoke on every merge, and the user's play-testing against retail Prey under Wine
 (the Lutris prefix) as the look and behaviour reference.
+
+### 6.1 Retail comparison list
+
+Things to compare against retail Prey (the Lutris Wine prefix at `~/Games/prey-2006`) in one pass
+at the end (user, 2026-11-22). Each item says where to look, the console commands for both games,
+and what DUDE does now; a difference from retail is a bug or a fidelity note. New items are added
+here as the port goes on.
+
+**Setup**
+
+- **Retail**: add `+set com_allowConsole 1` to the game's arguments (Lutris: Configure > Game
+  options > Arguments). The console opens with `~` (`Ctrl+Alt+~` if `~` alone does nothing).
+  `map game/<map>` loads a level; `noclip`, `god` and `notarget` let you look around undisturbed
+  (single player allows them); `g_showHud 0` and `ui_showGun 0` clean up screenshots;
+  `getviewpos` prints where you are.
+- **DUDE**: `./run-prey.sh +map game/<map>`; the null game is already a free camera.
+- `setviewpos <x> <y> <z> <yaw>` puts the eye at the same spot facing the same way in both
+  (retail takes the player's view height off itself). DUDE's also takes a pitch after the yaw,
+  negative looking up; in retail, look up with the mouse. Retail runs the level's scripts and its
+  characters move; DUDE's null game does neither, so a character may stand elsewhere in retail
+  (`teleport <name>` puts the retail player on an entity, e.g. `teleport rhChuck`).
+- Positions come from the map files; if a spot shows a wall instead of the thing, `noclip` a few
+  steps and keep the direction.
+
+**Can be compared now:**
+
+- [ ] **Corona size** (the sun glows in the skies; DUDE makes each glow quad about 2.8 times its
+  authored size, openPREY's rule):
+  - `map game/lotaa`, `setviewpos 2096 368 296 278`, look 22 degrees up
+    (DUDE: `setviewpos 2096 368 296 278 -22`);
+  - `map game/lotad`, `setviewpos 1440 1056 304 283`, 5 degrees up;
+  - `map game/lotab`, `setviewpos -456 792 272 258`, 6 degrees up;
+  - `map game/spherebrain`, from wherever the sky shows, yaw 281, 62 degrees up.
+  Compare the glow's size against the sky around it. (These coronas have no fade parameters, so
+  their fading stage never draws, in retail as in DUDE.)
+- [ ] **Sky, `feedingtowera`** - `map game/feedingtowera`, `setviewpos -1406 -96 2382 180` (the
+  start, facing the Earth's side), then look out of the windows: black space all round, Earth one
+  flat picture on the -X side (the sky room holds a single `earth3` quad). Stars or scenery
+  elsewhere in retail would mean something is missing.
+- [ ] **Sky moving with the player** - `map game/lotaa`, `setviewpos 2096 368 296 278`, then
+  `noclip` and fly about 1,000 units in a straight line while watching the sky scenery. DUDE keeps
+  the sky camera fixed on its target, so its sky only turns; check whether retail's also shifts.
+- [ ] **Sky with two cameras** - DUDE shows the first camera's sky through every window; note
+  which windows show which sky in retail:
+  `map game/feedingtowerb` + `setviewpos -1792 -2984 304 180`,
+  `map game/harvestera` + `setviewpos 11984 -8288 -968 0`,
+  `map game/harvesterb` + `setviewpos 12608 -416 3512 0`.
+- [ ] **No sky at the start of `salvage`** - `map game/salvage`, `setviewpos 72 -7780 -688 0`:
+  its only skybox portal starts hidden (a script shows it), so the null game shows no sky. Retail
+  should show none until the script runs (P5).
+- [ ] **The roadhouse restroom mirror's grime** - `map game/roadhouse`, the start view's mirror
+  (`textures/sfx/mirror_rh`): a `blend gl_zero, gl_one_minus_src_color` stage darkens the reflection where its texture
+  is bright (scratches and dirt toward the edges). Compare how much of the mirror it covers and how strong it is. (The
+  "black artifacts" the user noticed 2026-11-25 were not this grime but a renderer bug, fixed: see 3.8 step 7.)
+- [ ] **Glow stages** (1,026 materials; DUDE draws them as ordinary stages, no glow overlay) -
+  `map game/roadhouse`, a beer sign: `setviewpos 436 -230 143 0`; another:
+  `setviewpos 83 -124 70 90`. In retail toggle `r_skipGlowOverlay 0` (glow on, the default) and
+  `r_skipGlowOverlay 1`: DUDE should look like retail with it off.
+- [ ] **Shader detail** (DUDE draws the `shaderFallback` stages, decision 3) - `map game/roadhouse`,
+  in front of Chuck: `setviewpos 418 151 60 135`, Dalton: `setviewpos 435 187 60 180`. In retail
+  set `r_shaderLevel 0` (Low), then `1`, `2`, `3` (Highest), with `vid_restart` if nothing
+  changes: DUDE should match `r_shaderLevel 0`. 20 materials with only program stages (e.g.
+  `fodder_frozen`, the egg spawner) lose those effects in DUDE.
+- [ ] **Distance fades on glass** (the `distance` term, measured from the entity's origin) -
+  `map game/roadhouse`, the bar's glass: `setviewpos 205 91 128 180`, then step back
+  (`setviewpos 405 91 128 180`, `setviewpos 605 91 128 180`); the window's rain glass:
+  `setviewpos 383 160 91 90`, then back to `setviewpos 383 -140 91 90`. Reflections fade out
+  within 300 units.
+- [ ] **Specular and texture sharpness** (`specularExp` on 36 stages and `highres` on 404 are
+  ignored) - `map game/roadhouse`, the bathroom start `setviewpos -282 -340 68 180` and the bar
+  `setviewpos 436 -230 100 180`: highlights on tiles, metal and wood; texture detail up close.
+- [ ] **Particle variety** (the `with` random spread is ignored; `lowSkippable` stages always
+  draw) - `map game/roadhouse`, the light smoke by the slot machines: `setviewpos 0 -328 120 0`.
+  In retail `r_lowParticleDetail 0` (every stage, as DUDE) and `1`.
+- [ ] **Heads' skins** (DUDE keeps the head model's own skin, e.g. `chuck_head.skin`; retail
+  copies the body's skin onto the head) - `map game/roadhouse`, Chuck `setviewpos 418 151 60 135`
+  (retail: `teleport rhChuck` if he has moved), Dalton `setviewpos 435 187 60 180`, Grandfather
+  `setviewpos 248 -40 60 180`, Jen `setviewpos 357 19 68 180`. Compare the faces.
+- [ ] **Overall brightness and fog** - type `r_brightness` and `r_gamma` alone in both consoles to
+  print them (DUDE starts at retail's `r_brightness 1`); the roadhouse start
+  `setviewpos -282 -340 68 180` sits inside its smoke fog (`rhSmokeFog`): compare its density.
+- [ ] **Window icon** - `prey.exe` has no 32-bit icon, so DUDE shows its own (cosmetic, no
+  command).
+
+- [ ] **Scaled models** (P3 step 5; DUDE scales about the model origin, so a prop stays on its
+  base and a droid's origin stays put). Compare the size against the surroundings and whether the
+  thing floats, sinks or shifts:
+  - `map game/salvageboss`, `setviewpos 1160 -900 540 266`: two truck tyres at 2.2x and the bus
+    wheel (`busWheel`, a `func_rotating`) at 2.3x;
+  - `map game/lotaa`, `setviewpos 896 1450 240 90`: the firepit at 1.25x (the fire column above it,
+    a `func_smoke` with `scale 1.5`, is a particle system: DUDE draws it unscaled);
+  - `map game/spindlea`, `setviewpos -5776 -4556 -10784 270`: `monster_droid_1`, 2x by its def
+    (retail: `notarget` first; `teleport monster_droid_1` and step back if it has flown off); turn
+    until it sits at the edge of the screen: it must not vanish before it leaves the view (bounds);
+  - `map game/harvesterb`, `setviewpos 12264 1800 4168 90`: `monster_droid_indoor_2`, 0.7x.
+- [ ] **Cave paintings** (`lotaa`, `textures/dreamworld/cavepaint1-6`, the only Prey materials
+  whose lit stage carries its own blend: `blend diffusemap` + `blend filter` on grey figures over
+  pure black) - `map game/lotaa`, `setviewpos 880 1640 300 0`, the east wall by the torches.
+  DUDE now draws them translucent: each light adds the lit figures onto the rock, so the black
+  vanishes (before: opaque black panels, Doom 3's rule). Check that retail shows pale figures on
+  bare rock and how bright they are; in spirit walk they glow (their `spiritWalk` stage, P5).
+- [ ] **Lit overhang ceiling, `lotaa`** (user-noticed 2026-11-22: "the shadow on the far walls should continue on the
+  ceiling") - `map game/lotaa`, `setviewpos 352 96 34 74`, look up about 16 degrees (DUDE: `setviewpos 352 96 34 74 -16`),
+  the alcove with two torches. The underside of the overhang (`nurock7.ASE`) faces away from the sun; its light is the
+  mapper's fake bounce `light_299` (no texture -> `lights/squarelight1`, unshadowed, its emission point 348 units under
+  the floor), which by the stock math gives the ceiling up to 0.36 of its warm colour (median 0.21). DUDE draws it with
+  the stock math; on the GI tiers (Ultra / Nightmare RTX) the ray-traced bounce adds to it. Compare the ceiling's
+  brightness against the far walls in retail; DUDE: also with `r_rtgi 0`.
+- [ ] **Moveables on the floor** (null game; user-noticed 2026-11-22: "these props are lifted off the ground"). The map
+  places Prey's `hhMoveable` props a few units up; without `nodrop` the game's physics puts them on the floor at spawn
+  (`idMoveable::Spawn` -> `DropToFloorAndRest`). The null game has no physics: at map load it sweeps each one's
+  collision model straight down once, against the world, the solid statics and movers and the moveables already down,
+  and draws it where that stops (the console says how many: "null game: N moveables put on the floor"). In `lotaa`:
+  14 `movable_pottery1`-`3`; `map game/lotaa`, `setviewpos 900 1780 320 69` (DUDE: `setviewpos 900 1780 320 69 20`),
+  three pots by the wall. Compare where each one rests: none sunk, none hanging in the air or off a ledge. Not
+  emulated: a pot settling tilted on a slope (DUDE keeps the map's orientation), bound moveables, gravity zones.
+- [ ] **Hand-tinted bushes, `lotaa`** (user-noticed 2026-11-23: bushes as bright in shadow as in light, and no
+  shadow of their own). `models/mapobjects/lota/shrub*` is unlit by authoring: one alpha-blended stage, `colored`,
+  `noshadows`. Each of the 97 bush `func_static`s carries a hand-picked `_color` (84 of them, about 0.3 to 0.77) that
+  stands in for its light, and DUDE draws exactly that. `map game/lotaa`, `setviewpos -40 350 60 0`: bushes
+  `func_static_10132` / `_10133` at 39 350 28, and any bush inside a cliff's shadow. Check that retail shows them
+  equally flat (their brightness = their tint, whatever light falls there) and shadowless. DUDE's opt-in lit look,
+  `r_preyLitFoliage 1` (default 0 = as authored; 2026-11-23): the two bush materials (`shrub`, `shrub_dw`, the only
+  ones of that shape, and the only vegetation the campaign draws: `shrub` in lotaa, lotab, lotad, spherebrain, `shrub_dw`
+  in deathwalk1-3; spherebrain's and the deathwalks' carry the ripple entity deform of step 5, which must keep the
+  lit bushes' up normals; Prey's other plant materials, all lit already, are in no campaign map) are parsed as lit cutouts (diffuse, alpha test 0.35) whose surfaces take the ground's normal,
+  straight up (lit by their own sideways blade cards they came out dark everywhere), so a bush is as lit as the ground
+  it grows from, in shadow or sun, on every path (raster, G-buffer / Path Tracing, RT scene). They keep `noshadows`:
+  stencil volumes (the sun with `r_shadowMapSun 0`) cannot test alpha and would cast solid cards, while shadow maps
+  (`r_shadowMapPerforated`) and ray-traced shadows (`r_rtPerforatedShadows`) cast the blades through the perforated
+  override. Tinted by the hue of their `_color` without its darkness, times 1.5 (the user's pick on lotaa: at 1 the
+  shaded ones read too dark). Takes effect at once (the `reloadPreyFoliage`
+  command re-parses the materials, reloads the bush models and rebuilds the world). Trade-off: the blades' soft
+  blended edges become cutout edges (FSR2 / TAA smooth them).
+
+**After the step or phase that owns it:**
+
+- [ ] **Entity deforms that move** (P3 step 5, not drawn yet; DUDE shows the meshes still). Watch
+  for a while and describe the motion (speed, how far, which part moves, whether it is the same on
+  every shrub), since DUDE's version will be built from this. Short videos (2026-11-23: the user records them; 5-15 s
+  each, camera still, 60 fps if possible, `noclip`, `notarget`, `god`, `g_showHud 0`, `ui_showGun 0`, and the
+  `getviewpos` of each clip). Viewpoints computed against each map's world geometry (clear line of sight, room
+  around the camera; `tools/prey/viewpoints.py` also checks the camera is inside one of the map's areas); retail's `setviewpos` takes no pitch, so look down the given few degrees by hand:
+  - ripple (type 4) on shrubs, always running (RECORDED 2026-11-23, measured in 3.8 step 5: 5.0 s period): `map game/spherebrain`, then `setviewpos 344 -6414 50 0`
+    (`func_static_302`, an `xl` bush 220 units ahead; down 6), `setviewpos -363 -6283 48 45` (`func_static_288`,
+    `xl`, 140 ahead; down 10), `setviewpos 86 -6766 16 240` (`func_static_10084`, `xl`, 220 ahead; down 6). Its
+    parms follow the bush size (`m` 1 / 0.75, `l` 1.15 / 1.25, `xl` 1.25 / 1.85). Optional, the same deform on
+    `shrub_dw`: `map game/deathwalk1`, `setviewpos -686 -456 120890 0` (`dw_windPlant15`, `xl`; its ground is
+    models, step aside if one is in the way);
+  - pod (type 16), always pulsing (RECORDED 2026-11-23, measured in 3.8 step 5: 2 pi / parm1 = 2.094 s, a swell running top to bottom): `map game/feedingtowerb`, `setviewpos 1258 5349 1479 240` (`object_pod_4`,
+    140 ahead; down 10) or `setviewpos 1623 5647 1519 225` (`object_pod_5`); parms 3 / 1;
+  - ripple centre (type 14), the pod wall's idle movement (RECORDED 2026-11-23 frontally, measured in 3.8 step 5: 2.094 s; an oblique clip would give its rings): same map, `setviewpos 883 5875 1536 225`
+    (`ftbPodGack1`, the organic wall by `door_biolab_3`), then `trigger ftbPodGack1` (it also opens that door);
+    parms 3 / 2.5;
+  - portal opening (type 20) (RECORDED 2026-11-23, timeline in 3.8 step 5; the deform itself to recheck with step 7): `map game/feedingtowera`, `setviewpos 3332 4560 -2472 0` (the closed level-exit glow
+    portal `ftaExitPortal2`, 140 ahead, facing it; down 10), then `trigger ftaExitPortal2`; a second `trigger`
+    closes it again;
+  - gasbag (RECORDED 2026-11-23: no deform of its own, see 3.8 step 5). The death effect (type 17; RECORDED 2026-11-23: a
+    material burn-away, the deform not visible, see 3.8 step 5) needs a monster
+    killed by ACID instead: `map game/lotaa`, `setviewpos 500 700 300 0`, `notarget`, `spawn monster_hunter`, `give
+    all`, the acid sprayer, kill it and keep recording about 12 s (the deform starts 2.5 s after death and runs 8 s).
+    How the gasbag clip was made: the placed ones are no use (salvage's
+    float hidden, `hide 2`, in a huge dark open space: almost no geometry within 250 units, lights 900-2700 units
+    off - the user saw only black). Spawn one in daylight instead: `map game/lotaa`, `setviewpos 500 700 300 0` (the spawn point there has 160+ units of open air all round),
+    `spawn monster_gasbag` (retail's spawn puts it 180 units ahead, facing you; with `notarget` it idles), record it
+    floating, then kill it (`give all`, a weapon; `killMonsters` removes monsters without the death effect).
+- [ ] **Moving deforms, as built** (P3 step 5, from the clips above; the same viewpoints):
+  - the bushes' breathing - `map game/spherebrain`, `setviewpos 344 -6414 50 0` and `setviewpos -363 -6283 48 45`
+    (`xl` bushes, one breath per 5.0 s, about +-0.35 units at the tips, the root still); also whether
+    neighbouring bushes of one size breathe in step (DUDE: yes, no per-bush offset) and an `m` bush's slower
+    6.3 s (`func_static_306`, near 538 -6476);
+  - the pods' pulse - `map game/feedingtowerb`, `setviewpos 1258 5349 1479 240` (`object_pod_4`): a swell running
+    down the pod every 2.1 s, about +-0.5 units mid-pod;
+  - the pod wall's ripple - same map, `setviewpos 883 5875 1536 225` (`ftbPodGack1`): DUDE's rings run out from
+    the bottom middle of the membrane (its model origin), 64 units apart, moving it +-2.5 units; compare the
+    shading's rhythm (2.1 s) and how the rings sit (spacing and centre are guesses);
+  - newly drawn (Prey triggers with a mesh): the pod walls themselves, the gravity switches' shoot targets
+    (`trigger_gravityswitch`, e.g. `salvage` `trigger_gravityswitch_5` at 2236 -3362 456, `feedingtowerc`
+    `trigger_gravityswitch_5` at 240 5200 1804, on walls and ceilings) and the sphere boss's force-field panels.
+- [ ] **Screen-space stages** (P3 step 6, built): the spirit glow on the liquid grandfather - `map game/lotad`,
+  `setviewpos 908 212 54 180` (`ladGrandfather`, 140 units ahead; look down 10). Two faint layers of
+  `grandfather_glow` drift slowly over his body in screen space (they stay put on the screen as he or the view
+  moves, and brighten and dim at random); compare the pattern's size on screen, its drift and how bright it is.
+  The same on `lotab`, `setviewpos 600 124 51 180` (`labGrandfather`), and on Jen's liquid form where retail shows it.
+- [ ] **Game portals** (P3 step 7, design in 3.8): the view through each portal, its frame, the portal sky.
+  - the views: `map game/feedingtowera`, `setviewpos 3398 3044 -2576 0` (`object_glowportal_ftaextra_1b`, 90
+    units ahead; its exit is upside down) and `setviewpos 3320 3040 -2478 270` (`..._2b`, 140 ahead; look down 10);
+    `map game/salvage`, `setviewpos 828 -2228 418 270` (`thin_thing_portal`, 140 ahead; look down 10). For each:
+    what the portal shows (which way up, how far it lines up with the exit's room), the fade to black when backing
+    off (DUDE: from 400 units, black at 600), what shows when walking up to and through it (a pop, a black frame);
+  - the sky through a portal that turns the view (DUDE shows the player's sky picture at the same screen spot,
+    retail renders it again inside the portal's view): any portal in an outdoor map with sky behind its exit (lotad
+    has 12 portals; to pick one once DUDE draws them);
+  - the light shafts through portal 1b (`feedingtowera`, `setviewpos 3398 3044 -2576 0`) and in that room itself
+    (`setviewpos 4060 -1808 -720 0`): faint shafts after the soft-particle colour fix (3.8 step 7); compare their
+    brightness with retail;
+  - a portal seen from a steep angle (more than about 63 degrees off its axis, e.g. `feedingtowera`, walk along the
+    wall up to `..._2b`): retail most likely shows it black (Doom 3's cull rule, one recess wall facing away); DUDE
+    draws the view there too, by the user's choice;
+  - the bio ring portals (`object_portal_bio_ring`, `map game/biolabsb`, `blbRingPortal` at -178 716 6 and
+    `blbRingPortal2` at -1416 3064 124, opened by the level's script): whether the view fills the whole disc or
+    only the ring the material's `bio_ring_mask` cuts (DUDE: the whole surface, as for a mirror);
+  - the portal opening's type 20 deform (see "Entity deforms that move"): look at the inside while it opens.
+  - what retail shows through a portal when there are light shafts or dust behind its exit (`feedingtowera`,
+    `setviewpos 3320 3040 -2478 270`, then back off to about 200 units): a faint haze over the view would be the
+    depth-fill-only clip retail shares with Doom 3; DUDE now cuts those surfaces.
+- [ ] **Beams** (P3 step 8, built): beam shapes and the `beam` deform.
+  - `map game/spindlea`, `setviewpos -8668 -3860 -30896 180` (the force-field beams `beam_forcefield_1` and its
+    neighbours, 140 units ahead; look down 10): DUDE draws each as two thin beams (6 and 2 units) with a 5-unit
+    flare at either end, wobbling about 1.5 units sideways; compare their thickness, how far and how fast they
+    wobble, the flares' size;
+  - `map game/spindleb`, `setviewpos -27756 30948 28538 180` (`spnTurbineBeamLow1`, a turbine beam 150 units thick
+    with 120-unit flares, 140 ahead; look down 10): how wide, how much it writhes and crackles;
+  - for both: walk round the beam - it should always show its broad side, never go edge-on.
+  If the wobble is far too large or too fast somewhere, the two vectors of `SplineAddSinTime` are the other way
+  round (3.8 step 8, open question).
+- [ ] **Jitter** (P5): the only map surface with it is in a multiplayer map; the rest are
+  game-spawned (keeper flash, bow vision, spirit bridge fade-on).
+- [ ] **Main menu** (P4): button art, one tab page at a time, credits scrolling, `resetCapture`;
+  the loading screen and its pictures.
+- [ ] **Jukebox** (P4 + P5) - `map game/roadhouse`, `setviewpos 470 -30 80 0` (`rhJukeBox`, the
+  east wall): its screen plays songs and pulses with the music. Prey's game code
+  (`game_jukebox.cpp`) plays the songs and writes `gui::amplitude` every frame, so under the null
+  game it stays still (P5); its GUI shears with that amplitude (`shear 0, "gui::amplitude"`),
+  an expression DUDE's GUI parser does not read yet (the "expected float value, found
+  'gui::amplitude'" warnings, P4). User-noticed 2026-11-22.
+- [ ] **Sound** (P4): `noReverb`, `noPortalFlow`, `omniWhenClose`, `jawFlap`, subtitles, bleeps;
+  the music sound class.
+- [ ] **Play feel** (P5): run or walk by default (Prey binds no run key), the difficulty choice
+  (`gui::wicked` / `gui::casino`), FX orientation (`useAxis`).
 
 ## 7. Provenance
 

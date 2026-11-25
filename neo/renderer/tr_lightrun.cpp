@@ -183,6 +183,16 @@ void R_CreateEntityRefs( idRenderEntityLocal *def ) {
 		def->referenceBounds = def->parms.bounds;
 	} else {
 		def->referenceBounds = def->parms.hModel->Bounds( &def->parms );
+		// DUDE: Prey's scale deform on a static model (drawn through a scaled copy, about the model
+		// origin). An MD5's bounds come from the game, which scales them itself (Prey's idAnimator).
+		if ( def->deformScale != 1.0f && def->parms.hModel->IsDynamicModel() == DM_STATIC && !def->referenceBounds.IsCleared() ) {
+			def->referenceBounds[0] *= def->deformScale;
+			def->referenceBounds[1] *= def->deformScale;
+		}
+		// DUDE: Prey's moving deforms reach out of the model's bounds by their largest move
+		if ( def->preyDeform != 0 && !def->referenceBounds.IsCleared() ) {
+			def->referenceBounds.ExpandSelf( R_EntityMovingDeformReach( &def->parms ) );
+		}
 	}
 
 	// some models, like empty particles, may not need to be added at all

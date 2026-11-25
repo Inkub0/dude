@@ -3839,7 +3839,7 @@ static void RB_RHI_RenderShaderPasses( rhi::RHI *r, const viewDef_t *viewDef, co
 		// DUDE parallax (docs/parallax.md "Pass parity"): an emissive / overlay stage of a surface whose lit passes march
 		// its relief samples where they shifted it. World surfaces only, which never tessellate or deform-once.
 		rhi::ImageHandle parallaxHeight = 0;
-		const bool parallax = si.kind == rhi::SK_GENERIC && !tess && !useDeform && viewDef->viewEntitys != NULL
+		const bool parallax = si.kind == rhi::SK_GENERIC && si.texgen != TG_SCREEN && !tess && !useDeform && viewDef->viewEntitys != NULL
 			&& !isBerserkBlit && !isHelltimeDraw && RB_RHI_StageParallax( surf, viewDef, parms, parallaxHeight );
 
 		rhi::BufferHandle ub;

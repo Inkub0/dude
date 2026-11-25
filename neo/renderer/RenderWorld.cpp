@@ -313,6 +313,8 @@ void idRenderWorldLocal::UpdateEntityDef( qhandle_t entityHandle, const renderEn
 					c_callbackUpdate++;
 					R_ClearEntityDefDynamicModel( def );
 					def->parms = *re;
+					def->deformScale = R_EntityDeformScale( &def->parms );	// DUDE: Prey's scale deform
+					def->preyDeform = R_EntityMovingDeform( &def->parms );	// DUDE: and its moving ones
 					return;
 				}
 			}
@@ -334,6 +336,8 @@ void idRenderWorldLocal::UpdateEntityDef( qhandle_t entityHandle, const renderEn
 	}
 
 	def->parms = *re;
+	def->deformScale = R_EntityDeformScale( &def->parms );	// DUDE: Prey's scale deform
+	def->preyDeform = R_EntityMovingDeform( &def->parms );	// DUDE: and its moving ones
 
 	R_AxisToModelMatrix( def->parms.axis, def->parms.origin, def->modelMatrix );
 

@@ -1246,12 +1246,14 @@ int r_instancingSurfaceMask = 0;
 R_MaskedStaticModel
 
 DUDE: a static model without the surfaces a Quake 4 surface mask hides (bit i = surface i,
-idRenderModelStatic::GetSurfaceMask), for one entity.
+idRenderModelStatic::GetSurfaceMask), for one entity; with Prey's scale deform
+(idRenderEntityLocal::deformScale), its vertices scaled about the model origin. Made once per
+mask/scale change, then drawn like any static model (its vertex cache stays on the GPU).
 ===================
 */
-static idRenderModel *R_MaskedStaticModel( const idRenderModel *source, int mask ) {
+static idRenderModel *R_MaskedStaticModel( const idRenderModel *source, int mask, float scale ) {
 	idRenderModelStatic *model = new idRenderModelStatic;
-	model->InitEmpty( va( "_masked_%s", source->Name() ) );
+	model->InitEmpty( va( scale != 1.0f ? "_scaled_%s" : "_masked_%s", source->Name() ) );
 	for ( int i = 0; i < source->NumSurfaces(); i++ ) {
 		if ( i < 32 && ( mask & ( 1 << i ) ) != 0 ) {
 			continue;
@@ -1259,11 +1261,39 @@ static idRenderModel *R_MaskedStaticModel( const idRenderModel *source, int mask
 		modelSurface_t surf = *source->Surface( i );
 		if ( surf.geometry != NULL ) {
 			surf.geometry = R_CopyStaticTriSurf( surf.geometry );
+			if ( scale != 1.0f ) {
+				// a uniform scale keeps the normals and tangents; FinishSurfaces re-bounds
+				for ( int v = 0; v < surf.geometry->numVerts; v++ ) {
+					surf.geometry->verts[v].xyz *= scale;
+				}
+			}
 		}
 		model->AddSurface( surf );
 	}
 	model->FinishSurfaces();
 	return model;
+}
+
+/*
+===================
+R_ScaledJoints
+
+DUDE: Prey's scale deform on an MD5: the entity's joint palette with every joint matrix scaled,
+so the skinned vertices (weight offsets included) scale about the model origin. Frame memory,
+handed to InstantiateDynamicModel in place of the game's joints; the CPU position skin and the
+GPU skin kernel both read it, so nothing else changes.
+===================
+*/
+static idJointMat *R_ScaledJoints( const idJointMat *joints, int numJoints, float scale ) {
+	idJointMat *scaled = (idJointMat *)R_FrameAlloc( numJoints * (int)sizeof( idJointMat ) );
+	for ( int i = 0; i < numJoints; i++ ) {
+		const float *src = joints[i].ToFloatPtr();
+		float *dst = scaled[i].ToFloatPtr();
+		for ( int k = 0; k < 12; k++ ) {
+			dst[k] = src[k] * scale;
+		}
+	}
+	return scaled;
 }
 
 idRenderModel *R_EntityDefDynamicModel( idRenderEntityLocal *def ) {
@@ -1296,14 +1326,32 @@ idRenderModel *R_EntityDefDynamicModel( idRenderEntityLocal *def ) {
 			R_ClearEntityDefDynamicModel( def );
 		}
 
-		// DUDE: Quake 4's hidden surfaces on a static model: a copy without them, kept while the
-		// mask and model stay (an unchanged dynamicModelFrameCount keeps the interactions)
-		if ( def->suppressSurfaceMask != 0 ) {
-			if ( def->cachedDynamicModel == NULL || def->maskedSource != model || def->maskedMask != def->suppressSurfaceMask ) {
+		// DUDE: Prey's moving entity deforms (ripple, pod, ripple centre; tr_preydeform.cpp): a copy
+		// of the model moved for this frame, made again every frame the entity is seen, its light
+		// interactions with it (an MD5's way)
+		if ( def->preyDeform != 0 && tr.viewDef != NULL ) {
+			if ( def->dynamicModel == NULL || def->dynamicModelFrameCount != tr.frameCount ) {
+				R_ClearEntityDefDynamicModel( def );
 				delete def->cachedDynamicModel;
-				def->cachedDynamicModel = R_MaskedStaticModel( model, def->suppressSurfaceMask );
+				def->cachedDynamicModel = R_PreyDeformedModel( model, def, tr.viewDef->renderView.time );
+				def->maskedSource = NULL;
+				def->dynamicModel = def->cachedDynamicModel;
+				def->dynamicModelFrameCount = tr.frameCount;
+			}
+			return def->dynamicModel;
+		}
+
+		// DUDE: Quake 4's hidden surfaces on a static model, Prey's scale deform: a copy without
+		// them / scaled, kept while the mask, scale and model stay (an unchanged
+		// dynamicModelFrameCount keeps the interactions)
+		if ( def->suppressSurfaceMask != 0 || def->deformScale != 1.0f ) {
+			if ( def->cachedDynamicModel == NULL || def->maskedSource != model || def->maskedMask != def->suppressSurfaceMask
+				|| def->maskedScale != def->deformScale ) {
+				delete def->cachedDynamicModel;
+				def->cachedDynamicModel = R_MaskedStaticModel( model, def->suppressSurfaceMask, def->deformScale );
 				def->maskedSource = model;
 				def->maskedMask = def->suppressSurfaceMask;
+				def->maskedScale = def->deformScale;
 				def->dynamicModelFrameCount = tr.frameCount;
 			}
 			def->dynamicModel = def->cachedDynamicModel;
@@ -1324,7 +1372,17 @@ idRenderModel *R_EntityDefDynamicModel( idRenderEntityLocal *def ) {
 
 		// instantiate the snapshot of the dynamic model, possibly reusing memory from the cached snapshot
 		r_instancingSurfaceMask = def->suppressSurfaceMask;
-		def->cachedDynamicModel = model->InstantiateDynamicModel( &def->parms, tr.viewDef, def->cachedDynamicModel );
+		if ( R_IsPreyBeamModel( model ) ) {
+			// DUDE: a Prey beam, drawn from the nodes its game hands over (Model_preybeam.cpp)
+			def->cachedDynamicModel = R_InstantiatePreyBeam( model, def, tr.viewDef, def->cachedDynamicModel );
+		} else if ( def->deformScale != 1.0f && def->parms.joints != NULL && def->parms.numJoints > 0 ) {
+			// DUDE: Prey's scale deform on an MD5 (R_ScaledJoints)
+			renderEntity_t scaled = def->parms;
+			scaled.joints = R_ScaledJoints( def->parms.joints, def->parms.numJoints, def->deformScale );
+			def->cachedDynamicModel = model->InstantiateDynamicModel( &scaled, tr.viewDef, def->cachedDynamicModel );
+		} else {
+			def->cachedDynamicModel = model->InstantiateDynamicModel( &def->parms, tr.viewDef, def->cachedDynamicModel );
+		}
 		r_instancingSurfaceMask = 0;
 
 		if ( def->cachedDynamicModel ) {

@@ -789,6 +789,25 @@ void idRenderWorldLocal::SetPortalSkyCamera( bool enable, const idVec3 &origin )
 
 /*
 =====================
+idRenderWorldLocal::SetPreyBeamNodes
+
+DUDE: see RenderWorld.h; Model_preybeam.cpp builds the ribbons from them.
+=====================
+*/
+void idRenderWorldLocal::SetPreyBeamNodes( qhandle_t entityHandle, const idVec3 *nodes, int count ) {
+	if ( entityHandle < 0 || entityHandle >= entityDefs.Num() || entityDefs[entityHandle] == NULL ) {
+		common->Printf( "SetPreyBeamNodes: no entity %d\n", entityHandle );
+		return;
+	}
+	idList<idVec3> &dest = entityDefs[entityHandle]->preyBeamNodes;
+	dest.SetNum( count > 0 && nodes != NULL ? count : 0, false );
+	for ( int i = 0; i < dest.Num(); i++ ) {
+		dest[i] = nodes[i];
+	}
+}
+
+/*
+=====================
 CheckAreaForPortalSky
 =====================
 */

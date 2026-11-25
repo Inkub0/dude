@@ -18,10 +18,17 @@ VARY(5) in vec3 var_TexViewVec;
 #include "parallax.glsl"
 #endif
 
+#ifdef DUDE_GENERIC_SCREEN
+VARY(6) in vec3 var_ScreenCoord;	// generic_screen: s, t, q of a "texgen screen" stage (generic.vert)
+#endif
+
 layout(location = 0) out vec4 fragColor;
 
 void main() {
 	vec2 uv = var_TexCoord;
+#ifdef DUDE_GENERIC_SCREEN
+	uv = var_ScreenCoord.xy / max( var_ScreenCoord.z, 1e-6 );
+#endif
 #ifdef DUDE_GENERIC_PARALLAX
 	if ( u_parallaxParms.x > 0.5 ) {
 		vec2 hDx = dFdx( var_TexBump ), hDy = dFdy( var_TexBump );

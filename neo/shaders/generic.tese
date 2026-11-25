@@ -32,6 +32,9 @@ VARY(4) in vec2 i_TexBump[];
 
 VARY(0) out vec2 var_TexCoord;
 VARY(1) out vec4 var_Color;
+#ifdef DUDE_GENERIC_SCREEN
+VARY(6) out vec3 var_ScreenCoord;	// generic_screen: from the displaced position, as generic.vert does it
+#endif
 
 void main() {
 	vec3 tc = gl_TessCoord;
@@ -55,4 +58,8 @@ void main() {
 	pos = dudeTessDisplace( pos, geoN, u_tessHeightMap, texBump, seam );
 
 	gl_Position = u_mvpMatrix * vec4( pos, 1.0 );
+#ifdef DUDE_GENERIC_SCREEN
+	vec4 stq = vec4( gl_Position.x, gl_Position.y, 0.0, gl_Position.w );
+	var_ScreenCoord = vec3( dot( stq, u_diffuseMatrixS ), dot( stq, u_diffuseMatrixT ), gl_Position.w );
+#endif
 }

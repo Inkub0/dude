@@ -39,6 +39,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "framework/Common.h"
 #include "framework/Session.h"
 #include "renderer/Material.h"
+#include "framework/GameTitle.h"
 #include "renderer/RenderWorld.h"
 #include "sys/sys_public.h"
 
@@ -119,6 +120,36 @@ static idVec4 cm_color;
 
 /*
 ================
+DUDE: Prey's content names, its bits 16 and up (renderer/Material.h PREY_CONTENTS_*), as its
+compiled .cm files write them ("forcefield,block_radiusdamage,shootable", "vehicleclip",
+"hunterclip" are in the shipped maps; the rest follow its enum). Doom 3's names, the first 14
+above, mean the same bits in Prey; the Quake 4 names after them are not Prey's.
+================
+*/
+static const int CM_SHARED_CONTENT_NAMES = 14;		// cm_contentsNameByIndex 1..14: Doom 3's
+static const struct {
+	const char *	name;
+	int				flag;
+} cm_preyContents[] = {
+	{ "forcefield",			PREY_CONTENTS_FORCEFIELD },
+	{ "spiritbridge",		PREY_CONTENTS_SPIRITBRIDGE },
+	{ "block_radiusdamage",	PREY_CONTENTS_BLOCK_RADIUSDAMAGE },
+	{ "shootable",			PREY_CONTENTS_SHOOTABLE },
+	{ "deathvolume",		PREY_CONTENTS_DEATHVOLUME },
+	{ "vehicleclip",		PREY_CONTENTS_VEHICLECLIP },
+	{ "owner_to_owner",		PREY_CONTENTS_OWNER_TO_OWNER },
+	{ "game_portal",		PREY_CONTENTS_GAME_PORTAL },
+	{ "shootablebyarrow",	PREY_CONTENTS_SHOOTABLEBYARROW },
+	{ "hunterclip",			PREY_CONTENTS_HUNTERCLIP },
+};
+static const int CM_NUM_PREY_CONTENTS = sizeof( cm_preyContents ) / sizeof( cm_preyContents[0] );
+
+static bool CM_PreyContents( void ) {
+	return GameTitle::Get().title == GAME_TITLE_PREY;
+}
+
+/*
+================
 idCollisionModelManagerLocal::ContentsFromString
 ================
 */
@@ -127,14 +158,23 @@ int idCollisionModelManagerLocal::ContentsFromString( const char *string ) const
 	idLexer src( string, idStr::Length( string ), "ContentsFromString" );
 	idToken token;
 
+	const bool prey = CM_PreyContents();
 	while( src.ReadToken( &token ) ) {
 		if ( token == "," ) {
 			continue;
 		}
-		for ( i = 1; cm_contentsNameByIndex[i] != NULL; i++ ) {
+		for ( i = 1; cm_contentsNameByIndex[i] != NULL && ( !prey || i <= CM_SHARED_CONTENT_NAMES ); i++ ) {
 			if ( token.Icmp( cm_contentsNameByIndex[i] ) == 0 ) {
 				contents |= cm_contentsFlagByIndex[i];
 				break;
+			}
+		}
+		if ( prey ) {
+			for ( i = 0; i < CM_NUM_PREY_CONTENTS; i++ ) {
+				if ( token.Icmp( cm_preyContents[i].name ) == 0 ) {
+					contents |= cm_preyContents[i].flag;
+					break;
+				}
 			}
 		}
 	}
@@ -153,12 +193,21 @@ const char *idCollisionModelManagerLocal::StringFromContents( const int contents
 
 	contentsString[0] = '\0';
 
-	for ( i = 1; cm_contentsFlagByIndex[i] != 0; i++ ) {
+	const bool prey = CM_PreyContents();
+	for ( i = 1; cm_contentsFlagByIndex[i] != 0 && ( !prey || i <= CM_SHARED_CONTENT_NAMES ); i++ ) {
 		if ( contents & cm_contentsFlagByIndex[i] ) {
 			if ( length != 0 ) {
 				length += idStr::snPrintf( contentsString + length, sizeof( contentsString ) - length, "," );
 			}
 			length += idStr::snPrintf( contentsString + length, sizeof( contentsString ) - length, "%s", cm_contentsNameByIndex[i] );
+		}
+	}
+	for ( i = 0; prey && i < CM_NUM_PREY_CONTENTS; i++ ) {
+		if ( contents & cm_preyContents[i].flag ) {
+			if ( length != 0 ) {
+				length += idStr::snPrintf( contentsString + length, sizeof( contentsString ) - length, "," );
+			}
+			length += idStr::snPrintf( contentsString + length, sizeof( contentsString ) - length, "%s", cm_preyContents[i].name );
 		}
 	}
 

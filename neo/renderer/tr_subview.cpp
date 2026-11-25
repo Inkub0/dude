@@ -30,6 +30,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "renderer/tr_local.h"
 #include "renderer/RenderWorld_local.h"
+#include "framework/GameTitle.h"
 #include "quake4/SettingsQ4.h"
 
 typedef struct {
@@ -151,6 +152,13 @@ bool R_PreciseCullSurface( const drawSurf_t *drawSurf, idBounds &ndcBounds ) {
 	// backface and frustum cull
 	R_GlobalPointToLocal( drawSurf->space->modelMatrix, tr.viewDef->renderView.vieworg, localView );
 
+	// DUDE: a Prey game portal (docs/prey-port.md 3.8 step 7) is not flat like a mirror: the small portal is a
+	// recess whose walls slant about 27 degrees off its axis, so from more than about 63 degrees off-axis one wall
+	// faces away. Doom 3's rule below drops the whole surface for one such triangle, which blacked the portal out
+	// at steep angles (retail most likely too); for a Prey portal only the walls facing away are left out, and it
+	// is culled only when none faces the eye (the user's choice, 2026-11-25: a fidelity note, 6.1).
+	const bool preyPortal = drawSurf->material != NULL && drawSurf->material->GetPreyDirectPortal() >= 0;
+
 	for ( i = 0; i < tri->numIndexes; i += 3 ) {
 		idVec3	dir, normal;
 		float	dot;
@@ -174,6 +182,9 @@ bool R_PreciseCullSurface( const drawSurf_t *drawSurf, idBounds &ndcBounds ) {
 
 			dot = normal * dir;
 			if ( dot >= 0.0f ) {
+				if ( preyPortal ) {
+					continue;
+				}
 				return true;
 			}
 		}
@@ -225,6 +236,7 @@ static viewDef_t *R_MirrorViewBySurface( drawSurf_t *drawSurf ) {
 	parms->isMirror = true;
 	parms->isPortalSkyView = false;	// DUDE: a mirror inside the sky room is not the sky
 	parms->drewPortalSky = false;
+	parms->preyPortalView = false;	// DUDE: a mirror seen through a Prey portal is not one
 
 	// create plane axis for the portal we are seeing
 	R_PlaneForSurface( drawSurf->geo, originalPlane );
@@ -264,6 +276,76 @@ static viewDef_t *R_MirrorViewBySurface( drawSurf_t *drawSurf ) {
 
 /*
 ========================
+R_PreyPortalViewBySurface
+
+DUDE: Prey's game portals (docs/prey-port.md 3.8 step 7). A surface whose material says
+"directPortal" shows the view from its entity's remoteRenderView - the portal's camera target,
+which the game (the null game for now) hands over - drawn straight into this view over the
+surface's scissor, as a mirror's is. Behaviour as openPREY reads it from the retail binary:
+- no view once the eye is farther from the portal's origin than the material's distance
+  expression says (below 0 never a view, 0 always one), nor with the eye behind the portal:
+  the plane through its origin along its axis 0, 16 units back for a top-level view (so walking
+  through it does not cut the view early), 4 units forward inside a subview;
+- the entity's origin and axis are the surface frame, the remote view turned half way round its
+  up axis the camera frame: what lies in front of the entrance maps behind the exit, and the
+  view looks out of it. That is a rotation, so the view keeps its parent's handedness (retail
+  clears isMirror here, which culls the wrong faces only for a portal seen in a mirror);
+- one clip plane through the exit facing the way it looks (what lies behind the exit does not
+  draw), and the flood starts at the exit.
+========================
+*/
+static viewDef_t *R_PreyPortalViewBySurface( drawSurf_t *drawSurf ) {
+	const idRenderEntityLocal *def = drawSurf->space->entityDef;
+	if ( def == NULL || def->parms.remoteRenderView == NULL || drawSurf->shaderRegisters == NULL ) {
+		return NULL;
+	}
+	const renderEntity_t &portal = def->parms;
+	const renderView_t &remote = *portal.remoteRenderView;
+	const idVec3 &eye = tr.viewDef->renderView.vieworg;
+
+	const int maxDistance = (int)drawSurf->shaderRegisters[ drawSurf->material->GetPreyDirectPortal() ];
+	if ( maxDistance < 0 || ( maxDistance > 0 && ( eye - portal.origin ).LengthSqr() > Square( (float)maxDistance ) ) ) {
+		return NULL;
+	}
+	const idVec3 planePoint = tr.viewDef->isSubview ? portal.origin + portal.axis[0] * 4.0f
+	                                                : portal.origin - portal.axis[0] * 16.0f;
+	if ( ( eye - planePoint ) * portal.axis[0] <= 0.0f ) {
+		return NULL;
+	}
+
+	viewDef_t *parms = (viewDef_t *)R_FrameAlloc( sizeof( *parms ) );
+	*parms = *tr.viewDef;
+	parms->renderView.viewID = 0;	// as for mirrors: no view weapons, player bodies show
+	parms->isSubview = true;
+	parms->isMirror = false;		// R_GenerateSurfaceSubview xors in the parent's
+	parms->isPortalSkyView = false;
+	parms->drewPortalSky = false;
+	parms->preyPortalView = true;
+
+	orientation_t surface, camera;
+	surface.origin = portal.origin;
+	surface.axis = portal.axis;
+	camera.origin = remote.vieworg;
+	camera.axis[0] = -remote.viewaxis[0];
+	camera.axis[1] = -remote.viewaxis[1];
+	camera.axis[2] = remote.viewaxis[2];
+
+	R_MirrorPoint( eye, &surface, &camera, parms->renderView.vieworg );
+	R_MirrorVector( tr.viewDef->renderView.viewaxis[0], &surface, &camera, parms->renderView.viewaxis[0] );
+	R_MirrorVector( tr.viewDef->renderView.viewaxis[1], &surface, &camera, parms->renderView.viewaxis[1] );
+	R_MirrorVector( tr.viewDef->renderView.viewaxis[2], &surface, &camera, parms->renderView.viewaxis[2] );
+
+	parms->initialViewAreaOrigin = remote.vieworg;
+
+	parms->numClipPlanes = 1;
+	parms->clipPlanes[0].SetNormal( remote.viewaxis[0] );
+	parms->clipPlanes[0].FitThroughPoint( remote.vieworg );
+
+	return parms;
+}
+
+/*
+========================
 R_XrayViewBySurface
 ========================
 */
@@ -280,6 +362,7 @@ static viewDef_t *R_XrayViewBySurface( drawSurf_t *drawSurf ) {
 	parms->isXraySubview = true;
 	parms->isPortalSkyView = false;
 	parms->drewPortalSky = false;
+	parms->preyPortalView = false;	// DUDE: only a Prey portal's own view clips obliquely
 
 	return parms;
 }
@@ -310,6 +393,7 @@ static void R_RemoteRender( drawSurf_t *surf, textureStage_t *stage ) {
 	parms->isMirror = false;
 	parms->isPortalSkyView = false;
 	parms->drewPortalSky = false;
+	parms->preyPortalView = false;	// DUDE: only a Prey portal's own view clips obliquely
 
 	parms->renderView = *surf->space->entityDef->parms.remoteRenderView;
 	parms->renderView.viewID = 0;	// clear to allow player bodies to show up, and suppress view weapons
@@ -550,8 +634,12 @@ bool	R_GenerateSurfaceSubview( drawSurf_t *drawSurf ) {
 		return true;
 	}
 
-	// issue a new view command
-	parms = R_MirrorViewBySurface( drawSurf );
+	// issue a new view command: Prey's game portal (DUDE) or a mirror
+	if ( shader->GetPreyDirectPortal() >= 0 ) {
+		parms = R_PreyPortalViewBySurface( drawSurf );
+	} else {
+		parms = R_MirrorViewBySurface( drawSurf );
+	}
 	if ( !parms ) {
 		return false;
 	}
@@ -652,18 +740,29 @@ bool R_GenerateSubViews( void ) {
 
 	subviews = false;
 
-	// scan the surfaces until we either find a subview, or determine
-	// there are no more subview surfaces.
-	for ( i = 0 ; i < tr.viewDef->numDrawSurfs ; i++ ) {
-		drawSurf = tr.viewDef->drawSurfs[i];
-		shader = drawSurf->material;
+	// DUDE: Prey makes the render-map subviews (remote screens, mirror and xray render maps)
+	// before the direct ones (game portals, mirrors), its retail order (openPREY's reading,
+	// docs/prey-port.md 3.8 step 7): a render map is drawn in the window's bottom-left corner
+	// before it is captured, over whatever a direct view drew there. Doom 3 and Quake 4 keep one
+	// walk in sort order (where SS_SUBVIEW comes first).
+	const bool preyOrder = GameTitle::Get().title == GAME_TITLE_PREY;
+	for ( int pass = 0 ; pass < ( preyOrder ? 2 : 1 ) ; pass++ ) {
+		// scan the surfaces until we either find a subview, or determine
+		// there are no more subview surfaces.
+		for ( i = 0 ; i < tr.viewDef->numDrawSurfs ; i++ ) {
+			drawSurf = tr.viewDef->drawSurfs[i];
+			shader = drawSurf->material;
 
-		if ( !shader || !shader->HasSubview() ) {
-			continue;
-		}
+			if ( !shader || !shader->HasSubview() ) {
+				continue;
+			}
+			if ( preyOrder && ( shader->GetSort() == SS_SUBVIEW ) != ( pass == 1 ) ) {
+				continue;
+			}
 
-		if ( R_GenerateSurfaceSubview( drawSurf ) ) {
-			subviews = true;
+			if ( R_GenerateSurfaceSubview( drawSurf ) ) {
+				subviews = true;
+			}
 		}
 	}
 

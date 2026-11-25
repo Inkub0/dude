@@ -53,6 +53,14 @@ If you have questions concerning this license or the applicable additional terms
 #include "framework/LoadTiming.h"
 
 #include "cm/CollisionModel_local.h"
+#include "framework/GameTitle.h"
+
+// DUDE: the content bits a collision model drops (the area portal and no-CSG bits, which only
+// dmap and the editor use) - in Prey's numbering for Prey, whose materials carry its own
+// (renderer/Material.h PREY_CONTENTS_*)
+static int CM_RemoveUtilMask( void ) {
+	return GameTitle::Get().title == GAME_TITLE_PREY ? (int)PREY_CONTENTS_REMOVE_UTIL : (int)CONTENTS_REMOVE_UTIL;
+}
 
 idCollisionModelManagerLocal	collisionModelManagerLocal;
 idCollisionModelManager *		collisionModelManager = &collisionModelManagerLocal;
@@ -2763,7 +2771,7 @@ void idCollisionModelManagerLocal::ConvertPatch( cm_model_t *model, const idMapP
 	idSurface_Patch *cp;
 
 	material = declManager->FindMaterial( patch->GetMaterial() );
-	if ( !( material->GetContentFlags() & CONTENTS_REMOVE_UTIL ) ) {
+	if ( !( material->GetContentFlags() & CM_RemoveUtilMask() ) ) {
 		return;
 	}
 
@@ -2806,7 +2814,7 @@ void idCollisionModelManagerLocal::ConvertBrushSides( cm_model_t *model, const i
 	for ( i = 0; i < mapBrush->GetNumSides(); i++ ) {
 		mapSide = mapBrush->GetSide(i);
 		material = declManager->FindMaterial( mapSide->GetMaterial() );
-		if ( !( material->GetContentFlags() & CONTENTS_REMOVE_UTIL ) ) {
+		if ( !( material->GetContentFlags() & CM_RemoveUtilMask() ) ) {
 			continue;
 		}
 		w.BaseForPlane( -planes[i] );
@@ -2852,7 +2860,7 @@ void idCollisionModelManagerLocal::ConvertBrush( cm_model_t *model, const idMapB
 	for ( i = 0; i < mapBrush->GetNumSides() - 1; i++ ) {
 		mapSide = mapBrush->GetSide(i);
 		material = declManager->FindMaterial( mapSide->GetMaterial() );
-		contents |= ( material->GetContentFlags() & CONTENTS_REMOVE_UTIL );
+		contents |= ( material->GetContentFlags() & CM_RemoveUtilMask() );
 		w.BaseForPlane( -planes[i] );
 		for ( j = 0; j < mapBrush->GetNumSides() && w.GetNumPoints(); j++ ) {
 			if ( i == j ) {
@@ -3163,7 +3171,7 @@ cm_model_t *idCollisionModelManagerLocal::LoadRenderModel( const char *fileName 
 	for ( i = 0; i < renderModel->NumSurfaces(); i++ ) {
 		surf = renderModel->Surface( i );
 		// if this surface has no contents
-		if ( ! ( surf->shader->GetContentFlags() & CONTENTS_REMOVE_UTIL ) ) {
+		if ( ! ( surf->shader->GetContentFlags() & CM_RemoveUtilMask() ) ) {
 			continue;
 		}
 		// if the model has a collision surface and this surface is not a collision surface
@@ -3189,7 +3197,7 @@ cm_model_t *idCollisionModelManagerLocal::LoadRenderModel( const char *fileName 
 	for ( i = 0; i < renderModel->NumSurfaces(); i++ ) {
 		surf = renderModel->Surface( i );
 		// if this surface has no contents
-		if ( ! ( surf->shader->GetContentFlags() & CONTENTS_REMOVE_UTIL ) ) {
+		if ( ! ( surf->shader->GetContentFlags() & CM_RemoveUtilMask() ) ) {
 			continue;
 		}
 		// if the model has a collision surface and this surface is not a collision surface

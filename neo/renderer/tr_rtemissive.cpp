@@ -877,7 +877,7 @@ static int R_RtEmissiveGatherEntity( const idRenderWorldLocal *world, int i, flo
 	}
 	const idRenderModel *model = def->parms.hModel;
 	float modelMatrix[16];
-	R_AxisToModelMatrix( def->parms.axis, def->parms.origin, modelMatrix );
+	R_EntityStaticModelMatrix( def, modelMatrix );	// DUDE: with Prey's scale deform
 	const int groupFirstTri = s_rtEmissiveTris.Num(), groupFirstLocal = s_rtEmissiveLocalVerts.Num(), groupFirstLabel = s_rtEmissiveLabels.Num();
 	for ( int s = 0; s < model->NumSurfaces(); s++ ) {
 		const modelSurface_t *surf = model->Surface( s );
@@ -1312,7 +1312,7 @@ static bool R_RtEmissiveRegatherGroup( rtEmissiveGroup_t &g, const idRenderEntit
 	scratchCensus.SetNum( 0, false );
 	const float scale = R_RtEmissiveScale();
 	float modelMatrix[16];
-	R_AxisToModelMatrix( def->parms.axis, def->parms.origin, modelMatrix );
+	R_EntityStaticModelMatrix( def, modelMatrix );	// DUDE: with Prey's scale deform
 	int overflow = 0;
 	const idRenderModel *model = def->parms.hModel;
 	for ( int s = 0; s < model->NumSurfaces(); s++ ) {
@@ -1439,7 +1439,7 @@ static void R_RtEmissiveRefreshMoversBody( const idRenderWorldLocal *world, rhi:
 			continue;														// positions are re-baked by the regather
 		}
 		float mm[16];
-		R_AxisToModelMatrix( def->parms.axis, def->parms.origin, mm );
+		R_EntityStaticModelMatrix( def, mm );	// DUDE: with Prey's scale deform
 		if ( memcmp( mm, g.lastMatrix, sizeof( mm ) ) == 0 ) {
 			continue;
 		}

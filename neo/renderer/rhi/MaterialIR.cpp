@@ -171,6 +171,19 @@ static bool IR_ParticleNameLooksLikeSmoke( const idMaterial *material ) {
 	return false;
 }
 
+// DUDE: a "texgen screen" stage (TG_SCREEN) that draws its own image rather than one the engine
+// captures or renders this frame (_currentRender, a subview's render map, ...). See the stage loop.
+static bool IR_ScreenMapStage( const shaderStage_t *stage ) {
+	const textureStage_t &ts = stage->texture;
+	if ( ts.texgen != TG_SCREEN || ts.dynamic != DI_STATIC || ts.image == NULL ) {
+		return false;
+	}
+	const idImage *img = ts.image;
+	return img != globalImages->currentRenderImage && img != globalImages->portalSkyImage
+		&& img != globalImages->currentDepthImage && img != globalImages->scratchImage
+		&& img != globalImages->scratchImage2 && img != globalImages->accumImage;
+}
+
 static MaterialIR *IR_Build( const idMaterial *material ) {
 	MaterialIR *ir = new MaterialIR;
 	ir->material = material;
@@ -264,6 +277,19 @@ static MaterialIR *IR_Build( const idMaterial *material ) {
 					// degrade, don't crash: draw as a plain generic stage
 					common->Printf( "GL3 IR: %s: stage %d custom ARB degraded to generic\n", material->GetName(), i );
 				}
+			}
+		} else if ( IR_ScreenMapStage( stage ) ) {
+			// DUDE (docs/prey-port.md 3.8 step 6): a "texgen screen" stage drawing its own image - Prey's spirit
+			// glow on the liquid Jen and grandfather, the shuttle cockpit's growth, the bow vision (Doom 3, RoE and
+			// Quake 4 ship none). Doom 3's fixed-function texgen projected that image from clip space through the
+			// stage texture matrix; generic_screen does the same inside the generic stage path, so the stage keeps
+			// its colour, blend, alpha test, depth and the body's tessellation. The portal-sky program below
+			// samples _currentRender at the far plane instead: right only for _currentRender.
+			s.program = GetRHI()->LoadShader( "generic_screen" );
+			s.texgen = TG_SCREEN;
+			if ( !s.program ) {
+				s.kind = SK_SKIP;
+				common->Printf( "GL3 IR: %s: stage %d skipped (screen texgen, no generic_screen program)\n", material->GetName(), i );
 			}
 		} else if ( stage->texture.texgen != TG_EXPLICIT ) {
 			// fixed-function texgens: each maps to a dedicated program the

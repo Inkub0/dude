@@ -238,6 +238,10 @@ bool idDeclBeam::Parse( const char *text, const int textLength ) {
 		src.Warning( "beam '%s': numBeams says %d, %d beam blocks follow", GetName(), numBeams, beam );
 		numBeams = beam;
 	}
+	if ( numNodes < 2 || numNodes > BEAM_MAX_NODES ) {
+		src.Warning( "beam '%s': numNodes %d, kept within 2..%d", GetName(), numNodes, BEAM_MAX_NODES );
+		numNodes = idMath::ClampInt( 2, BEAM_MAX_NODES, numNodes );
+	}
 	if ( src.HadError() ) {
 		MakeDefault();
 		return false;

@@ -32,6 +32,13 @@ VARY(4) out vec2 var_TexBump;
 // RB_RHI_StageParallax) and this the view vector in tangent space, built as interaction.vert builds it
 VARY(5) out vec3 var_TexViewVec;
 #endif
+#ifdef DUDE_GENERIC_SCREEN
+// generic_screen.vert: a "texgen screen" stage drawing its own image (Prey: the spirit glow on the liquid Jen and
+// grandfather, the shuttle cockpit's growth, the bow vision). Doom 3's fixed-function texgen (draw_common.cpp
+// RB_PrepareStageTexturing, TG_SCREEN) takes s, t, q from the clip-space position and runs them through the stage
+// texture matrix; the divide by q happens per fragment (generic.frag), as the projective lookup did.
+VARY(6) out vec3 var_ScreenCoord;	// s, t, q
+#endif
 
 void main() {
 	var_ModelPos = attr_Position.xyz;
@@ -50,4 +57,8 @@ void main() {
 #endif
 
 	gl_Position = u_mvpMatrix * attr_Position;
+#ifdef DUDE_GENERIC_SCREEN
+	vec4 stq = vec4( gl_Position.x, gl_Position.y, 0.0, gl_Position.w );
+	var_ScreenCoord = vec3( dot( stq, u_diffuseMatrixS ), dot( stq, u_diffuseMatrixT ), gl_Position.w );
+#endif
 }

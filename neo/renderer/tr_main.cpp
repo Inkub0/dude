@@ -40,6 +40,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "renderer/ModelManager.h"
 #include "renderer/VertexCache.h"		// R3.5 r_rtAnimBlasTest: index-buffer handle from tri->indexCache
 #include "framework/DeclSkin.h"			// rtEmissiveProbe: the skin name
+#include "framework/GameTitle.h"		// R_EntityDeformScale: Prey only
 
 #include "renderer/tr_local.h"
 #include "renderer/rhi/RHI.h"
@@ -471,6 +472,66 @@ void R_AxisToModelMatrix( const idMat3 &axis, const idVec3 &origin, float modelM
 	modelMatrix[15] = 1;
 }
 
+/*
+=================
+R_EntityDeformScale
+
+DUDE: Prey (2006) scales an entity through its shader parms: shaderParm 9 (SHADERPARM_ANY_DEFORM
+in its SDK) = 1 (DEFORMTYPE_SCALE), shaderParm 10 = the scale, from the "scale" spawn key or the
+game's SetDeformation; 0 turns it off (its game_mine.cpp). Prey's engine applies it, its SDK
+scales only an actor's bounds (idAnimator::GetBounds). DUDE scales static meshes and MD5s about
+the model origin; Prey also gives beams, sprites and MD3s parms 8-11 of their own, so those keep
+them. 1 for every other title.
+=================
+*/
+float R_EntityDeformScale( const renderEntity_t *parms ) {
+	if ( GameTitle::Get().title != GAME_TITLE_PREY || parms->hModel == NULL ) {
+		return 1.0f;
+	}
+	if ( (int)parms->shaderParms[ 9 ] != 1 ) {
+		return 1.0f;
+	}
+	const float scale = parms->shaderParms[ 10 ];
+	if ( !( scale > 0.0f ) || scale == 1.0f ) {
+		return 1.0f;
+	}
+	if ( parms->hModel->IsDynamicModel() != DM_STATIC && parms->hModel->NumJoints() <= 0 ) {
+		return 1.0f;
+	}
+	return scale;
+}
+
+/*
+=================
+R_EntityStaticModelMatrix
+
+An entity's model matrix with its deform scale, for passes that use the shared static model (ray
+tracing: one BLAS per model, the scale in the instance) instead of the scaled copy the raster
+draws. A dynamic model's snapshot is already scaled, so it keeps the plain matrix.
+=================
+*/
+void R_EntityStaticModelMatrix( const idRenderEntityLocal *def, float modelMatrix[16] ) {
+	R_AxisToModelMatrix( def->parms.axis, def->parms.origin, modelMatrix );
+	const float scale = def->deformScale;
+	if ( scale != 1.0f && def->parms.hModel != NULL && def->parms.hModel->IsDynamicModel() == DM_STATIC ) {
+		for ( int c = 0; c < 3; c++ ) {
+			modelMatrix[ c * 4 + 0 ] *= scale;
+			modelMatrix[ c * 4 + 1 ] *= scale;
+			modelMatrix[ c * 4 + 2 ] *= scale;
+		}
+	}
+}
+
+
+// the same scale on a box in the static model's space (ray tracing's perforated-caster boxes)
+static idBounds R_EntityStaticModelBounds( const idRenderEntityLocal *def, const idBounds &bounds ) {
+	idBounds scaled = bounds;
+	if ( def->deformScale != 1.0f && def->parms.hModel != NULL && def->parms.hModel->IsDynamicModel() == DM_STATIC ) {
+		scaled[0] *= def->deformScale;
+		scaled[1] *= def->deformScale;
+	}
+	return scaled;
+}
 
 // FIXME: these assume no skewing or scaling transforms
 
@@ -1421,7 +1482,7 @@ static void R_RtGatherEntities( const idRenderWorldLocal *world, float *&pos, in
 		}
 		rtModelInst_t &in = insts[numInsts++];
 		in.slice = slice;
-		R_AxisToModelMatrix( def->parms.axis, def->parms.origin, in.mat );
+		R_EntityStaticModelMatrix( def, in.mat );	// DUDE: with Prey's scale deform
 	}
 	Mem_Free16( (void *)unique );
 }
@@ -1720,7 +1781,7 @@ static void R_RtRefreshInstances( const idRenderWorldLocal *world, rhi::RHI *r )
 				if ( wantPerf && u < s_rtModelPerfBounds.Num() && !s_rtModelPerfBounds[u].IsCleared() ) {
 					// this prop has casting perforated surfaces (a see-through floor): their box, in this entity's pose
 					idBounds wb;
-					wb.FromTransformedBounds( s_rtModelPerfBounds[u], def->parms.origin, def->parms.axis );
+					wb.FromTransformedBounds( R_EntityStaticModelBounds( def, s_rtModelPerfBounds[u] ), def->parms.origin, def->parms.axis );
 					s_rtPerfFrameBounds.Append( wb );
 				}
 				break;
@@ -1756,7 +1817,7 @@ static void R_RtRefreshInstances( const idRenderWorldLocal *world, rhi::RHI *r )
 			continue;						// still nothing (build failed / >64 surfaces): skip
 		}
 		float mm[16];
-		R_AxisToModelMatrix( def->parms.axis, def->parms.origin, mm );
+		R_EntityStaticModelMatrix( def, mm );	// DUDE: with Prey's scale deform
 		rhi::RHI::RtInstance &in = inst[n++];
 		memset( &in, 0, sizeof( in ) );
 		for ( int row = 0; row < 3; row++ ) {
@@ -1789,7 +1850,7 @@ static void R_RtRefreshInstances( const idRenderWorldLocal *world, rhi::RHI *r )
 				if ( s_rtPerfModelBlas[u].model == def->parms.hModel ) {
 					blas = s_rtPerfModelBlas[u].blas;
 					idBounds wb;
-					wb.FromTransformedBounds( s_rtPerfModelBounds[u], def->parms.origin, def->parms.axis );
+					wb.FromTransformedBounds( R_EntityStaticModelBounds( def, s_rtPerfModelBounds[u] ), def->parms.origin, def->parms.axis );
 					s_rtPerfFrameBounds.Append( wb );
 					break;
 				}
@@ -1798,7 +1859,7 @@ static void R_RtRefreshInstances( const idRenderWorldLocal *world, rhi::RHI *r )
 				continue;
 			}
 			float mm[16];
-			R_AxisToModelMatrix( def->parms.axis, def->parms.origin, mm );
+			R_EntityStaticModelMatrix( def, mm );	// DUDE: with Prey's scale deform
 			rhi::RHI::RtInstance &in = inst[n++];
 			memset( &in, 0, sizeof( in ) );
 			for ( int row = 0; row < 3; row++ ) {
@@ -4048,6 +4109,8 @@ R_SetupProjection
 This uses the "infinite far z" trick
 ===============
 */
+static void R_PreyPortalObliqueNearPlane( viewDef_t *viewDef );
+
 void R_SetupProjection( viewDef_t * viewDef ) {
 	float	xmin, xmax, ymin, ymax;
 	float	width, height;
@@ -4143,6 +4206,11 @@ void R_SetupProjection( viewDef_t * viewDef ) {
 	viewDef->projectionMatrix[11] = -1;
 	viewDef->projectionMatrix[15] = 0;
 
+	// DUDE: a Prey game portal's view cuts what lies behind its exit in every pass
+	if ( viewDef->preyPortalView ) {
+		R_PreyPortalObliqueNearPlane( viewDef );
+	}
+
 	// Un-jittered copy for the temporal consumers (docs/fsr-temporal-pipeline.md A1/B).
 	// Only the frustum-shear terms [8]/[9] carry the jitter (this frustum is symmetric, so
 	// they are 0 un-jittered); everything else is jitter-independent. Subtracting the jitter
@@ -4151,6 +4219,60 @@ void R_SetupProjection( viewDef_t * viewDef ) {
 	memcpy( viewDef->unjitteredProjectionMatrix, viewDef->projectionMatrix, sizeof( viewDef->projectionMatrix ) );
 	viewDef->unjitteredProjectionMatrix[8] = ( ( xmax - jitterx ) + ( xmin - jitterx ) ) / width;
 	viewDef->unjitteredProjectionMatrix[9] = ( ( ymax - jittery ) + ( ymin - jittery ) ) / height;
+}
+
+/*
+=================
+R_PreyPortalObliqueNearPlane
+
+DUDE: a Prey game portal's view (R_PreyPortalViewBySurface) sees the exit's room from a camera
+set behind the exit, as far behind it as the eye is in front of the entrance, and has one clip
+plane through the exit. Doom 3 (and so Prey's renderer) clipped only the depth fill with it: the
+opaque surfaces behind the exit fail their depth-equal lit passes, but the blended ones - light
+shafts, glows, dust, glass - draw over the whole view, and the HDR target's boost of additive
+stages turned that into a white wash once the camera had passed a room's light shafts
+(feedingtowera). Here the plane becomes the projection's near plane (an oblique frustum, Eric
+Lengyel's technique), so every pass cuts what lies behind the exit. Only the depth row changes:
+screen positions, light scissors and culling are untouched. The far plane stays at infinity
+(the frustum's farthest corner is a direction there), scaled by 0.999 as the ordinary
+projection's is. A camera already in front of the exit - an eye up to 16 units behind the
+entrance, which the portal's facing gate still admits - keeps the ordinary projection.
+=================
+*/
+static void R_PreyPortalObliqueNearPlane( viewDef_t *viewDef ) {
+	if ( viewDef->numClipPlanes <= 0 ) {
+		return;
+	}
+	// the plane in eye space: the view matrix is a rotation and a translation
+	const float *mv = viewDef->worldSpace.modelViewMatrix;
+	const idPlane &world = viewDef->clipPlanes[0];
+	const idVec3 onPlane = world.Normal() * -world[3];
+	float eye[4];
+	float pointDot = 0.0f;
+	for ( int row = 0; row < 3; row++ ) {
+		eye[row] = mv[0 * 4 + row] * world[0] + mv[1 * 4 + row] * world[1] + mv[2 * 4 + row] * world[2];
+		const float p = mv[0 * 4 + row] * onPlane[0] + mv[1 * 4 + row] * onPlane[1] + mv[2 * 4 + row] * onPlane[2] + mv[3 * 4 + row];
+		pointDot += eye[row] * p;
+	}
+	eye[3] = -pointDot;
+	if ( eye[3] >= -0.01f ) {
+		return;		// the camera is on the kept side: no near plane can do it
+	}
+
+	float *m = viewDef->projectionMatrix;
+	// the eye-space direction of the frustum corner on the plane's kept side
+	const idVec3 corner( ( ( eye[0] >= 0.0f ? 1.0f : -1.0f ) + m[8] ) / m[0],
+						 ( ( eye[1] >= 0.0f ? 1.0f : -1.0f ) + m[9] ) / m[5],
+						 -1.0f );
+	const float cornerDot = eye[0] * corner.x + eye[1] * corner.y + eye[2] * corner.z;
+	if ( cornerDot <= 1e-6f ) {
+		return;		// nothing in the frustum is on the kept side
+	}
+	const float scale = 0.999f * 2.0f / cornerDot;
+	m[2] = eye[0] * scale;
+	m[6] = eye[1] * scale;
+	m[10] = eye[2] * scale + 1.0f;
+	m[14] = eye[3] * scale;
 }
 
 /*

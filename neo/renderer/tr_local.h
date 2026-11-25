@@ -310,6 +310,22 @@ public:
 	int						suppressSurfaceMask;
 	const idRenderModel *	maskedSource;			// the static model cachedDynamicModel is a masked copy of
 	int						maskedMask;				// and the mask it left out
+	float					maskedScale;			// and the deformScale it was made with
+
+	// DUDE: Prey's DEFORMTYPE_SCALE (R_EntityDeformScale), set by UpdateEntityDef; 1 = none. A static
+	// model is drawn through a copy scaled once (R_EntityDefDynamicModel) and ray traced with the scale
+	// in its instance matrix (R_EntityStaticModelMatrix); an MD5's joint palette is scaled before it
+	// is skinned, so the CPU and GPU skinners both pose the scaled mesh.
+	float					deformScale;
+
+	// DUDE: a Prey beam's nodes (idRenderWorld::SetPreyBeamNodes), what Model_preybeam.cpp builds
+	// the ribbons from; empty for every other entity
+	idList<idVec3>			preyBeamNodes;
+
+	// DUDE: Prey's moving deform on a static model (R_EntityMovingDeform: 4 ripple, 14 ripple centre,
+	// 16 pod; 0 = none), set by UpdateEntityDef; R_EntityDefDynamicModel draws it through a copy of
+	// the model moved every frame (tr_preydeform.cpp)
+	int						preyDeform;
 };
 
 
@@ -442,6 +458,9 @@ typedef struct viewDef_s {
 	// clears the frame colour; the view that drew it composites _portalSky behind its world.
 	bool				isPortalSkyView;
 	bool				drewPortalSky;
+	// DUDE: a Prey game portal's view (R_PreyPortalViewBySurface): its clip plane becomes the
+	// projection's near plane (R_SetupProjection), so every pass cuts what lies behind the exit
+	bool				preyPortalView;
 	bool				seesSkyArea;			// DUDE: this view's portal flood reached an area that shows the portal sky
 	portalFade_t *		portalFades;			// DUDE: Quake 4 portal fades this view's flood found
 	// DUDE: this world view covers the whole window -- THE primary scene view. Set once by
@@ -1433,6 +1452,11 @@ extern idCVar r_decalMatte;				// translucent non-blood decals lose specular + c
 // sheen multiplier for a material's specular interaction and texgen-reflect stage (1 = not a decal)
 float R_DecalSheenScale( const idMaterial *material );
 extern idCVar r_decalLitHighlights;		// decals' painted-on "_add" highlights scaled by the wall's light (0 = as authored)
+extern idCVar r_preyLitFoliage;			// Prey: its unlit hand-tinted bushes drawn as lit, shadow-casting cutouts (0 = as authored)
+bool R_PreyFoliageCandidate( const idMaterial *material );	// one of Prey's bush materials, lit or not (Material.cpp)
+bool R_PreyFoliageLit( const idMaterial *material );		// ... drawn lit: its surfaces take the ground's normal
+int R_ReparsePreyFoliageMaterials( void );			// re-parses them (the reloadPreyFoliage command, ModelManager.cpp)
+void R_PreyFoliageUpNormals( srfTriangles_t *tri );		// the ground's normal, straight up, on every vertex (Model.cpp)
 // an additive decal stage that fakes a highlight (see r_decalLitHighlights), not a glow
 bool R_DecalLitHighlightStage( const idMaterial *material, const shaderStage_t *stage );
 
@@ -1796,6 +1820,13 @@ bool R_GpuCullLiveActive( void );					// true only for the armed view this secon
 void R_GpuCull_RecordCandidate( const idBounds &bounds, const float modelMatrix[16], int numIndexes, bool culled );
 
 void R_AxisToModelMatrix( const idMat3 &axis, const idVec3 &origin, float modelMatrix[16] );
+float R_EntityDeformScale( const renderEntity_t *parms );		// DUDE: Prey's scale deform, 1 = none
+// DUDE: Prey's moving entity deforms (tr_preydeform.cpp): the type (0 = none), how far it moves a
+// vertex at most, and the model moved for a time in ms
+int R_EntityMovingDeform( const renderEntity_t *parms );
+float R_EntityMovingDeformReach( const renderEntity_t *parms );
+idRenderModel *R_PreyDeformedModel( const idRenderModel *source, const idRenderEntityLocal *def, int timeMs );
+void R_EntityStaticModelMatrix( const idRenderEntityLocal *def, float modelMatrix[16] );	// with that scale (ray tracing)
 
 // note that many of these assume a normalized matrix, and will not work with scaled axis
 void R_GlobalPointToLocal( const float modelMatrix[16], const idVec3 &in, idVec3 &out );
@@ -1909,6 +1940,9 @@ void R_FreeLightDefDerivedData( idRenderLightLocal *light );
 void R_CheckForEntityDefsUsingModel( idRenderModel *model );
 
 void R_ClearEntityDefDynamicModel( idRenderEntityLocal *def );
+// DUDE: Prey's beam models (Model_preybeam.cpp): whether a model is one, and its ribbons for an entity
+bool R_IsPreyBeamModel( const idRenderModel *model );
+idRenderModel *R_InstantiatePreyBeam( idRenderModel *model, const idRenderEntityLocal *def, const viewDef_t *view, idRenderModel *cachedModel );
 void R_FreeEntityDefDerivedData( idRenderEntityLocal *def, bool keepDecals, bool keepCachedDynamicModel );
 void R_FreeEntityDefCachedDynamicModel( idRenderEntityLocal *def );
 void R_FreeEntityDefDecals( idRenderEntityLocal *def );

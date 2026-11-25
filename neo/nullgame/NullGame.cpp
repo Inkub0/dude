@@ -432,7 +432,10 @@ idNullGame::FindPortalSky
 
 RoE: an idPortalSky (info_portalSky) without "triggered" makes itself the sky after it
 spawns, so the last such one wins. Quake 4: a single rvCameraPortalSky
-(func_camera_portalsky).
+(func_camera_portalsky). Prey: a func_skybox_portal (hhSkybox) brush shows the view from its
+"cameraTarget" entity; its surfaces draw the captured sky (Material.cpp, skyboxPortal). A map's
+skybox portals nearly always share one target; retail renders the first one a view sees, here
+the first that is not hidden.
 ================
 */
 void idNullGame::FindPortalSky( const idMapFile &mapFile ) {
@@ -452,6 +455,17 @@ void idNullGame::FindPortalSky( const idMapFile &mapFile ) {
 		if ( roe || idStr::Icmp( spawnclass, "rvCameraPortalSky" ) == 0 ) {
 			hasPortalSky = true;
 			portalSkyOrigin = epairs.GetVector( "origin" );
+		}
+		if ( idStr::Icmp( spawnclass, "hhSkybox" ) == 0 && !hasPortalSky && !epairs.GetBool( "hide" ) ) {
+			const char *targetName = epairs.GetString( "cameraTarget" );
+			for ( int t = 1; t < mapFile.GetNumEntities() && targetName[0] != '\0'; t++ ) {
+				const idDict &target = mapFile.GetEntity( t )->epairs;
+				if ( idStr::Icmp( target.GetString( "name" ), targetName ) == 0 ) {
+					hasPortalSky = true;
+					portalSkyOrigin = target.GetVector( "origin" );
+					break;
+				}
+			}
 		}
 	}
 	if ( hasPortalSky ) {
@@ -545,6 +559,8 @@ gameReturn_t idNullGame::RunFrame( const usercmd_t *clientCmds ) {
 	if ( soundWorld != NULL ) {
 		soundWorld->PlaceListener( viewOrigin, ViewAxis(), NULLGAME_LISTENER_ID, gameTime, "" );
 	}
+
+	NullGameDressing::Think( renderWorld, gameTime );		// Prey's beams
 
 	return EmptyReturn();
 }

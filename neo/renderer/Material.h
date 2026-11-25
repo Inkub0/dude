@@ -81,7 +81,11 @@ typedef enum {
 	DFRM_EYEBALL,
 	DFRM_PARTICLE,
 	DFRM_PARTICLE2,
-	DFRM_TURB
+	DFRM_TURB,
+	// DUDE: Prey (2006), appended (tr_deform.cpp)
+	DFRM_CORONA,
+	DFRM_JITTER,
+	DFRM_BEAM
 } deform_t;
 
 typedef enum {
@@ -341,6 +345,26 @@ typedef enum {
 	CONTENTS_REMOVE_UTIL		= ~(CONTENTS_AREAPORTAL|CONTENTS_NOCSG)
 } contentsFlags_t;
 
+// DUDE: Prey (2006) numbers its content bits from 16 up its own way (its SDK's Material.h; bits 0-15
+// are Doom 3's). Its compiled .cm / .aas data and its game library use these, so a Prey material and
+// Prey's collision data carry them (docs/prey-port.md 3.8 step 9); the names above stay Doom 3's and
+// Quake 4's.
+enum {
+	PREY_CONTENTS_FORCEFIELD			= BIT(16),	// force field: solid to all but the spirit
+	PREY_CONTENTS_SPIRITBRIDGE			= BIT(17),	// solid only to the spirit
+	PREY_CONTENTS_AREAPORTAL			= BIT(18),
+	PREY_CONTENTS_NOCSG					= BIT(19),
+	PREY_CONTENTS_BLOCK_RADIUSDAMAGE	= BIT(20),
+	PREY_CONTENTS_SHOOTABLE				= BIT(21),	// bullets hit it, players and monsters pass
+	PREY_CONTENTS_DEATHVOLUME			= BIT(22),
+	PREY_CONTENTS_VEHICLECLIP			= BIT(23),
+	PREY_CONTENTS_OWNER_TO_OWNER		= BIT(24),
+	PREY_CONTENTS_GAME_PORTAL			= BIT(25),
+	PREY_CONTENTS_SHOOTABLEBYARROW		= BIT(26),
+	PREY_CONTENTS_HUNTERCLIP			= BIT(27),
+	PREY_CONTENTS_REMOVE_UTIL			= ~( PREY_CONTENTS_AREAPORTAL | PREY_CONTENTS_NOCSG )
+};
+
 // surface types
 const int NUM_SURFACE_BITS		= 4;
 const int MAX_SURFACE_TYPES		= 1 << NUM_SURFACE_BITS;
@@ -472,6 +496,9 @@ public:
 						// surface, a per-view CPU deform, an opaque surface with no lit stage) is refused with a
 						// warning and reports false.
 	bool				IsTessListed( void ) const { return tessListed; }
+						// DUDE: Prey's directPortal - the register holding its distance expression, -1 when
+						// the material is not one (docs/prey-port.md 3.8 step 7)
+	int					GetPreyDirectPortal( void ) const { return preyDirectPortal; }
 						// (re)runs the list lookup for this material, and builds the displacement height
 						// the parse skipped if it is newly listed; at parse time, by reloadTessList and
 						// by the in-game list edits (tessListAdd / tessListRemove)
@@ -830,6 +857,7 @@ private:
 	bool				decalBlood;			// DUDE: a blood decal (content flag or a blood-like name)
 	bool				decalGlass;			// DUDE: a glass pane / glass-named decal (its sheen stays)
 	bool				tessListed;			// DUDE: named in the tessellation hard list (IsTessListed)
+	int					preyDirectPortal;	// DUDE: Prey's directPortal register, -1 = none (GetPreyDirectPortal)
 
 	void				ClassifyDecal( void );	// DUDE: fills the three decal classes above after a parse
 };

@@ -10,11 +10,15 @@ Doom 3 GPL Source Code (see ArbProgram.h for license header)
 #include "idlib/Lexer.h"
 #include "idlib/MapFile.h"
 #include "idlib/geometry/JointTransform.h"
+#include "idlib/math/Random.h"
 #include "framework/Common.h"
 #include "framework/CVarSystem.h"
 #include "framework/FileSystem.h"
 #include "framework/DeclManager.h"
 #include "framework/DeclEntityDef.h"
+#include "framework/DeclBeam.h"
+#include "cm/CollisionModel.h"
+#include "renderer/Material.h"
 #include "renderer/Model.h"
 #include "renderer/ModelManager.h"
 #include "renderer/RenderWorld.h"
@@ -48,11 +52,33 @@ struct counts_t {
 	int			heads;
 	int			guis;
 	int			missing;		// a model key that names nothing loadable
+	int			dropped;		// moveables put on the floor (DropMoveables)
+	int			dropStuck;		// moveables that started in solid or fell out of the world, left at their map origin
+	int			portalViews;	// Prey's game portals given their camera target's view
+	int			portalBlind;	// Prey's game portals naming no target, or one not in the map
+	int			beams;			// Prey's beams (hhBeamSystem) drawn
 };
 
 idList<qhandle_t>		entityHandles;
 idList<qhandle_t>		lightHandles;
 idList<idJointMat *>	jointFrames;	// the renderer reads them every frame they are drawn
+idList<renderView_t *>	remoteViews;	// Prey's game portals' camera views: render entities point at them
+
+// Prey's beams (hhBeamSystem): what its game does every tic for each - run the beam decl's
+// commands from the entity's origin toward its target, in world space - redone by Think
+const int BEAM_SPLINE_CONTROLS = 6;			// the spline's control points, origin to target
+const int BEAM_SPLINE_EXTRA = 2;			// copies of the last one, so the last segment can be read
+struct preyBeam_t {
+	qhandle_t			handle;
+	renderEntity_t		re;					// kept for its bounds, updated every tic
+	const idDeclBeam *	decl;
+	idVec3				origin;				// world
+	idMat3				axis;				// the beam's axis (X toward the target): the entity's
+	idVec3				target;				// world
+	int					beamTime;			// the game's random start, ms (desyncs the wobble)
+	idRandom			random;				// NodeElectric's jitter
+};
+idList<preyBeam_t>		preyBeams;
 
 // what listDressing reports: every MD5 entity placed and what happened to its head
 struct dressedMd5_t {
@@ -449,6 +475,88 @@ void AddRenderGui( const char *name, idUserInterface **gui, const idDict &args, 
 
 /*
 ================
+ParsePreyDeform
+
+Prey's entity deform (its SDK's idEntity::ParseSpawnArgsToRenderEntity and
+SetDeformationOnRenderEntity): "deformType", "deformParm1" and "deformParm2" into shaderParms 9-11,
+the game's friendlier ranges translated as its SDK does; "scale" then makes it a scale deform,
+whatever deformType said. The renderer draws the scale (R_EntityDeformScale); the other types
+are kept in the parms for the renderer steps that will draw them.
+================
+*/
+static void ParsePreyDeform( const idDict &args, renderEntity_t &re ) {
+	enum { PREY_DEFORM_SCALE = 1, PREY_DEFORM_VERTEXCOLOR = 2, PREY_DEFORM_POD = 16 };
+	if ( args.FindKey( "deformType" ) != NULL ) {
+		const int type = args.GetInt( "deformType" );
+		float parm1 = args.GetFloat( "deformParm1" );
+		float parm2 = args.GetFloat( "deformParm2" );
+		if ( type == PREY_DEFORM_SCALE ) {
+			parm1 = Max( 0.0f, parm1 );
+		} else if ( type == PREY_DEFORM_POD ) {
+			parm2 = Max( 0.0f, parm2 );
+		} else if ( type == PREY_DEFORM_VERTEXCOLOR ) {
+			parm1 += 1.0f;		// [0..1] stored as [1..2]
+		}
+		re.shaderParms[ 9 ] = (float)type;
+		re.shaderParms[ 10 ] = parm1;
+		re.shaderParms[ 11 ] = parm2;
+	}
+	if ( args.FindKey( "scale" ) != NULL ) {
+		re.shaderParms[ 9 ] = (float)PREY_DEFORM_SCALE;
+		re.shaderParms[ 10 ] = args.GetFloat( "scale", "0" );
+	}
+}
+
+/*
+================
+PreyScale
+
+The scale an entity's Prey scale deform gives it (1 without one), as Prey's idEntity::GetScale
+and IsScaled read it.
+================
+*/
+static float PreyScale( const renderEntity_t &re ) {
+	if ( (int)re.shaderParms[ 9 ] != 1 || !( re.shaderParms[ 10 ] > 0.0f ) ) {
+		return 1.0f;
+	}
+	return re.shaderParms[ 10 ];
+}
+
+/*
+================
+SpawnAxis
+
+An entity's orientation from its keys: "rotation", else a yaw "angle". Prey (its SDK's
+idGameEdit::ParseSpawnArgsToRenderEntity, which its physics axis also comes from): "angle" -1
+points the entity up and -2 down (the editor's buttons), else "pitch", "angle", "roll".
+================
+*/
+idMat3 SpawnAxis( const idDict &args ) {
+	idMat3 axis;
+	if ( !args.GetMatrix( "rotation", "1 0 0 0 1 0 0 0 1", axis ) ) {
+		const float angle = args.GetFloat( "angle" );
+		if ( idStr::Icmp( cvarSystem->GetCVarString( "com_title" ), "prey" ) == 0 ) {
+			idAngles angles( 0.0f, 0.0f, 0.0f );
+			if ( angle == -1.0f ) {
+				angles.pitch = -90.0f;
+			} else if ( angle == -2.0f ) {
+				angles.pitch = 90.0f;
+			} else {
+				angles.Set( args.GetFloat( "pitch" ), angle, args.GetFloat( "roll" ) );
+			}
+			return angles.ToMat3();
+		}
+		if ( angle != 0.0f ) {
+			axis = idAngles( 0.0f, angle, 0.0f ).ToMat3();
+		} else {
+			axis.Identity();
+		}
+	}
+	return axis;
+}
+
+/*
+================
 ParseRenderEntityParms
 
 The non-model half of idGameEdit::ParseSpawnArgsToRenderEntity: placement, skin, shader,
@@ -468,14 +576,7 @@ void ParseRenderEntityParms( const idDict &args, const modelDef_t *def, renderEn
 	}
 
 	args.GetVector( "origin", "0 0 0", re.origin );
-	if ( !args.GetMatrix( "rotation", "1 0 0 0 1 0 0 0 1", re.axis ) ) {
-		const float angle = args.GetFloat( "angle" );
-		if ( angle != 0.0f ) {
-			re.axis = idAngles( 0.0f, angle, 0.0f ).ToMat3();
-		} else {
-			re.axis.Identity();
-		}
-	}
+	re.axis = SpawnAxis( args );
 
 	idVec3 color;
 	args.GetVector( "_color", "1 1 1", color );
@@ -485,6 +586,9 @@ void ParseRenderEntityParms( const idDict &args, const modelDef_t *def, renderEn
 	re.shaderParms[ 3 ] = args.GetFloat( "shaderParm3", "1" );
 	for ( int i = 4; i < MAX_ENTITY_SHADER_PARMS; i++ ) {
 		re.shaderParms[ i ] = args.GetFloat( va( "shaderParm%d", i ), "0" );
+	}
+	if ( idStr::Icmp( cvarSystem->GetCVarString( "com_title" ), "prey" ) == 0 ) {
+		ParsePreyDeform( args, re );
 	}
 	re.noDynamicInteractions = args.GetBool( "noDynamicInteractions" );
 	re.noShadow = args.GetBool( "noshadows" );
@@ -533,7 +637,8 @@ One render entity for an entity's model key; for an actor with "def_head", the h
 placed on the body's head joint as idActor::SetupHead does.
 ================
 */
-void AddModel( idRenderWorld *rw, int entityNum, const idDict &args, const idMaterial *referenceShader, bool quake4, counts_t &counts, int gameTime ) {
+void AddModel( idRenderWorld *rw, int entityNum, const idDict &args, const idMaterial *referenceShader, bool quake4, counts_t &counts, int gameTime,
+			   renderView_t *remoteView = NULL ) {
 	const char *modelName = args.GetString( "model" );
 	modelDef_t def;
 	bool haveDef = false;
@@ -549,6 +654,7 @@ void AddModel( idRenderWorld *rw, int entityNum, const idDict &args, const idMat
 	ParseRenderEntityParms( args, haveDef ? &def : NULL, re, counts, gameTime );
 	re.referenceShader = referenceShader;
 	re.entityNum = entityNum;
+	re.remoteRenderView = remoteView;
 
 	if ( model->NumJoints() > 0 ) {
 		// an actor's visual model sits at its "offsetModel" from the entity origin
@@ -562,6 +668,12 @@ void AddModel( idRenderWorld *rw, int entityNum, const idDict &args, const idMat
 			counts.missing++;
 			return;
 		}
+		// Prey's scale deform: the game hands the renderer scaled bounds (its idAnimator::GetBounds,
+		// through hhUtils::ScaleBounds, which also moves the box's centre onto the model origin;
+		// here scaled about the model origin, as the mesh is)
+		const float scale = PreyScale( re );
+		re.bounds[0] *= scale;
+		re.bounds[1] *= scale;
 	} else {
 		re.bounds = model->Bounds( &re );
 	}
@@ -633,8 +745,16 @@ void AddModel( idRenderWorld *rw, int entityNum, const idDict &args, const idMat
 		const idMat3 bindAxis = JointAxisOnFrame0( model, def.anims.GetString( "ik_pose", "" ), joint );
 		head.axis = bindAxis.Transpose() * re.joints[joint].ToMat3() * re.axis;
 	}
+	float headScale = 1.0f;
 	if ( prey ) {
-		head.origin += args.GetVector( "head_offset" ) * re.axis;
+		// the body's scale deform moves the head joint out with the mesh, and the head wears it too
+		// (Prey's idActor::SetupHead)
+		headScale = PreyScale( re );
+		head.origin = re.origin + ( re.joints[joint].ToVec3() + args.GetVector( "head_offset" ) ) * re.axis * headScale;
+		if ( headScale != 1.0f ) {
+			head.shaderParms[ 9 ] = 1.0f;
+			head.shaderParms[ 10 ] = headScale;
+		}
 		if ( head.customSkin == NULL ) {
 			head.customSkin = re.customSkin;
 		}
@@ -685,6 +805,8 @@ void AddModel( idRenderWorld *rw, int entityNum, const idDict &args, const idMat
 		}
 	}
 	const bool headPosed = PoseModel( headModel, AnimFileFor( headArgs, headModelDef ), headModelDef.offset, head, &copies );
+	head.bounds[0] *= headScale;
+	head.bounds[1] *= headScale;
 	entityHandles.Append( rw->AddEntityDef( &head ) );
 	counts.heads++;
 	const idVec3 local = ( head.origin - re.origin ) * re.axis.Transpose();
@@ -767,6 +889,527 @@ const idMaterial *AddLight( idRenderWorld *rw, const idDict &args, counts_t &cou
 	return rl.shader;
 }
 
+/*
+===============================================================================
+
+	Moveables on the floor
+
+Doom 3's, Quake 4's and Prey's idMoveable::Spawn (Prey's hhMoveable and hhBarrel build on it)
+put a moveable without "nodrop" on the floor on its first frame:
+idPhysics_RigidBody::DropToFloorAndRest sweeps its collision model ("clipmodel", else the
+visual model, as a trace model) straight down in 128-unit steps until it touches what stops a
+moveable and leaves it at rest there; one that starts in solid stays where it is. Maps place
+them a few units up and count on that. The null game has no physics, so the dressing does the
+sweep once, against the world's collision model, the solid statics and movers, and the
+moveables already down (lowest first, so a stack settles in order). idMoveableItem too: Doom 3
+and Quake 4 drop it the same way, and Prey's falls under gravity onto the same spot. Not done:
+what a bound moveable does ("bind": it follows its master), Prey's mines, spheres and eggs
+(their own gravity and hover rules) and gravity zones.
+
+===============================================================================
+*/
+
+// what a moveable can land on besides the world
+struct dropSolid_t {
+	idStr		cmName;			// its collision model: a brush model, a model file, or a moveable's clip model
+	idVec3		origin;
+	idMat3		axis;
+	idBounds	bounds;			// world space, from the visual model of that name
+	int			contentMask;	// what of it stops a moveable: the moveable clip mask, or -1 for a moveable (solid all over)
+	cmHandle_t	handle;			// 0 until a sweep first passes it (the collision model loads then), -1 = none loads
+};
+
+// a moveable waiting for its drop
+struct dropper_t {
+	int			entity;
+	idDict		args;
+	idTraceModel trm;
+	idMat3		axis;
+	float		bottom;			// the lowest point of its clip model at the map origin
+	bool		solid;			// the ones dropped after it can land on it
+};
+
+// the spawn classes whose Spawn drops the entity: idMoveable and the classes built on it
+bool DropsAtSpawn( const char *spawnclass ) {
+	static const char * const classes[] = { "idMoveable", "idBarrel", "idExplodingBarrel", "idMoveableItem", "hhMoveable", "hhBarrel" };
+	for ( int i = 0; i < (int)( sizeof( classes ) / sizeof( classes[0] ) ); i++ ) {
+		if ( idStr::Icmp( spawnclass, classes[i] ) == 0 ) {
+			return true;
+		}
+	}
+	return false;
+}
+
+// what stops a moveable (idMoveable::Spawn's clip mask, less the actors' CONTENTS_BODY and CONTENTS_CORPSE): MASK_SOLID
+// - in Prey CONTENTS_SOLID and its CONTENTS_FORCEFIELD, bit 16 there - and CONTENTS_MOVEABLECLIP
+int MoveableClipMask( bool prey ) {
+	return CONTENTS_SOLID | CONTENTS_MOVEABLECLIP | ( prey ? PREY_CONTENTS_FORCEFIELD : 0 );
+}
+
+// whether a collision model of this name can load here, and its bounds: a model file or brush model the renderer
+// knows. Not an MD5, and never a missing one, which the collision manager would convert from the default box.
+bool CollisionModelLoads( const char *name, idBounds &bounds ) {
+	if ( name[0] == '\0' ) {
+		return false;
+	}
+	idRenderModel *model = renderModelManager->CheckModel( name );
+	if ( model == NULL || model->IsDefaultModel() || model->NumJoints() > 0 ) {
+		return false;
+	}
+	bounds = model->Bounds();
+	return true;
+}
+
+// an entity's clip model name, as idEntity::InitDefaultPhysics and idMoveable::Spawn pick it: "clipmodel", else the
+// visual model
+const char *ClipModelName( const idDict &args ) {
+	const char *name = args.GetString( "clipmodel" );
+	return name[0] != '\0' ? name : args.GetString( "model" );
+}
+
+// whether the entity is solid to a moveable once spawned, as its class makes it: idStaticEntity::Spawn ("solid"; an
+// inline one is never spawned), idMover::Spawn ("solid", on by default), idMoveable::Spawn (solid unless "nonsolid";
+// Prey's "walkthrough" makes it a trigger). "noclipmodel" keeps it from having one (idEntity::InitDefaultPhysics), and
+// a "mins"/"maxs" or "size" box is left out.
+bool SolidAtSpawn( const char *spawnclass, const idDict &args ) {
+	if ( args.GetBool( "noclipmodel" ) ) {
+		return false;
+	}
+	if ( args.GetString( "clipmodel" )[0] == '\0' && ( args.FindKey( "mins" ) != NULL || args.FindKey( "size" ) != NULL ) ) {
+		return false;
+	}
+	if ( idStr::Icmp( spawnclass, "idStaticEntity" ) == 0 ) {
+		return args.GetBool( "solid" ) && args.GetInt( "inline" ) == 0;
+	}
+	const int len = idStr::Length( spawnclass );
+	if ( len >= 5 && idStr::Icmp( spawnclass + len - 5, "Mover" ) == 0 ) {
+		return args.GetBool( "solid", "1" );
+	}
+	if ( DropsAtSpawn( spawnclass ) ) {
+		return !args.GetBool( "nonsolid" ) && !args.GetBool( "walkthrough" );
+	}
+	return false;
+}
+
+void AddDropSolid( idList<dropSolid_t> &solids, const char *cmName, const idVec3 &origin, const idMat3 &axis, int contentMask ) {
+	idBounds local;
+	if ( !CollisionModelLoads( cmName, local ) ) {
+		return;
+	}
+	dropSolid_t &s = solids.Alloc();
+	s.cmName = cmName;
+	s.origin = origin;
+	s.axis = axis;
+	s.bounds.FromTransformedBounds( local, origin, axis );
+	s.contentMask = contentMask;
+	s.handle = 0;
+}
+
+// a solid's collision model, loaded the first time a sweep passes it; false when it has none
+bool DropSolidLoaded( dropSolid_t &s ) {
+	if ( s.handle == 0 ) {
+		// 0 is also what LoadModel returns when nothing loads (the world's handle, never a model of this name)
+		s.handle = collisionModelManager->LoadModel( s.cmName, false );
+		if ( s.handle == 0 ) {
+			s.handle = -1;
+		}
+	}
+	return s.handle > 0;
+}
+
+// the trace model's sweep from start to end against the world and every solid along it: the earliest hit
+void DropSweep( trace_t &best, const idVec3 &start, const idVec3 &end, const idTraceModel &trm, const idMat3 &axis, int clipMask,
+				cmHandle_t world, idList<dropSolid_t> &solids ) {
+	collisionModelManager->Translation( &best, start, end, &trm, axis, clipMask, world, vec3_origin, mat3_identity );
+	idBounds sweep, atEnd;
+	sweep.FromTransformedBounds( trm.bounds, start, axis );
+	atEnd.FromTransformedBounds( trm.bounds, end, axis );
+	sweep.AddBounds( atEnd );
+	sweep.ExpandSelf( CM_BOX_EPSILON );
+	for ( int i = 0; i < solids.Num(); i++ ) {
+		dropSolid_t &s = solids[i];
+		if ( s.handle < 0 || !s.bounds.IntersectsBounds( sweep ) || !DropSolidLoaded( s ) ) {
+			continue;
+		}
+		trace_t tr;
+		collisionModelManager->Translation( &tr, start, end, &trm, axis, s.contentMask, s.handle, s.origin, s.axis );
+		if ( tr.fraction < best.fraction ) {
+			best = tr;
+		}
+	}
+}
+
+// idPhysics_RigidBody::DropToFloorAndRest, run until the moveable rests: true with origin on what it landed on; false
+// when it starts in solid (the game leaves it there) or falls out of the world (the game leaves it out there; here it
+// stays at its map origin)
+bool DropToFloor( idVec3 &origin, const idMat3 &axis, const idTraceModel &trm, int clipMask, cmHandle_t world, idList<dropSolid_t> &solids ) {
+	idBounds here;
+	here.FromTransformedBounds( trm.bounds, origin, axis );
+	if ( collisionModelManager->Contents( origin, &trm, axis, clipMask, world, vec3_origin, mat3_identity ) != 0 ) {
+		return false;
+	}
+	for ( int i = 0; i < solids.Num(); i++ ) {
+		dropSolid_t &s = solids[i];
+		if ( s.handle >= 0 && s.bounds.IntersectsBounds( here ) && DropSolidLoaded( s )
+			 && collisionModelManager->Contents( origin, &trm, axis, s.contentMask, s.handle, s.origin, s.axis ) != 0 ) {
+			return false;
+		}
+	}
+	idBounds worldBounds;
+	collisionModelManager->GetModelBounds( world, worldBounds );
+	worldBounds.ExpandSelf( 128.0f );		// idPhysics_RigidBody::IsOutsideWorld
+	idVec3 pos = origin;
+	for ( int step = 0; step < 1024; step++ ) {
+		trace_t tr;
+		DropSweep( tr, pos, pos - idVec3( 0.0f, 0.0f, 128.0f ), trm, axis, clipMask, world, solids );
+		if ( tr.fraction < 1.0f ) {
+			// the game's next step from here moves 0 and puts it to rest
+			origin = tr.endpos;
+			return true;
+		}
+		pos = tr.endpos;
+		here.FromTransformedBounds( trm.bounds, pos, axis );
+		if ( !worldBounds.IntersectsBounds( here ) ) {
+			break;
+		}
+	}
+	return false;
+}
+
+// a moveable that drops: its clip model as a trace model (idMoveable::Spawn, with "clipshrink"); a box around the
+// visual model when that does not make one (the game stops with an error there)
+bool PrepareDrop( dropper_t &d, int entityNum, const idDict &args, const char *spawnclass ) {
+	idBounds local;
+	const char *clipName = ClipModelName( args );
+	if ( !CollisionModelLoads( clipName, local ) || !collisionModelManager->TrmFromModel( clipName, d.trm ) ) {
+		modelDef_t def;
+		bool haveDef;
+		idRenderModel *model = FindModel( args.GetString( "model" ), def, haveDef );
+		if ( model == NULL || model->NumJoints() > 0 ) {
+			return false;
+		}
+		d.trm.SetupBox( model->Bounds() );
+	}
+	const int clipShrink = args.GetInt( "clipshrink" );
+	if ( clipShrink != 0 ) {
+		d.trm.Shrink( clipShrink * CM_CLIP_EPSILON );
+	}
+	d.entity = entityNum;
+	d.args = args;
+	d.axis = SpawnAxis( args );
+	idBounds atOrigin;
+	atOrigin.FromTransformedBounds( d.trm.bounds, args.GetVector( "origin" ), d.axis );
+	d.bottom = atOrigin[0].z;
+	d.solid = SolidAtSpawn( spawnclass, args );
+	return true;
+}
+
+// drops the moveables, lowest first, each onto the world, the solids and the moveables already down; then adds them
+void DropMoveables( idRenderWorld *rw, idList<dropper_t> &droppers, idList<dropSolid_t> &solids, bool prey, bool quake4,
+					counts_t &counts, int gameTime ) {
+	idList<int> order;
+	order.SetNum( droppers.Num() );
+	for ( int i = 0; i < droppers.Num(); i++ ) {
+		int j = i;
+		for ( ; j > 0 && droppers[ order[j - 1] ].bottom > droppers[i].bottom; j-- ) {
+			order[j] = order[j - 1];
+		}
+		order[j] = i;
+	}
+	const cmHandle_t world = collisionModelManager->LoadModel( "worldMap", false );
+	const int clipMask = MoveableClipMask( prey );
+	for ( int i = 0; i < order.Num(); i++ ) {
+		dropper_t &d = droppers[ order[i] ];
+		idVec3 origin = d.args.GetVector( "origin" );
+		if ( DropToFloor( origin, d.axis, d.trm, clipMask, world, solids ) ) {
+			d.args.SetVector( "origin", origin );
+			counts.dropped++;
+		} else {
+			counts.dropStuck++;
+		}
+		AddModel( rw, d.entity, d.args, NULL, quake4, counts, gameTime );
+		if ( d.solid ) {
+			AddDropSolid( solids, ClipModelName( d.args ), origin, d.axis, -1 );
+		}
+	}
+}
+
+/*
+================
+PreyTriggerShowsMesh
+
+Prey's triggers do not hide themselves (hhTrigger): one whose model is a mesh - a model file or a
+model def, not its own brush volume, which dmap names after the entity - shows it, like the
+organic pod walls (trigger_pod_gack), the gravity switches' shoot targets and the sphere boss's
+force-field panels.
+================
+*/
+bool PreyTriggerShowsMesh( const idDict &args ) {
+	const char *model = args.GetString( "model" );
+	if ( model[0] == '\0' || idStr::Icmp( model, args.GetString( "name" ) ) == 0 ) {
+		return false;
+	}
+	return idStr::FindChar( model, '.' ) >= 0 || declManager->FindType( DECL_MODELDEF, model, false ) != NULL;
+}
+
+/*
+================
+SpawnArgsOf
+
+An entity's spawn args as its game sees them: the map's keys over its entity def's
+================
+*/
+idDict SpawnArgsOf( const idMapEntity *ent ) {
+	idDict args = ent->epairs;
+	const idDeclEntityDef *def = static_cast<const idDeclEntityDef *>( declManager->FindType( DECL_ENTITYDEF, args.GetString( "classname" ), false ) );
+	if ( def != NULL ) {
+		args.SetDefaults( &def->dict );
+	}
+	return args;
+}
+
+/*
+================
+PreyPortalTargets
+
+Prey: the camera target of each game portal (hhPortal) - the entity whose view it shows - as
+its game picks them: the portal's "partner" (deprecated) or "buddy" key, else its own
+"cameraTarget" (idEntity::Spawn); a buddy that is itself a portal looks back at the portal
+naming it (hhPortal::CheckForBuddy), unless that one is a monster portal closing on a delay.
+Fills targets (portal name -> target name) and entityIndex (entity name -> map entity index).
+================
+*/
+void PreyPortalTargets( const idMapFile &mapFile, idDict &targets, idDict &entityIndex ) {
+	idList<int> portals;
+	for ( int i = 1; i < mapFile.GetNumEntities(); i++ ) {
+		const idDict args = SpawnArgsOf( mapFile.GetEntity( i ) );
+		entityIndex.SetInt( args.GetString( "name" ), i );
+		if ( idStr::Icmp( args.GetString( "spawnclass" ), "hhPortal" ) != 0 ) {
+			continue;
+		}
+		portals.Append( i );
+		const char *own = args.GetString( "cameraTarget" );
+		if ( own[0] != '\0' ) {
+			targets.Set( args.GetString( "name" ), own );
+		}
+	}
+	for ( int k = 0; k < portals.Num(); k++ ) {
+		const idDict args = SpawnArgsOf( mapFile.GetEntity( portals[k] ) );
+		const char *name = args.GetString( "name" );
+		const char *buddyName = args.FindKey( "partner" ) != NULL ? args.GetString( "partner" ) : args.GetString( "buddy" );
+		const int buddyIndex = buddyName[0] != '\0' ? entityIndex.GetInt( buddyName, "-1" ) : -1;
+		if ( buddyIndex < 0 ) {
+			continue;		// as CheckForBuddy: the portal keeps its own cameraTarget, if any
+		}
+		const idDict buddy = SpawnArgsOf( mapFile.GetEntity( buddyIndex ) );
+		if ( idStr::Icmp( buddy.GetString( "spawnclass" ), "hhPortal" ) == 0 ) {
+			if ( buddy.FindKey( "buddy" ) != NULL ) {
+				// a map error Prey's game stops on
+				common->Printf( "null game: portals '%s' and '%s' both name a \"buddy\"\n", name, buddyName );
+				continue;
+			}
+			if ( !args.GetBool( "monsterportal" ) || args.GetFloat( "closeDelay" ) == 0.0f ) {
+				targets.Set( buddyName, name );
+			}
+		}
+		targets.Set( name, buddyName );
+	}
+}
+
+/*
+================
+PreyPortalView
+
+The view a Prey game portal shows (idEntity::Present: its camera target's GetRenderView - the
+target's origin and axis, a 120 degree field of view), kept as long as the dressing stands;
+NULL when the portal names no target, or one that is not in the map (it then shows nothing).
+================
+*/
+renderView_t *PreyPortalView( const idMapFile &mapFile, const char *name, const idDict &targets, const idDict &entityIndex,
+							  counts_t &counts, int gameTime ) {
+	const char *targetName = targets.GetString( name );
+	const int index = targetName[0] != '\0' ? entityIndex.GetInt( targetName, "-1" ) : -1;
+	if ( index < 0 ) {
+		if ( targetName[0] != '\0' ) {
+			common->Printf( "null game: portal '%s' shows nothing: its camera target '%s' is not in the map\n", name, targetName );
+		}
+		counts.portalBlind++;
+		return NULL;
+	}
+	const idDict target = SpawnArgsOf( mapFile.GetEntity( index ) );
+	renderView_t *view = new renderView_t;
+	memset( view, 0, sizeof( *view ) );
+	view->vieworg = target.GetVector( "origin" );
+	view->viewaxis = SpawnAxis( target );
+	view->fov_x = 120.0f;
+	view->fov_y = 120.0f;
+	view->time = gameTime;
+	remoteViews.Append( view );
+	counts.portalViews++;
+	return view;
+}
+
+/*
+================
+PreyBeamSplinePoint
+
+A point on a beam's spline, alpha in control points (0 = the first): Catmull-Rom through the
+points, straight between two that are within 4 units of each other (Prey's beam splines)
+================
+*/
+idVec3 PreyBeamSplinePoint( const idVec3 *p, int count, float alpha ) {
+	const int i2 = (int)alpha;
+	const int i1 = ( i2 == 0 ) ? i2 : i2 - 1;
+	const int i3 = i2 + 1;
+	const int i4 = ( i3 == count - 1 ) ? i3 : i3 + 1;
+	const float t = alpha - i2;
+	if ( ( p[i3] - p[i2] ).LengthSqr() <= 16.0f ) {
+		return p[i2] + ( p[i3] - p[i2] ) * t;
+	}
+	const float t2 = t * t;
+	const float t3 = t2 * t;
+	return 0.5f * ( ( -p[i1] + 3.0f * p[i2] - 3.0f * p[i3] + p[i4] ) * t3
+				  + ( 2.0f * p[i1] - 5.0f * p[i2] + 4.0f * p[i3] - p[i4] ) * t2
+				  + ( -p[i1] + p[i3] ) * t + 2.0f * p[i2] );
+}
+
+/*
+================
+PreyBeamNodes
+
+One tic of a Prey beam, as its game runs it (hhBeamSystem::Think): every beam's decl commands,
+in world space - a straight spline to the target, its control points pushed by fixed offsets
+(world axes) and sine waves of the time (the beam's axes), read off as the nodes, or the nodes
+straight to the target, then the electric jitter on all but the end nodes (world axes) - and the
+nodes into the entity's space. Writes numBeams x numNodes nodes; bounds gets them, padded by
+the thickness and end quads.
+================
+*/
+void PreyBeamNodes( preyBeam_t &beam, int gameTime, idVec3 *out, idBounds &bounds ) {
+	const idDeclBeam *decl = beam.decl;
+	const int numNodes = decl->numNodes;
+	const float t = ( gameTime - beam.beamTime ) * 0.01f;	// the game's sine clock (its phase and offset scales are 1)
+	bounds.Clear();
+	for ( int b = 0; b < decl->numBeams; b++ ) {
+		const beamDef_t &def = decl->beams[b];
+		idVec3 *node = &out[b * numNodes];
+		idVec3 spline[BEAM_SPLINE_CONTROLS + BEAM_SPLINE_EXTRA];
+		for ( int i = 0; i < BEAM_SPLINE_CONTROLS + BEAM_SPLINE_EXTRA; i++ ) {
+			spline[i] = beam.origin;
+		}
+		for ( int i = 0; i < numNodes; i++ ) {
+			node[i] = beam.origin;
+		}
+		for ( int c = 0; c < def.commands.Num(); c++ ) {
+			const beamCommand_t &cmd = def.commands[c];
+			const int k = idMath::ClampInt( 0, BEAM_SPLINE_CONTROLS - 1, cmd.node );
+			switch ( cmd.type ) {
+			case BEAMCMD_SPLINE_LINEAR_TO_TARGET:
+			case BEAMCMD_SPLINE_ARC_TO_TARGET:		// the arc bends toward a vector only the game sets: straight here
+				for ( int i = 0; i < BEAM_SPLINE_CONTROLS; i++ ) {
+					spline[i] = beam.origin + ( beam.target - beam.origin ) * ( (float)i / ( BEAM_SPLINE_CONTROLS - 1 ) );
+				}
+				break;
+			case BEAMCMD_SPLINE_ADD:
+				spline[k] += cmd.offset;
+				break;
+			case BEAMCMD_SPLINE_ADD_SIN_TIME:
+			case BEAMCMD_SPLINE_ADD_SIN_TIME_SCALED: {
+				const idVec3 wave( cmd.offset.x * idMath::Sin( cmd.phase.x * t ), cmd.offset.y * idMath::Sin( cmd.phase.y * t ),
+								   cmd.offset.z * idMath::Sin( cmd.phase.z * t ) );
+				spline[k] += wave * beam.axis;
+				break;
+			}
+			case BEAMCMD_CONVERT_SPLINE_TO_NODES: {
+				for ( int i = 0; i < BEAM_SPLINE_EXTRA; i++ ) {
+					spline[BEAM_SPLINE_CONTROLS + i] = spline[BEAM_SPLINE_CONTROLS - 1];
+				}
+				const float step = (float)BEAM_SPLINE_CONTROLS / numNodes;
+				for ( int i = 0; i < numNodes; i++ ) {
+					node[i] = PreyBeamSplinePoint( spline, BEAM_SPLINE_CONTROLS + BEAM_SPLINE_EXTRA, i * step );
+				}
+				break;
+			}
+			case BEAMCMD_NODE_LINEAR_TO_TARGET:
+				for ( int i = 0; i < numNodes; i++ ) {
+					node[i] = beam.origin + ( beam.target - beam.origin ) * ( (float)i / ( numNodes - 1 ) );
+				}
+				break;
+			case BEAMCMD_NODE_ELECTRIC:
+				for ( int i = 1; i < numNodes - 1; i++ ) {
+					node[i].x += beam.random.CRandomFloat() * cmd.offset.x;
+					node[i].y += beam.random.CRandomFloat() * cmd.offset.y;
+					node[i].z += beam.random.CRandomFloat() * cmd.offset.z;
+				}
+				break;
+			}
+		}
+		float pad = def.thickness * 0.5f;
+		for ( int e = 0; e < 2; e++ ) {
+			if ( def.quadMaterial[e] != NULL ) {
+				pad = Max( pad, def.quadSize[e] * 0.5f );
+			}
+		}
+		for ( int i = 0; i < numNodes; i++ ) {
+			node[i] = ( node[i] - beam.origin ) * beam.axis.Transpose();		// into the entity's space
+			bounds.AddBounds( idBounds( node[i] ).Expand( pad ) );
+		}
+	}
+}
+
+/*
+================
+AddPreyBeam
+
+A Prey beam that is on at spawn (hhBeamSystem: not "start_off"): its decl from the model key, its
+target the first "target" entity's origin, else (or with "rigidBeamLength") "lengthBeam" along
+its own axis. A beam bound with "bindOrientated" keeps its own axis; any other turns X toward the
+target, as its game sets it. Think moves it from then on.
+================
+*/
+void AddPreyBeam( idRenderWorld *rw, int entityNum, const idDict &args, const idMapFile &mapFile, const idDict &entityIndex,
+				  counts_t &counts, int gameTime ) {
+	idStr declName = args.GetString( "model" );
+	declName.StripFileExtension();
+	const idDeclBeam *decl = static_cast<const idDeclBeam *>( declManager->FindType( DECL_BEAM, declName.c_str(), false ) );
+	idRenderModel *model = renderModelManager->FindModel( args.GetString( "model" ) );
+	if ( decl == NULL || model == NULL || decl->numBeams < 1 ) {
+		counts.missing++;
+		return;
+	}
+
+	preyBeam_t &beam = preyBeams.Alloc();
+	memset( &beam.re, 0, sizeof( beam.re ) );
+	beam.decl = decl;
+	beam.origin = args.GetVector( "origin" );
+	const idMat3 spawnAxis = SpawnAxis( args );
+	const char *targetName = args.GetString( "target" );
+	const int targetIndex = targetName[0] != '\0' ? entityIndex.GetInt( targetName, "-1" ) : -1;
+	if ( targetIndex >= 0 && !args.GetBool( "rigidBeamLength" ) ) {
+		beam.target = SpawnArgsOf( mapFile.GetEntity( targetIndex ) ).GetVector( "origin" );
+	} else {
+		beam.target = beam.origin + spawnAxis[0] * args.GetFloat( "lengthBeam" );
+	}
+	idVec3 dir = beam.target - beam.origin;
+	if ( ( args.FindKey( "bind" ) != NULL && args.GetBool( "bindOrientated" ) ) || dir.Normalize() <= 0.0f ) {
+		beam.axis = spawnAxis;
+	} else {
+		beam.axis = dir.ToMat3();
+	}
+	beam.random.SetSeed( gameTime + entityNum );
+	beam.beamTime = gameTime + beam.random.RandomInt( 5000 );
+
+	ParseRenderEntityParms( args, NULL, beam.re, counts, gameTime );
+	beam.re.hModel = model;
+	beam.re.origin = beam.origin;
+	beam.re.axis = beam.axis;
+	beam.re.entityNum = entityNum;
+	beam.re.bounds = idBounds( vec3_origin ).Expand( 16.0f );
+	beam.handle = rw->AddEntityDef( &beam.re );
+	entityHandles.Append( beam.handle );
+	counts.beams++;
+}
+
 }	// anonymous namespace
 
 /*
@@ -798,6 +1441,12 @@ void NullGameDressing::Spawn( const idMapFile &mapFile, idRenderWorld *rw, int g
 	const bool quake4 = idStr::Icmp( cvarSystem->GetCVarString( "com_title" ), "quake4" ) == 0;
 	const bool prey = idStr::Icmp( cvarSystem->GetCVarString( "com_title" ), "prey" ) == 0;
 	const bool inlineAllStatics = mapFile.GetEntity( 0 )->epairs.GetBool( "inlineAllStatics" );
+	idList<dropper_t> droppers;		// moveables that fall at spawn
+	idList<dropSolid_t> solids;		// what they can land on besides the world
+	idDict portalTargets, entityIndex;	// Prey's game portals: whose view each shows
+	if ( prey ) {
+		PreyPortalTargets( mapFile, portalTargets, entityIndex );
+	}
 
 	for ( int i = 1; i < mapFile.GetNumEntities(); i++ ) {		// 0 is worldspawn
 		// the spawn args the game sees: the map's keys over the entity def's
@@ -835,7 +1484,18 @@ void NullGameDressing::Spawn( const idMapFile &mapFile, idRenderWorld *rw, int g
 		if ( idStr::Icmp( classname, "func_group" ) == 0 ) {
 			continue;
 		}
-		if ( idStr::Icmpn( spawnclass, "idTrigger", 9 ) == 0 || idStr::Icmpn( classname, "trigger_", 8 ) == 0 ) {
+		// Prey: the null game's view is never in spirit walk, so what only the spirit sees stays
+		// hidden ("onlyInvisibleInSpirit" things show, as they do outside it)
+		if ( prey && args.GetBool( "onlyVisibleInSpirit" ) ) {
+			continue;
+		}
+		// Prey: a game portal that does not start open is hidden until triggered (hhPortal::Spawn)
+		const bool preyPortal = prey && idStr::Icmp( spawnclass, "hhPortal" ) == 0;
+		if ( preyPortal && !revealHidden && !args.GetBool( "startActive" ) ) {
+			continue;
+		}
+		if ( ( idStr::Icmpn( spawnclass, "idTrigger", 9 ) == 0 || idStr::Icmpn( classname, "trigger_", 8 ) == 0 )
+			 && !( prey && PreyTriggerShowsMesh( args ) ) ) {
 			continue;
 		}
 		if ( idStr::Icmp( spawnclass, "idPlayerStart" ) == 0 || idStr::Icmpn( classname, "info_player_", 12 ) == 0 ) {
@@ -859,13 +1519,43 @@ void NullGameDressing::Spawn( const idMapFile &mapFile, idRenderWorld *rw, int g
 		if ( !isLight && startOff ) {		// emitters, smoke
 			continue;
 		}
-		if ( args.GetString( "model" )[0] != '\0' ) {
-			AddModel( rw, i, args, lightShader, quake4, counts, gameTime );
+		if ( prey && idStr::Icmp( spawnclass, "hhBeamSystem" ) == 0 ) {
+			AddPreyBeam( rw, i, args, mapFile, entityIndex, counts, gameTime );
+			continue;
 		}
+		if ( args.GetString( "model" )[0] != '\0' ) {
+			// a moveable that falls at spawn: added below, once all it can land on is known
+			dropper_t drop;
+			if ( !isLight && DropsAtSpawn( spawnclass ) && !args.GetBool( "nodrop" ) && args.FindKey( "bind" ) == NULL
+				 && PrepareDrop( drop, i, args, spawnclass ) ) {
+				droppers.Append( drop );
+				continue;
+			}
+			renderView_t *remoteView = preyPortal
+				? PreyPortalView( mapFile, args.GetString( "name" ), portalTargets, entityIndex, counts, gameTime ) : NULL;
+			AddModel( rw, i, args, lightShader, quake4, counts, gameTime, remoteView );
+			if ( SolidAtSpawn( spawnclass, args ) ) {
+				AddDropSolid( solids, ClipModelName( args ), args.GetVector( "origin" ), SpawnAxis( args ),
+							  DropsAtSpawn( spawnclass ) ? -1 : MoveableClipMask( prey ) );
+			}
+		}
+	}
+	if ( droppers.Num() > 0 ) {
+		DropMoveables( rw, droppers, solids, prey, quake4, counts, gameTime );
+		common->Printf( "null game: %d moveables put on the floor as their spawn does, %d left at their map origin (in solid, or nothing under them)\n",
+			counts.dropped, counts.dropStuck );
 	}
 
 	common->Printf( "null game: dressed the map with %d lights, %d models (%d MD5 on an animation frame, %d in bind pose, %d heads), %d GUIs; %d model keys found nothing to load\n",
 		counts.lights, counts.models + counts.heads, counts.posed, counts.bindPose, counts.heads, counts.guis, counts.missing );
+	if ( counts.beams > 0 ) {
+		common->Printf( "null game: %d beams on\n", counts.beams );
+		Think( rw, gameTime );
+	}
+	if ( counts.portalViews + counts.portalBlind > 0 ) {
+		common->Printf( "null game: %d game portals show their camera target's view, %d show nothing (no target, or one not in the map)\n",
+			counts.portalViews, counts.portalBlind );
+	}
 }
 
 /*
@@ -884,6 +1574,11 @@ void NullGameDressing::Clear( idRenderWorld *rw ) {
 	}
 	entityHandles.Clear();
 	lightHandles.Clear();
+	for ( int i = 0; i < remoteViews.Num(); i++ ) {		// after the entities pointing at them
+		delete remoteViews[i];
+	}
+	remoteViews.Clear();
+	preyBeams.Clear();									// their entities went with entityHandles
 	for ( int i = 0; i < jointFrames.Num(); i++ ) {
 		Mem_Free16( jointFrames[i] );
 	}
@@ -909,4 +1604,24 @@ void NullGameDressing::List( void ) {
 		}
 	}
 	common->Printf( "%d MD5 entities, %d entities and %d lights dressed\n", dressedMd5.Num(), entityHandles.Num(), lightHandles.Num() );
+}
+
+/*
+================
+NullGameDressing::Think
+================
+*/
+void NullGameDressing::Think( idRenderWorld *rw, int gameTime ) {
+	if ( rw == NULL ) {
+		return;
+	}
+	idVec3 nodes[BEAM_MAX_BEAMS * BEAM_MAX_NODES];
+	for ( int i = 0; i < preyBeams.Num(); i++ ) {
+		preyBeam_t &beam = preyBeams[i];
+		idBounds bounds;
+		PreyBeamNodes( beam, gameTime, nodes, bounds );
+		rw->SetPreyBeamNodes( beam.handle, nodes, beam.decl->numBeams * beam.decl->numNodes );
+		beam.re.bounds = bounds;
+		rw->UpdateEntityDef( beam.handle, &beam.re );
+	}
 }

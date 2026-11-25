@@ -46,7 +46,8 @@ struct StageIR {
 	stageKind_t		kind;
 	ShaderHandle	program;			// generic, transpiled pair, or texgen program
 	bool			needsCurrentRender;	// samples _currentRender (RC_COPY_RENDER, portal sky)
-	int				texgen;				// texGen_t; TG_EXPLICIT unless kind == SK_TEXGEN
+	int				texgen;				// texGen_t; TG_EXPLICIT unless kind == SK_TEXGEN, or TG_SCREEN for an
+										// SK_GENERIC stage drawn by generic_screen (DUDE, MaterialIR.cpp)
 };
 
 struct MaterialIR {

@@ -31,6 +31,7 @@ Doom 3 GPL Source Code (see ArbProgram.h for license header)
 class idMaterial;
 
 const int BEAM_MAX_BEAMS = 8;
+const int BEAM_MAX_NODES = 32;		// nodes per beam (Prey's hhBeamNodes_t)
 
 typedef enum {
 	BEAMCMD_SPLINE_LINEAR_TO_TARGET,		// SplineLinearToTarget
