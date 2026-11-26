@@ -74,6 +74,15 @@ void idSessionLocal::StartMenu( bool playIntro ) {
 		UnloadMap();
 	}
 
+	// DUDE: Prey's menu opens over a still of the game (its "noIntro": ScreenShotBackground shows the _menushot
+	// image until the portal has opened over it); capture the game's frame before the menu takes the screen, as
+	// StartWipe captures _scratch. The crop is the whole screen rounded down to powers of two (2048x1024 on a
+	// 2560x1440 screen), so the capture fills its texture exactly - uncropped, it sat in a corner of a larger
+	// power-of-two texture. idWindow::DrawBackground draws it over the whole screen
+	if ( !playIntro && mapSpawned && GameTitle::Get().title == GAME_TITLE_PREY ) {
+		menuShotPending = true;		// captured at the start of the next frame's Draw, inside the frame
+	}
+
 	// pause the game sound world
 	if ( sw != NULL && !sw->IsPaused() ) {
 		sw->Pause();

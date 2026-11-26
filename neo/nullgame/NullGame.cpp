@@ -39,6 +39,7 @@ Doom 3 GPL Source Code (see ArbProgram.h for license header)
 #include "renderer/RenderWorld.h"
 #include "sound/sound.h"
 #include "nullgame/NullGameDressing.h"
+#include "nullgame/NullGameSpeakers.h"
 
 // interface pointers handed over by the engine in GetGameAPI
 idSys *						sys = NULL;
@@ -122,6 +123,7 @@ public:
 
 	void						GetViewPos( idVec3 &origin, idAngles &angles ) const;
 	void						SetViewPos( const idVec3 &origin, const idAngles &angles );
+	idSoundWorld *				SoundWorld( void ) const { return soundWorld; }
 
 private:
 	gameReturn_t				EmptyReturn( void ) const;
@@ -208,6 +210,45 @@ static void NullGame_SetViewPos_f( const idCmdArgs &args ) {
 
 /*
 ================
+NullGame_SpiritWalkMode_f / NullGame_DialogMode_f
+
+Prey's game commands of these names (its SDK, sys_preycmds.cpp), for the sound they change: the
+spirit world's (idGameLocal::SpiritWalkSoundMode: the normal class fades to -8 dB over 1 s and the
+spirit muffle comes on; back to 0 dB over 0.5 s and off) and a dialogue's voice ducking
+(hhPlayer::DialogStart with voice ducking / DialogStop). Nothing else of either mode exists here.
+================
+*/
+static void NullGame_SpiritWalkMode_f( const idCmdArgs &args ) {
+	if ( args.Argc() < 2 ) {
+		common->Printf( "Usage: spiritwalkmode <1|0>\n" );
+		return;
+	}
+	idSoundWorld *sw = nullGame.SoundWorld();
+	if ( sw == NULL ) {
+		return;
+	}
+	if ( atoi( args.Argv( 1 ) ) != 0 ) {
+		sw->FadeSoundClasses( 0, -8.0f, 1.0f );
+		sw->SetSpiritWalkEffect( true );
+	} else {
+		sw->FadeSoundClasses( 0, 0.0f, 0.5f );
+		sw->SetSpiritWalkEffect( false );
+	}
+}
+
+static void NullGame_DialogMode_f( const idCmdArgs &args ) {
+	if ( args.Argc() < 2 ) {
+		common->Printf( "Usage: dialogmode <1|0>\n" );
+		return;
+	}
+	idSoundWorld *sw = nullGame.SoundWorld();
+	if ( sw != NULL ) {
+		sw->SetVoiceDucker( atoi( args.Argv( 1 ) ) != 0 );
+	}
+}
+
+/*
+================
 idNullGame::Init
 ================
 */
@@ -241,6 +282,10 @@ void idNullGame::Init( void ) {
 	cmdSystem->AddCommand( "getviewpos", NullGame_GetViewPos_f, CMD_FL_GAME, "prints the null game camera position and angles" );
 	cmdSystem->AddCommand( "setviewpos", NullGame_SetViewPos_f, CMD_FL_GAME, "moves the null game camera: setviewpos x y z [yaw [pitch]]" );
 	cmdSystem->AddCommand( "listDressing", NullGame_ListDressing_f, CMD_FL_GAME, "lists the null game's dressed MD5 entities, their animation frame and heads" );
+	if ( idStr::Icmp( cvarSystem->GetCVarString( "com_title" ), "prey" ) == 0 ) {
+		cmdSystem->AddCommand( "spiritwalkmode", NullGame_SpiritWalkMode_f, CMD_FL_GAME | CMD_FL_CHEAT, "spiritwalk sound mode" );
+		cmdSystem->AddCommand( "dialogmode", NullGame_DialogMode_f, CMD_FL_GAME | CMD_FL_CHEAT, "dialog sound mode" );
+	}
 }
 
 /*
@@ -368,6 +413,7 @@ void idNullGame::InitFromNewMap( const char *mapName, idRenderWorld *rw, idSound
 	// the session has already loaded the new map into rw, which dropped anything added to
 	// it before: forget the old dressing's handles without freeing them
 	NullGameDressing::Clear( NULL );
+	NullGameSpeakers::Clear( NULL );		// MapShutdown freed their emitters
 	renderWorld = rw;
 	soundWorld = sw;
 	gameTime = 0;
@@ -389,6 +435,7 @@ void idNullGame::InitFromNewMap( const char *mapName, idRenderWorld *rw, idSound
 		CheckAAS( mapFile );
 		FindPortalSky( mapFile );
 		NullGameDressing::Spawn( mapFile, renderWorld, gameTime, entityFilter );
+		NullGameSpeakers::Spawn( mapFile, soundWorld, gameTime, randseed, entityFilter );
 	}
 }
 
@@ -494,6 +541,7 @@ idNullGame::MapShutdown
 */
 void idNullGame::MapShutdown( void ) {
 	NullGameDressing::Clear( renderWorld );		// the render world still holds the dressing here
+	NullGameSpeakers::Clear( soundWorld );
 	renderWorld = NULL;
 	soundWorld = NULL;
 }
@@ -561,6 +609,7 @@ gameReturn_t idNullGame::RunFrame( const usercmd_t *clientCmds ) {
 	}
 
 	NullGameDressing::Think( renderWorld, gameTime );		// Prey's beams
+	NullGameSpeakers::Think( gameTime );
 
 	return EmptyReturn();
 }

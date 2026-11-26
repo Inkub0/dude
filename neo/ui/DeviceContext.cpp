@@ -121,15 +121,38 @@ void idDeviceContext::Init() {
 	colorNone = idVec4(0, 0, 0, 0);
 	cursorImages[CURSOR_ARROW] = declManager->FindMaterial( va( "%sguicursor_arrow.tga", title.guiArtPrefix ) );
 	cursorImages[CURSOR_HAND] = declManager->FindMaterial( va( "%sguicursor_hand.tga", title.guiArtPrefix ) );
-	scrollBarImages[SCROLLBAR_HBACK] = declManager->FindMaterial( va( "%sscrollbarh.tga", title.guiArtPrefix ) );
+	cursorImages[CURSOR_EARTH] = cursorImages[CURSOR_ARROW];
+	if ( title.title == GAME_TITLE_PREY ) {
+		// DUDE: Prey has three cursors - its default (0) the organic pointer of guicursor_menu (the retail menus,
+		// the Sphere's screens), 1 the hand, 2 the plain arrow its Roadhouse screens ask for ("cursor 2 //
+		// Earth cursor"). docs/prey-port.md 3.9, 6.1
+		cursorImages[CURSOR_ARROW] = declManager->FindMaterial( va( "%sguicursor_menu.tga", title.guiArtPrefix ) );
+		cursorImages[CURSOR_EARTH] = declManager->FindMaterial( va( "%sguicursor_arrow.tga", title.guiArtPrefix ) );
+	}
+	// DUDE: Prey ships only the vertical bar and the thumb (its lists' scrollbars); the horizontal bar and the arrows
+	// are never drawn (GetScrollBarImage has no callers) - not asked for (each warned at every start), the vertical
+	// bar stands in. The other titles load all seven, in their order.
+	const bool prey = ( title.title == GAME_TITLE_PREY );
+	if ( !prey ) {
+		scrollBarImages[SCROLLBAR_HBACK] = declManager->FindMaterial( va( "%sscrollbarh.tga", title.guiArtPrefix ) );
+	}
 	scrollBarImages[SCROLLBAR_VBACK] = declManager->FindMaterial( va( "%sscrollbarv.tga", title.guiArtPrefix ) );
 	scrollBarImages[SCROLLBAR_THUMB] = declManager->FindMaterial( va( "%sscrollbar_thumb.tga", title.guiArtPrefix ) );
-	scrollBarImages[SCROLLBAR_RIGHT] = declManager->FindMaterial( va( "%sscrollbar_right.tga", title.guiArtPrefix ) );
-	scrollBarImages[SCROLLBAR_LEFT] = declManager->FindMaterial( va( "%sscrollbar_left.tga", title.guiArtPrefix ) );
-	scrollBarImages[SCROLLBAR_UP] = declManager->FindMaterial( va( "%sscrollbar_up.tga", title.guiArtPrefix ) );
-	scrollBarImages[SCROLLBAR_DOWN] = declManager->FindMaterial( va( "%sscrollbar_down.tga", title.guiArtPrefix ) );
+	if ( !prey ) {
+		scrollBarImages[SCROLLBAR_RIGHT] = declManager->FindMaterial( va( "%sscrollbar_right.tga", title.guiArtPrefix ) );
+		scrollBarImages[SCROLLBAR_LEFT] = declManager->FindMaterial( va( "%sscrollbar_left.tga", title.guiArtPrefix ) );
+		scrollBarImages[SCROLLBAR_UP] = declManager->FindMaterial( va( "%sscrollbar_up.tga", title.guiArtPrefix ) );
+		scrollBarImages[SCROLLBAR_DOWN] = declManager->FindMaterial( va( "%sscrollbar_down.tga", title.guiArtPrefix ) );
+	} else {
+		scrollBarImages[SCROLLBAR_HBACK] = scrollBarImages[SCROLLBAR_VBACK];
+		scrollBarImages[SCROLLBAR_RIGHT] = scrollBarImages[SCROLLBAR_VBACK];
+		scrollBarImages[SCROLLBAR_LEFT] = scrollBarImages[SCROLLBAR_VBACK];
+		scrollBarImages[SCROLLBAR_UP] = scrollBarImages[SCROLLBAR_VBACK];
+		scrollBarImages[SCROLLBAR_DOWN] = scrollBarImages[SCROLLBAR_VBACK];
+	}
 	cursorImages[CURSOR_ARROW]->SetSort( SS_GUI );
 	cursorImages[CURSOR_HAND]->SetSort( SS_GUI );
+	cursorImages[CURSOR_EARTH]->SetSort( SS_GUI );
 	scrollBarImages[SCROLLBAR_HBACK]->SetSort( SS_GUI );
 	scrollBarImages[SCROLLBAR_VBACK]->SetSort( SS_GUI );
 	scrollBarImages[SCROLLBAR_THUMB]->SetSort( SS_GUI );

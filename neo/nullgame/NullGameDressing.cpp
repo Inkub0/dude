@@ -1494,6 +1494,21 @@ void NullGameDressing::Spawn( const idMapFile &mapFile, idRenderWorld *rw, int g
 		if ( preyPortal && !revealHidden && !args.GetBool( "startActive" ) ) {
 			continue;
 		}
+		// Prey: classes whose Spawn ends in an unconditional Hide() (SDK) - Talon's perch spots and Talon himself,
+		// the game-drawn sun corona, track movers, debris spawners, hands; their models are editor markers or
+		// shown only when the game calls for them
+		if ( prey && !revealHidden ) {
+			static const char *hiddenAtSpawn[] = {
+				"hhTalonTarget", "hhTalon", "hhSunCorona", "hhTrackMover", "hhDebrisSpawner", "hhHand"
+			};
+			bool hidden = false;
+			for ( int h = 0; h < (int)( sizeof( hiddenAtSpawn ) / sizeof( hiddenAtSpawn[0] ) ) && !hidden; h++ ) {
+				hidden = idStr::Icmp( spawnclass, hiddenAtSpawn[h] ) == 0;
+			}
+			if ( hidden ) {
+				continue;
+			}
+		}
 		if ( ( idStr::Icmpn( spawnclass, "idTrigger", 9 ) == 0 || idStr::Icmpn( classname, "trigger_", 8 ) == 0 )
 			 && !( prey && PreyTriggerShowsMesh( args ) ) ) {
 			continue;

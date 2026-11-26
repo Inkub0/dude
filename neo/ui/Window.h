@@ -198,6 +198,11 @@ public:
 		ON_BACKACTION,		// right-click press, as a left-click press runs onAction
 		ON_TABRELEASE,		// Tab released while the window has focus
 		ON_INIT,			// once, on the GUI's first redraw (after the game has set its parms)
+		// DUDE: Prey GUI events, appended the same way (parsed for the Prey title only)
+		ON_TABACTIVATE,		// a Prey tabDef becomes its container's shown page
+		ON_SLIDERCHANGE,	// a Prey sliderDef's value changed by the player
+		ON_STARTUP,			// a Prey GUI's desktop, once its game has set the GUI's parms (CallStartup)
+		ON_MAXCHARS,		// a Prey editDef full (maxChars) when another character is typed
 		SCRIPT_COUNT
 	};
 
@@ -226,6 +231,18 @@ public:
 
 	idWindow *SetCapture(idWindow *w);
 	void ResetChildCapture( void );		// DUDE: Prey's resetCapture script command
+
+	// DUDE: Prey's window types (docs/prey-port.md 3.9), in the order Window.cpp's preyStandInWindowTypes
+	// lists them; PREY_WIN_NONE for a Doom 3 window type and every window of the other titles
+	enum {
+		PREY_WIN_NONE = 0, PREY_WIN_BUTTON, PREY_WIN_SUPERWINDOW, PREY_WIN_TABCONTAINER, PREY_WIN_TAB,
+		PREY_WIN_CREDIT, PREY_WIN_SPLINE, PREY_WIN_KEY, PREY_WIN_BINDKEY
+	};
+	void SetPreyWindowType( int type ) { preyWindowType = type; }
+	int GetPreyWindowType( void ) const { return preyWindowType; }
+	bool IsVisible( void ) { return visible; }	// DUDE
+	bool GetPreyColor( const char *name, idVec4 &out );		// DUDE: a Prey colour property ("focusColor"), false if none
+	void RunScriptCommands( int n );		// DUDE: runs event n and queues the commands it sets (outside the timeline)
 	void SetParent(idWindow *w);
 	void SetFlag(unsigned int f);
 	void ClearFlag(unsigned int f);
@@ -471,6 +488,33 @@ protected:
 	idWindow *captureChild;			// if a child window has mouse capture
 	idWindow *overChild;			// if a child window has mouse capture
 	bool hover;
+
+	int preyWindowType;				// DUDE: PREY_WIN_* (Prey's window types), PREY_WIN_NONE otherwise
+	void DrawPreyButton( const idRectangle &drawRect );	// DUDE: a Prey buttonDef's edge art (Window.cpp)
+
+	// DUDE: a Prey tabContainerDef (Window.cpp): shows one of its tabDef children at a time and draws
+	// their tab buttons along its top edge or down its left side
+	int preyActiveTab;				// the tabDef shown, -1 before the container has picked one
+	int PreyTabCount( void ) const;
+	idWindow *PreyTab( int index ) const;
+	bool PreyTabRect( const idRectangle &containerRect, int index, idRectangle &out );
+	int PreyTabAt( float x, float y );
+	void PreyUpdateTabs( bool runScript );
+	void DrawPreyTabs( const idRectangle &drawRect );
+	void DrawPreyTabOutline( const idRectangle &drawRect );	// a tabDef: its page's separator lines
+	void DrawPreySuperWindowFrame( const idRectangle &drawRect );	// DUDE: a Prey superWindowDef's corners and rails
+	void DrawPreyKey( const idRectangle &drawRect );	// DUDE: a Prey keyDef's key cap (help screen keyboard)
+
+	// DUDE: Prey's creditDef / splineDef (Window.cpp): the credits' special variables, a creditDef starting as it
+	// scrolls up, and the spline fly-in of its text
+	int preyTextEffectStart;		// gui time the fly-in started (onStart), -1 for none
+	bool preyCreditArmed;			// a creditDef the "Enable" event armed: starts its timeline at the entry line
+	int preyShearRegs[2];			// Prey: shear read from expression registers ("shear 0, ("shearvalue")"), -1 none
+	bool preyCursorSet;				// Prey: this window names its cursor ("cursor N", or the hand of an onAction);
+									// a window that doesn't keeps its parent's
+	void PreyCreateCreditVars( void );
+	void PreyRunCreditTick( void );
+	bool DrawPreySplineText( void );
 
 	idDeviceContext *dc;
 

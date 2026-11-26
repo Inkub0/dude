@@ -31,6 +31,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "framework/UsercmdGen.h"
 #include "framework/KeyInput.h"
 #include "ui/DeviceContext.h"
+#include "renderer/Image.h"
 #include "ui/UserInterfaceLocal.h"
 #include "ui/EditWindow.h"
 #include "ui/ChoiceWindow.h"
@@ -72,6 +73,118 @@ static const char *preyStandInWindowTypes[] = {
 };
 static const int NUM_PREY_STANDIN_WINDOW_TYPES = sizeof( preyStandInWindowTypes ) / sizeof( preyStandInWindowTypes[0] );
 
+// the PREY_WIN_* of a Prey window type keyword (Window.h), PREY_WIN_NONE for anything else or another title
+static int Gui_PreyWindowTypeOf( const char *token ) {
+	if ( !Gui_IsPreyTitle() ) {
+		return idWindow::PREY_WIN_NONE;
+	}
+	for ( int i = 0; i < NUM_PREY_STANDIN_WINDOW_TYPES; i++ ) {
+		if ( idStr::Icmp( token, preyStandInWindowTypes[i] ) == 0 ) {
+			return i + 1;
+		}
+	}
+	return idWindow::PREY_WIN_NONE;
+}
+
+// a Prey window's material property ("leftMat" ...): NULL when the window has none
+static const idMaterial *Gui_PreyMaterial( idWindow *win, const char *name ) {
+	idWinVar *var = win->GetWinVarByName( name, false );
+	if ( var == NULL || var->c_str() == NULL || var->c_str()[0] == '\0' ) {
+		return NULL;
+	}
+	return declManager->FindMaterial( var->c_str() );
+}
+
+// a Prey colour property kept as a value list ("1 , 1 , 1 , 1"): false when the window has none
+static bool Gui_PreyColor( idWindow *win, const char *name, idVec4 &out ) {
+	idWinVar *var = win->GetWinVarByName( name, false );
+	if ( var == NULL || var->c_str() == NULL ) {
+		return false;
+	}
+	idStr list = var->c_str();
+	list.Replace( ",", " " );
+	float c[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+	if ( sscanf( list.c_str(), "%f %f %f %f", &c[0], &c[1], &c[2], &c[3] ) < 3 ) {
+		return false;
+	}
+	out.Set( c[0], c[1], c[2], c[3] );
+	return true;
+}
+
+// a material showing Prey's still of the game (_menushot, idSessionLocal::StartMenu)
+static bool Gui_ShowsMenuStill( const idMaterial *mat ) {
+	for ( int i = 0; mat != NULL && i < mat->GetNumStages(); i++ ) {
+		const idImage *image = mat->GetStage( i )->texture.image;
+		if ( image != NULL && image->imgName.Icmp( "_menushot" ) == 0 ) {
+			return true;
+		}
+	}
+	return false;
+}
+
+// the numbers of a Prey value-list property ("tabMargins 40, 0"): how many were read, 0 when the
+// window has none; out[] keeps its values past them
+static int Gui_PreyNumbers( idWindow *win, const char *name, float *out, int max ) {
+	idWinVar *var = win->GetWinVarByName( name, false );
+	if ( var == NULL || var->c_str() == NULL ) {
+		return 0;
+	}
+	idStr list = var->c_str();
+	list.Replace( ",", " " );
+	const char *p = list.c_str();
+	int count = 0;
+	while ( count < max ) {
+		char *next;
+		const float value = (float)strtod( p, &next );
+		if ( next == p ) {
+			break;
+		}
+		out[count++] = value;
+		p = next;
+	}
+	return count;
+}
+
+// a Prey window's art in three pieces along a strip: start edge pieces deep from the start, middle
+// stretched over the rest, end at the far edge (start mirrored when there is no end). Left to right,
+// or top to bottom when vertical. Shared by buttonDef and the tab buttons of tabContainerDef.
+static void Gui_DrawPreyPieces( idDeviceContext *dc, const idRectangle &r, bool vertical, float edge,
+		const idMaterial *start, const idMaterial *middle, const idMaterial *end, const idVec4 &color ) {
+	const float length = vertical ? r.h : r.w;
+	const float first = ( start != NULL ) ? idMath::ClampFloat( 0.0f, length, edge ) : 0.0f;
+	const float last = ( end != NULL || start != NULL ) ? idMath::ClampFloat( 0.0f, length - first, edge ) : 0.0f;
+	const float rest = length - first - last;
+	if ( vertical ) {
+		if ( first > 0.0f ) {
+			dc->DrawMaterial( r.x, r.y, r.w, first, start, color );
+		}
+		if ( rest > 0.0f && middle != NULL ) {
+			dc->DrawMaterial( r.x, r.y + first, r.w, rest, middle, color );
+		}
+		if ( last > 0.0f ) {
+			if ( end != NULL ) {
+				dc->DrawMaterial( r.x, r.y + r.h - last, r.w, last, end, color );
+			} else {
+				dc->DrawMaterial( r.x, r.y + r.h - last, r.w, -last, start, color );
+			}
+		}
+		return;
+	}
+	if ( first > 0.0f ) {
+		dc->DrawMaterial( r.x, r.y, first, r.h, start, color );
+	}
+	if ( rest > 0.0f && middle != NULL ) {
+		dc->DrawMaterial( r.x + first, r.y, rest, r.h, middle, color );
+	}
+	if ( last > 0.0f ) {
+		if ( end != NULL ) {
+			dc->DrawMaterial( r.x + r.w - last, r.y, last, r.h, end, color );
+		} else {
+			dc->DrawMaterial( r.x + r.w - last, r.y, -last, r.h, start, color );
+		}
+	}
+}
+
 static bool Gui_PreyStandInWindowType( const char *token, const idUserInterfaceLocal *gui ) {
 	static bool reported[NUM_PREY_STANDIN_WINDOW_TYPES];
 	if ( !Gui_IsPreyTitle() ) {
@@ -79,7 +192,12 @@ static bool Gui_PreyStandInWindowType( const char *token, const idUserInterfaceL
 	}
 	for ( int i = 0; i < NUM_PREY_STANDIN_WINDOW_TYPES; i++ ) {
 		if ( idStr::Icmp( token, preyStandInWindowTypes[i] ) == 0 ) {
-			if ( !reported[i] ) {
+			const int type = i + 1;		// PREY_WIN_*
+			const bool drawnYet = type == idWindow::PREY_WIN_BUTTON || type == idWindow::PREY_WIN_SUPERWINDOW ||
+				type == idWindow::PREY_WIN_TABCONTAINER || type == idWindow::PREY_WIN_TAB ||
+				type == idWindow::PREY_WIN_KEY || type == idWindow::PREY_WIN_BINDKEY ||
+				type == idWindow::PREY_WIN_CREDIT || type == idWindow::PREY_WIN_SPLINE;
+			if ( !reported[i] && !drawnYet ) {
 				reported[i] = true;
 				common->Printf( "GUI %s: Prey window type '%s' drawn as a windowDef (docs/prey-port.md P4)\n",
 					gui != NULL ? gui->GetSourceFile() : "?", preyStandInWindowTypes[i] );
@@ -124,7 +242,7 @@ static void Gui_ReadPreyValueList( idParser *src, idStr &value, const char *name
 	bool isList = false;
 	idToken tok;
 	while ( src->ReadToken( &tok ) ) {
-		if ( tok != "," ) {
+		if ( tok != "," || tok.type != TT_PUNCTUATION ) {		// a quoted "," is a value, not a separator
 			src->UnreadToken( &tok );
 			break;
 		}
@@ -132,16 +250,26 @@ static void Gui_ReadPreyValueList( idParser *src, idStr &value, const char *name
 			break;
 		}
 		idStr item = tok;
-		if ( tok == "-" && src->ReadToken( &tok ) ) {	// the lexer splits a negative number
+		if ( tok == "-" && tok.type == TT_PUNCTUATION && src->ReadToken( &tok ) ) {	// the lexer splits a negative number
 			item += tok;
 		}
 		value += " ";
 		value += item;
 		isList = true;
 	}
+	// the value lists DUDE reads (P4); any other is noted once
+	static const char *read[] = {
+		"margins", "cornersize", "edgesize", "sepcolor", "tabmargins", "seperatorlines", "activecolor",
+		"hovermatcolor", "hoverbordercolor", "focuscolor", "groupcolor"
+	};
+	for ( int i = 0; i < (int)( sizeof( read ) / sizeof( read[0] ) ) && isList; i++ ) {
+		if ( idStr::Icmp( name, read[i] ) == 0 ) {
+			return;
+		}
+	}
 	if ( isList && reported.FindIndex( name ) < 0 ) {
 		reported.Append( name );
-		common->Printf( "GUI %s: Prey property '%s' (a value list) kept as an unused variable (docs/prey-port.md P4)\n",
+		common->Printf( "GUI %s: Prey property '%s' kept as a value list (docs/prey-port.md P4)\n",
 			gui != NULL ? gui->GetSourceFile() : "?", name );
 	}
 }
@@ -215,7 +343,12 @@ const char *idWindow::ScriptNames[] = {
 	// DUDE: Quake 4 GUI events (see the ON_BACKACTION enum)
 	"onBackAction",
 	"onTabRelease",
-	"onInit"
+	"onInit",
+	// DUDE: Prey GUI events (see the ON_TABACTIVATE enum)
+	"onTabActivate",
+	"onSliderChange",
+	"onStartup",
+	"onMaxChars"
 };
 
 /*
@@ -225,6 +358,12 @@ idWindow::CommonInit
 */
 void idWindow::CommonInit() {
 	childID = 0;
+	preyWindowType = PREY_WIN_NONE;
+	preyActiveTab = -1;
+	preyTextEffectStart = -1;
+	preyCreditArmed = false;
+	preyShearRegs[0] = preyShearRegs[1] = -1;
+	preyCursorSet = false;
 	flags = 0;
 	lastTimeRun = 0;
 	origin.Zero();
@@ -453,6 +592,12 @@ void idWindow::Draw( int time, float x, float y ) {
 	if ( text.Length() == 0 ) {
 		return;
 	}
+	if ( preyWindowType == PREY_WIN_TAB ) {
+		return;		// DUDE: a Prey tabDef's text is its tab's label, which its container draws
+	}
+	if ( preyTextEffectStart >= 0 && DrawPreySplineText() ) {
+		return;		// DUDE: a Prey credit's text still flying in
+	}
 	// DUDE: shadow (Doom 3), textStyle + textSpacing (Quake 4); identical to the old code
 	// for Doom 3 windows (style and spacing 0)
 	dc->DrawWindowText( text, textScale, textAlign, foreColor, textRect, !( flags & WIN_NOWRAP ), textShadow, (int)textStyle, textSpacing );
@@ -555,7 +700,9 @@ const char *idWindow::RouteMouseCoords(float xd, float yd) {
 		idWindow *child = children[--c];
 		if (child->visible && !child->noEvents && child->Contains(child->drawRect, gui->CursorX(), gui->CursorY())) {
 
-			dc->SetCursor(child->cursor);
+			if ( !Gui_IsPreyTitle() || child->preyCursorSet ) {
+				dc->SetCursor(child->cursor);		// DUDE: in Prey only a window that names its cursor changes it
+			}
 			child->hover = true;
 
 			if (overChild != child) {
@@ -755,6 +902,10 @@ bool idWindow::RunTimeEvents(int time) {
 
 	Time();
 
+	if ( preyWindowType == PREY_WIN_CREDIT || preyWindowType == PREY_WIN_SPLINE ) {
+		PreyRunCreditTick();		// DUDE: Prey's credits (special variables, the entry line)
+	}
+
 	// renamed ON_EVENT to ON_FRAME
 	RunScript(ON_FRAME);
 
@@ -793,6 +944,18 @@ void idWindow::RunNamedEvent ( const char* eventName )
 		RunScriptList( namedEvents[i]->mEvent );
 
 		break;
+	}
+
+	// DUDE: Prey's credits - "Enable" arms a creditDef to start as it scrolls up, "Disable" disarms it, "Reset"
+	// stops its fly-in (its own Reset script hides it again)
+	if ( preyWindowType == PREY_WIN_CREDIT || preyWindowType == PREY_WIN_SPLINE ) {
+		if ( idStr::Icmp( eventName, "Enable" ) == 0 ) {
+			preyCreditArmed = true;
+		} else if ( idStr::Icmp( eventName, "Disable" ) == 0 ) {
+			preyCreditArmed = false;
+		} else if ( idStr::Icmp( eventName, "Reset" ) == 0 ) {
+			preyTextEffectStart = -1;
+		}
 	}
 
 	// Run the event in all the children as well
@@ -885,10 +1048,15 @@ const char *idWindow::HandleEvent(const sysEvent_t *event, bool *updateVisuals) 
 		}
 		RunTimeEvents(gui->GetTime());
 		CalcRects(0,0);
-		dc->SetCursor( idDeviceContext::CURSOR_ARROW );
+		// DUDE: a Prey desktop's own "cursor" is its GUI's default (the Roadhouse screens' "cursor 2")
+		dc->SetCursor( ( Gui_IsPreyTitle() && preyCursorSet ) ? cursor : (unsigned char)idDeviceContext::CURSOR_ARROW );
 	}
 
 	if (visible && !noEvents) {
+
+		if ( preyWindowType == PREY_WIN_TABCONTAINER ) {
+			PreyUpdateTabs( true );		// DUDE: a script may have set activeTab since the last frame
+		}
 
 		if (event->evType == SE_KEY) {
 			EvalRegs(-1, true);
@@ -902,6 +1070,26 @@ const char *idWindow::HandleEvent(const sysEvent_t *event, bool *updateVisuals) 
 					GetCaptureChild()->LoseCapture();
 					gui->GetDesktop()->captureChild = NULL;
 					return "";
+				}
+
+				// DUDE: a press on a Prey tab button shows its page; the click is the container's
+				// action, so no window under it runs onAction
+				if ( preyWindowType == PREY_WIN_TABCONTAINER && event->evValue2 ) {
+					const int tab = PreyTabAt( gui->CursorX(), gui->CursorY() );
+					if ( tab >= 0 ) {
+						idWinVar *activeVar = GetWinVarByName( "activeTab", false );
+						if ( activeVar != NULL ) {
+							activeVar->Set( va( "%d", tab ) );
+						} else {
+							idWinInt *added = new idWinInt();
+							*added = tab;
+							added->SetName( "activetab" );
+							definedVars.Append( added );
+						}
+						PreyUpdateTabs( true );
+						actionDownRun = true;
+						return "";
+					}
 				}
 
 				int c = children.Num();
@@ -1291,11 +1479,35 @@ idWindow::DrawBackground
 ================
 */
 void idWindow::DrawBackground(const idRectangle &drawRect) {
-	if ( backColor.w() ) {
-		dc->DrawFilledRect(drawRect.x, drawRect.y, drawRect.w, drawRect.h, backColor);
+	if ( preyWindowType == PREY_WIN_KEY ) {
+		if ( backColor.w() ) {
+			dc->DrawFilledRect( drawRect.x, drawRect.y, drawRect.w, drawRect.h, backColor );
+		}
+		DrawPreyKey( drawRect );		// DUDE: its background is the key cap, one of three (DrawPreyKey)
+		return;
 	}
 
-	if ( background && matColor.w() ) {
+	// DUDE: a Prey superWindowDef with frame art fills only inside its margins "left, right, top, bottom"
+	// (DrawPreySuperWindowFrame); every other window fills its whole rect, as before
+	idRectangle fillRect = drawRect;
+	bool fillShown = true;
+	if ( preyWindowType == PREY_WIN_SUPERWINDOW &&
+			( GetWinVarByName( "cornerMat", false ) != NULL || GetWinVarByName( "topMat", false ) != NULL ) ) {
+		float margins[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+		if ( Gui_PreyNumbers( this, "margins", margins, 4 ) == 4 ) {
+			fillRect.x += margins[0];
+			fillRect.y += margins[2];
+			fillRect.w -= margins[0] + margins[1];
+			fillRect.h -= margins[2] + margins[3];
+		}
+		fillShown = fillRect.w > 0.0f && fillRect.h > 0.0f;
+	}
+
+	if ( backColor.w() && fillShown ) {
+		dc->DrawFilledRect(fillRect.x, fillRect.y, fillRect.w, fillRect.h, backColor);
+	}
+
+	if ( background && matColor.w() && fillShown ) {
 		float scalex, scaley;
 		if ( flags & WIN_NATURALMAT ) {
 			// DG: now also multiplied with matScalex/y, don't see a reason not to support that
@@ -1306,7 +1518,713 @@ void idWindow::DrawBackground(const idRectangle &drawRect) {
 			scalex = matScalex;
 			scaley = matScaley;
 		}
-		dc->DrawMaterial(drawRect.x, drawRect.y, drawRect.w, drawRect.h, background, matColor, scalex, scaley);
+		// DUDE: Prey's still of the game the menu opens over is a capture of the whole screen: drawn over the whole
+		// screen, not into the 4:3 menu (r_scaleMenusTo43), which squeezed a widescreen frame
+		const bool wholeScreen = Gui_IsPreyTitle() && dc->GetMenuScaleFix() && Gui_ShowsMenuStill( background );
+		if ( wholeScreen ) {
+			dc->SetMenuScaleFix( false );
+		}
+		dc->DrawMaterial(fillRect.x, fillRect.y, fillRect.w, fillRect.h, background, matColor, scalex, scaley);
+		if ( wholeScreen ) {
+			dc->SetMenuScaleFix( true );
+		}
+	}
+
+	if ( preyWindowType == PREY_WIN_BUTTON ) {
+		DrawPreyButton( drawRect );
+	} else if ( preyWindowType == PREY_WIN_TABCONTAINER ) {
+		DrawPreyTabs( drawRect );
+	} else if ( preyWindowType == PREY_WIN_TAB ) {
+		DrawPreyTabOutline( drawRect );
+	} else if ( preyWindowType == PREY_WIN_SUPERWINDOW ) {
+		DrawPreySuperWindowFrame( drawRect );
+	}
+}
+
+/*
+================
+idWindow::DrawPreySuperWindowFrame
+
+DUDE: a Prey superWindowDef (docs/prey-port.md 3.9): a frame drawn over its fill, in matColor.
+cornerMat sits in the four corners, cornerSize "width, height" (the art's own size without one): as
+drawn top left, mirrored top right, flipped bottom left and bottom right. topMat runs between the top
+corners edgeSize's height deep, and flipped between the bottom ones; leftMat between the left corners
+edgeSize's width wide, and mirrored on the right (edgeSize "4, 4" without one). A window no taller
+than its corners draws only the bottom row. The fill keeps inside margins (DrawBackground). Layout as
+openPREY reads the retail engine; DUDE's own code.
+================
+*/
+void idWindow::DrawPreySuperWindowFrame( const idRectangle &drawRect ) {
+	const idMaterial *cornerMat = Gui_PreyMaterial( this, "cornerMat" );
+	const idMaterial *topMat = Gui_PreyMaterial( this, "topMat" );
+	const idMaterial *sideMat = Gui_PreyMaterial( this, "leftMat" );
+	if ( cornerMat == NULL && topMat == NULL && sideMat == NULL ) {
+		return;
+	}
+	float corner[2] = { 16.0f, 16.0f };
+	if ( cornerMat != NULL && cornerMat->GetImageWidth() > 0 && cornerMat->GetImageHeight() > 0 ) {
+		corner[0] = (float)cornerMat->GetImageWidth();
+		corner[1] = (float)cornerMat->GetImageHeight();
+	}
+	Gui_PreyNumbers( this, "cornerSize", corner, 2 );
+	float edge[2] = { 4.0f, 4.0f };
+	Gui_PreyNumbers( this, "edgeSize", edge, 2 );
+	const float cw = idMath::Fabs( corner[0] ), ch = idMath::Fabs( corner[1] );
+	const float ex = idMath::Fabs( edge[0] ), ey = idMath::Fabs( edge[1] );
+	const idVec4 color = matColor;
+	const idRectangle &r = drawRect;
+	const bool topRow = r.h > ch;
+
+	if ( cornerMat != NULL && cw > 0.0f && ch > 0.0f ) {
+		if ( topRow ) {
+			dc->DrawMaterial( r.x, r.y, cw, ch, cornerMat, color );
+			dc->DrawMaterial( r.x + r.w - cw, r.y, -cw, ch, cornerMat, color );
+		}
+		dc->DrawMaterial( r.x, r.y + r.h - ch, cw, -ch, cornerMat, color );
+		dc->DrawMaterial( r.x + r.w - cw, r.y + r.h - ch, -cw, -ch, cornerMat, color );
+	}
+	const float across = r.w - cw * 2.0f;
+	if ( topMat != NULL && ey > 0.0f && across > 0.0f ) {
+		if ( topRow ) {
+			dc->DrawMaterial( r.x + cw, r.y, across, ey, topMat, color );
+		}
+		dc->DrawMaterial( r.x + cw, r.y + r.h - ey, across, -ey, topMat, color );
+	}
+	const float down = r.h - ch * 2.0f;
+	if ( sideMat != NULL && ex > 0.0f && down > 0.0f ) {
+		dc->DrawMaterial( r.x, r.y + ch, ex, down, sideMat, color );
+		dc->DrawMaterial( r.x + r.w - ex, r.y + ch, -ex, down, sideMat, color );
+	}
+}
+
+// DUDE: the key number of a Prey keyDef's "key" name ("ESCAPE", "F1", "SEMICOLON", a character); -1 for none.
+// The backslash key is written "\\\\" in help.gui, which the GUI lexer leaves as two backslashes.
+static int Gui_PreyKeyNum( idWindow *win ) {
+	idWinVar *var = win->GetWinVarByName( "key", false );
+	if ( var == NULL || var->c_str() == NULL || var->c_str()[0] == '\0' ) {
+		return -1;
+	}
+	const char *name = var->c_str();
+	int keyNum = idKeyInput::StringToKeyNum( name );
+	if ( keyNum < 0 && strlen( name ) == 2 && name[0] == name[1] ) {
+		keyNum = (unsigned char)name[0];
+	}
+	return keyNum;
+}
+
+// DUDE: the bindKeyDefs a Prey GUI shows this frame (every ancestor visible: the help screen's shown tab), as their
+// "bind" command and groupColor, gathered once per GUI frame for the keyDefs of DrawPreyKey
+struct preyShownBinding_t {
+	idStr	command;
+	idVec4	color;
+};
+static void Gui_GatherPreyBindings( idWindow *win, idList<preyShownBinding_t> &out ) {
+	if ( win == NULL || !win->IsVisible() ) {
+		return;
+	}
+	if ( win->GetPreyWindowType() == idWindow::PREY_WIN_BINDKEY ) {
+		idWinVar *bind = win->GetWinVarByName( "bind", false );
+		preyShownBinding_t b;
+		if ( bind != NULL && bind->GetName() != NULL && bind->GetName()[0] != '\0' && Gui_PreyColor( win, "groupColor", b.color ) ) {
+			b.command = bind->GetName();
+			out.Append( b );
+		}
+	}
+	for ( int i = 0; i < win->GetChildCount(); i++ ) {
+		Gui_GatherPreyBindings( win->GetChild( i ), out );
+	}
+}
+
+static bool Gui_PreyKeyGroupColor( idUserInterfaceLocal *gui, int keyNum, idVec4 &color ) {
+	static const idUserInterfaceLocal *cachedGui = NULL;
+	static int cachedTime = -1;
+	static idList<preyShownBinding_t> shown;
+	if ( cachedGui != gui || cachedTime != gui->GetTime() ) {
+		cachedGui = gui;
+		cachedTime = gui->GetTime();
+		shown.SetNum( 0, false );
+		Gui_GatherPreyBindings( gui->GetDesktop(), shown );
+	}
+	const char *binding = idKeyInput::GetBinding( keyNum );
+	if ( binding == NULL || binding[0] == '\0' ) {
+		return false;
+	}
+	for ( int i = 0; i < shown.Num(); i++ ) {
+		if ( shown[i].command.Icmp( binding ) == 0 ) {
+			color = shown[i].color;
+			return true;
+		}
+	}
+	return false;
+}
+
+/*
+================
+idWindow::DrawPreyKey
+
+DUDE: a Prey keyDef (docs/prey-port.md 3.9 item 4), one key of the help screen's keyboard, its "key" the key it
+stands for. Its cap is one of three, stretched over the window: held down, its pressedImage (white); bound to the
+command of a binding the screen shows (a bindKeyDef on the shown tab), its highlightImage in that binding's
+groupColor; otherwise its background. Without one of these the engine's own art, which ships with Prey and no
+script names: guis/assets/help/key (the plain cap) and keyhighlighted (the lit one, white, made to be tinted).
+The label is the window's text, drawn as a windowDef's. DUDE's reading of the shipped art and properties
+(openPREY draws keyDef as a plain window); docs/prey-port.md 6.1.
+================
+*/
+void idWindow::DrawPreyKey( const idRectangle &drawRect ) {
+	const int keyNum = Gui_PreyKeyNum( this );
+	idVec4 color = matColor;
+	const idMaterial *art = NULL;
+	idVec4 group;
+	if ( keyNum >= 0 && idKeyInput::IsDown( keyNum ) ) {
+		art = Gui_PreyMaterial( this, "pressedImage" );
+		if ( art == NULL ) {
+			art = declManager->FindMaterial( "guis/assets/help/keyhighlighted" );
+		}
+	} else if ( keyNum >= 0 && Gui_PreyKeyGroupColor( gui, keyNum, group ) ) {
+		art = Gui_PreyMaterial( this, "highlightImage" );
+		if ( art == NULL ) {
+			art = declManager->FindMaterial( "guis/assets/help/keyhighlighted" );
+		}
+		color = group;
+		color.w *= matColor.w();
+	} else {
+		art = background;
+		if ( art == NULL ) {
+			art = declManager->FindMaterial( "guis/assets/help/key" );
+		}
+	}
+	if ( art != NULL && color.w > 0.0f ) {
+		dc->DrawMaterial( drawRect.x, drawRect.y, drawRect.w, drawRect.h, art, color );
+	}
+}
+
+/*
+================
+DUDE: Prey's creditDef and splineDef (docs/prey-port.md 3.9 item 5)
+
+The credits screen scrolls one long page of creditDef lines up (VirtualPageCredits, 130 s). The GUI drives
+them through variables the engine acts on: a script setting onCallEnable / onCallDisable / onCallReset on
+a creditDef raises the named event "Enable" / "Disable" / "Reset" across the whole GUI ("Call disable on
+all windows"); "Enable" arms every creditDef, and an armed one waits, timeline stopped (noTime), until it
+scrolls up to the entry line, 350 units down the screen, where its timeline starts from 0 (a title then
+slides and shears in by its own script, a name or heading sets onStart). onStart starts the fly-in of its
+text when splineIn is on: each letter comes from a scattered start along a curve through splinePoints
+points over duration ms, slowing as it lands and brightening, trailed by `trails` copies trailOffset of
+the flight apart, fading toward the tail. Defaults where a window gives none: splineIn 1, duration 1000,
+trailOffset 0.01, splinePoints 5, trails 10.
+
+From the retail credits (a video, 2026-11-25) and the variables the scripts use; the shape of the curves
+is DUDE's (docs/prey-port.md 6.1). DUDE's own code.
+================
+*/
+static const float PREY_CREDIT_ENTRY_Y = 350.0f;
+
+void idWindow::PreyCreateCreditVars( void ) {
+	static const struct {
+		const char *name;
+		int kind;			// 0 bool, 1 float, 2 int
+		const char *value;
+	} vars[] = {
+		{ "onCallEnable", 0, "0" }, { "onCallDisable", 0, "0" }, { "onCallReset", 0, "0" }, { "onStart", 0, "0" },
+		{ "splineIn", 0, "1" }, { "duration", 1, "1000" }, { "trailOffset", 1, "0.01" },
+		{ "splinePoints", 2, "5" }, { "trails", 2, "10" },
+	};
+	for ( int i = 0; i < (int)( sizeof( vars ) / sizeof( vars[0] ) ); i++ ) {
+		bool found = false;
+		for ( int j = 0; j < definedVars.Num() && !found; j++ ) {
+			found = idStr::Icmp( definedVars[j]->GetName(), vars[i].name ) == 0;
+		}
+		if ( found ) {
+			continue;
+		}
+		idWinVar *var;
+		if ( vars[i].kind == 0 ) {
+			var = new idWinBool();
+		} else if ( vars[i].kind == 1 ) {
+			var = new idWinFloat();
+		} else {
+			var = new idWinInt();
+		}
+		var->SetName( vars[i].name );
+		var->Set( vars[i].value );
+		definedVars.Append( var );
+	}
+}
+
+// a set flag variable: true once, and cleared
+static bool Gui_PreyTakeFlag( idWindow *win, const char *name ) {
+	idWinVar *var = win->GetWinVarByName( name, false );
+	if ( var == NULL || var->c_str() == NULL || atof( var->c_str() ) == 0.0f ) {
+		return false;
+	}
+	var->Set( "0" );
+	return true;
+}
+
+void idWindow::PreyRunCreditTick( void ) {
+	idWindow *desktop = gui->GetDesktop();
+	if ( Gui_PreyTakeFlag( this, "onCallDisable" ) && desktop != NULL ) {
+		desktop->RunNamedEvent( "Disable" );
+	}
+	if ( Gui_PreyTakeFlag( this, "onCallReset" ) && desktop != NULL ) {
+		desktop->RunNamedEvent( "Reset" );
+	}
+	if ( Gui_PreyTakeFlag( this, "onCallEnable" ) && desktop != NULL ) {
+		desktop->RunNamedEvent( "Enable" );
+	}
+	if ( Gui_PreyTakeFlag( this, "onStart" ) ) {
+		float splineIn = 1.0f;
+		Gui_PreyNumbers( this, "splineIn", &splineIn, 1 );
+		preyTextEffectStart = ( splineIn != 0.0f ) ? gui->GetTime() : -1;
+	}
+
+	// an armed creditDef starts as it scrolls up to the entry line (its top, on the 640x480 screen)
+	if ( preyWindowType == PREY_WIN_CREDIT && preyCreditArmed && noTime ) {
+		float y = 0.0f;
+		for ( idWindow *w = this; w != NULL; w = w->parent ) {
+			y += w->rect.y();
+		}
+		if ( y <= PREY_CREDIT_ENTRY_Y ) {
+			ResetTime( 0 );
+		}
+	}
+}
+
+// a point on the Catmull-Rom curve through p[0..n-1] (ends repeated), u in [0,1]
+static idVec2 Gui_PreySplinePoint( const idVec2 *p, int n, float u ) {
+	if ( n < 2 ) {
+		return p[0];
+	}
+	const float s = idMath::ClampFloat( 0.0f, 1.0f, u ) * ( n - 1 );
+	int i = idMath::ClampInt( 0, n - 2, (int)s );
+	const float t = s - i;
+	const idVec2 &p0 = p[ Max( i - 1, 0 ) ];
+	const idVec2 &p1 = p[i];
+	const idVec2 &p2 = p[i + 1];
+	const idVec2 &p3 = p[ Min( i + 2, n - 1 ) ];
+	const float t2 = t * t, t3 = t2 * t;
+	return 0.5f * ( p1 * 2.0f + ( p2 - p0 ) * t + ( p0 * 2.0f - p1 * 5.0f + p2 * 4.0f - p3 ) * t2 + ( p1 * 3.0f - p0 - p2 * 3.0f + p3 ) * t3 );
+}
+
+bool idWindow::DrawPreySplineText( void ) {
+	float duration = 1000.0f, trailOffset = 0.01f, trailsF = 10.0f, pointsF = 5.0f;
+	Gui_PreyNumbers( this, "duration", &duration, 1 );
+	Gui_PreyNumbers( this, "trailOffset", &trailOffset, 1 );
+	Gui_PreyNumbers( this, "trails", &trailsF, 1 );
+	Gui_PreyNumbers( this, "splinePoints", &pointsF, 1 );
+	duration = Max( duration, 1.0f );
+	trailOffset = idMath::ClampFloat( 0.0f, 1.0f, trailOffset );
+	const int trails = idMath::ClampInt( 0, 64, (int)trailsF );
+	const int points = idMath::ClampInt( 2, 32, (int)pointsF );
+
+	const float elapsed = (float)( gui->GetTime() - preyTextEffectStart );
+	const float trailTime = trailOffset * duration;
+	if ( elapsed >= duration + trailTime * trails || text.Length() == 0 ) {
+		preyTextEffectStart = -1;
+		return false;		// done: the text draws as a windowDef's again
+	}
+
+	// the letters land where the window's own text draws them: one line, aligned in textRect
+	const char *str = text.c_str();
+	const int len = (int)strlen( str );
+	const float lineWidth = (float)dc->TextWidth( str, textScale, 0 );
+	float lineX = textRect.x;
+	if ( textAlign == idDeviceContext::ALIGN_CENTER ) {
+		lineX = textRect.x + ( textRect.w - lineWidth ) * 0.5f;
+	} else if ( textAlign == idDeviceContext::ALIGN_RIGHT ) {
+		lineX = textRect.x + textRect.w - lineWidth;
+	}
+	const float lineSkip = (float)dc->MaxCharHeight( textScale );
+	const float baseline = textRect.y + lineSkip;
+	const float centerX = textRect.x + textRect.w * 0.5f;
+	const unsigned int seedBase = (unsigned int)idStr::Hash( name.c_str() );
+
+	// the letters fly over the whole page: out of this window's own clip rect (Redraw pushed it for Draw), inside
+	// its parents' (the credits page's clipper)
+	const bool ownClip = !( flags & WIN_NOCLIP );
+	if ( ownClip ) {
+		dc->PopClipRect();
+	}
+
+	// once the letters have landed the line is drawn whole, as it will stay; only their trails still run
+	const bool landed = elapsed >= duration;
+	if ( landed ) {
+		dc->DrawWindowText( text, textScale, textAlign, foreColor, textRect, !( flags & WIN_NOWRAP ), textShadow, (int)textStyle, textSpacing );
+	}
+
+	idVec2 path[32];
+	char glyph[2] = { 0, 0 };
+	for ( int g = 0; g < len; g++ ) {
+		if ( str[g] == ' ' ) {
+			continue;
+		}
+		glyph[0] = str[g];
+		const idVec2 end( lineX + dc->TextWidth( str, textScale, g ), baseline );
+
+		// this letter's curve: a scattered start over the screen around the line, points pulled toward the end
+		idRandom rnd( (int)( seedBase ^ ( (unsigned int)g * 2654435761u ) ) );
+		path[0].Set( centerX + rnd.CRandomFloat() * 280.0f, end.y - 180.0f + rnd.RandomFloat() * 260.0f );
+		for ( int j = 1; j < points - 1; j++ ) {
+			const float f = (float)j / (float)( points - 1 );
+			const idVec2 along = path[0] + ( end - path[0] ) * f;
+			path[j].Set( along.x + rnd.CRandomFloat() * 160.0f * ( 1.0f - f ), along.y + rnd.CRandomFloat() * 110.0f * ( 1.0f - f ) );
+		}
+		path[points - 1] = end;
+
+		// the letter (k = 0) and its trails, each trailTime earlier along the same curve
+		for ( int k = trails; k >= ( landed ? 1 : 0 ); k-- ) {
+			const float t = ( elapsed - k * trailTime ) / duration;
+			if ( t <= 0.0f || t >= 1.0f ) {
+				continue;
+			}
+			const float eased = 1.0f - idMath::Pow( 1.0f - t, 2.5f );		// fast out of the start, slowing in
+			const idVec2 pos = Gui_PreySplinePoint( path, points, eased );
+			idVec4 color = foreColor;
+			color.w *= 0.15f + 0.85f * t;
+			if ( k > 0 ) {
+				color.w *= 0.6f * ( 1.0f - (float)k / (float)( trails + 1 ) );
+			}
+			// (DrawText puts the baseline one line height below the rect's top)
+			dc->DrawText( glyph, textScale, 0, color, idRectangle( pos.x, pos.y - lineSkip, 64.0f, lineSkip * 2.0f ), false, -1, false, NULL, 0, textSpacing );
+		}
+	}
+	if ( ownClip ) {
+		dc->PushClipRect( clientRect );		// back as Redraw left it
+	}
+	return true;
+}
+
+/*
+================
+idWindow::DrawPreyButton
+
+DUDE: a Prey buttonDef (docs/prey-port.md 3.9): its art in three pieces across the button - leftMat
+edgeWidth wide (half the button's height without one), middleMat stretched over the rest, rightMat at
+the right edge, or leftMat mirrored when it has none - in matColor; with the mouse over it the
+*HoverMat set where given and hoverMatColor. A button with none of the three draws only what a
+windowDef draws. Layout as openPREY reads it from the retail binary; DUDE's own code.
+================
+*/
+void idWindow::DrawPreyButton( const idRectangle &drawRect ) {
+	const bool hovered = parent != NULL && parent->overChild == this && !noEvents;
+	const idMaterial *leftMat = hovered ? Gui_PreyMaterial( this, "leftHoverMat" ) : NULL;
+	const idMaterial *middleMat = hovered ? Gui_PreyMaterial( this, "middleHoverMat" ) : NULL;
+	const idMaterial *rightMat = hovered ? Gui_PreyMaterial( this, "rightHoverMat" ) : NULL;
+	if ( leftMat == NULL ) {
+		leftMat = Gui_PreyMaterial( this, "leftMat" );
+	}
+	if ( middleMat == NULL ) {
+		middleMat = Gui_PreyMaterial( this, "middleMat" );
+	}
+	if ( rightMat == NULL ) {
+		rightMat = Gui_PreyMaterial( this, "rightMat" );
+	}
+	if ( leftMat == NULL && middleMat == NULL && rightMat == NULL ) {
+		return;
+	}
+	float edge = drawRect.h * 0.5f;
+	idWinVar *edgeVar = GetWinVarByName( "edgeWidth", false );
+	if ( edgeVar != NULL && edgeVar->c_str() != NULL && atof( edgeVar->c_str() ) >= 0.0f ) {
+		edge = atof( edgeVar->c_str() );
+	}
+	idVec4 color = matColor;
+	idVec4 hoverColor;
+	if ( hovered && Gui_PreyColor( this, "hoverMatColor", hoverColor ) ) {
+		color = hoverColor;
+	}
+
+	Gui_DrawPreyPieces( dc, drawRect, false, edge, leftMat, middleMat, rightMat, color );
+}
+
+/*
+================
+DUDE: Prey's tabContainerDef and tabDef (docs/prey-port.md 3.9)
+
+A tabContainerDef shows one of its tabDef children at a time, the one its activeTab names (0 is the
+first tabDef), and hides the others. It draws a button for each tabDef in a strip tabHeight deep
+(20 without one): along its top edge, or down its left side with "horizontal 1". tabMargins "start,
+end" keep the strip's two ends clear; the tabs share the rest equally. A press on a button shows that
+tab's page and runs its onTabActivate; a script may also set activeTab.
+
+A tab's button is its buttonLeftMat, buttonMiddleMat and buttonRightMat (the buttonActive* set for
+the shown tab), laid out like a buttonDef's along the strip: buttonEdgeWidth deep pieces at the two
+ends, 8 without one. Top tabs that name no art draw the engine's own
+guis/assets/menu/tabedge and tabstrip, which ship with Prey and no script names. The art takes
+matColor, hoverMatColor under the mouse. The label is the tab's text, centred across the button and
+moved by textAlignx/textAligny, in foreColor, hoverColor under the mouse, activeColor when shown.
+
+A tabDef's seperatorLines "left, top, right, bottom" outline its page in sepcolor (the tab's, else
+its container's), each number a line's width. The shown tab's line is left open where its button
+meets the page. seperatorMargin is not used (docs/prey-port.md 6.1).
+
+Layout as openPREY reads the retail engine; DUDE's own code.
+================
+*/
+int idWindow::PreyTabCount( void ) const {
+	int count = 0;
+	for ( int i = 0; i < drawWindows.Num(); i++ ) {
+		if ( drawWindows[i].win != NULL && drawWindows[i].win->preyWindowType == PREY_WIN_TAB ) {
+			count++;
+		}
+	}
+	return count;
+}
+
+idWindow *idWindow::PreyTab( int index ) const {
+	for ( int i = 0; i < drawWindows.Num(); i++ ) {
+		idWindow *win = drawWindows[i].win;
+		if ( win != NULL && win->preyWindowType == PREY_WIN_TAB && index-- == 0 ) {
+			return win;
+		}
+	}
+	return NULL;
+}
+
+// the button of tab <index> in a container at containerRect: false when there is no room for it
+bool idWindow::PreyTabRect( const idRectangle &containerRect, int index, idRectangle &out ) {
+	const int count = PreyTabCount();
+	if ( index < 0 || index >= count ) {
+		return false;
+	}
+	float depth = 20.0f;
+	Gui_PreyNumbers( this, "tabHeight", &depth, 1 );
+	float vertical = 0.0f;
+	Gui_PreyNumbers( this, "horizontal", &vertical, 1 );
+	float margins[2] = { 0.0f, 0.0f };
+	Gui_PreyNumbers( this, "tabMargins", margins, 2 );
+
+	const bool column = ( vertical != 0.0f );
+	const float length = column ? containerRect.h : containerRect.w;
+	float start = margins[0];
+	float span = length - margins[0] - margins[1];
+	if ( span <= 0.0f ) {
+		start = 0.0f;
+		span = length;
+	}
+	span /= count;
+	depth = idMath::ClampFloat( 0.0f, column ? containerRect.w : containerRect.h, depth );
+	if ( span <= 0.0f || depth <= 0.0f ) {
+		return false;
+	}
+	if ( column ) {
+		out = idRectangle( containerRect.x, containerRect.y + start + span * index, depth, span );
+	} else {
+		out = idRectangle( containerRect.x + start + span * index, containerRect.y, span, depth );
+	}
+	return true;
+}
+
+// the tab whose button is under the cursor, -1 for none
+int idWindow::PreyTabAt( float x, float y ) {
+	const int count = PreyTabCount();
+	for ( int i = 0; i < count; i++ ) {
+		idRectangle r;
+		if ( PreyTabRect( drawRect, i, r ) && Contains( r, x, y ) ) {
+			return i;
+		}
+	}
+	return -1;
+}
+
+// shows the tabDef that activeTab names and hides the others; a change of tab runs the shown one's
+// onTabActivate when runScript is set, its commands queued the way a timeline event's are
+void idWindow::PreyUpdateTabs( bool runScript ) {
+	const int count = PreyTabCount();
+	if ( count == 0 ) {
+		return;
+	}
+	float requested = 0.0f;
+	Gui_PreyNumbers( this, "activeTab", &requested, 1 );
+	const int shown = idMath::ClampInt( 0, count - 1, (int)requested );
+	if ( shown == preyActiveTab ) {
+		return;
+	}
+	const bool change = ( preyActiveTab >= 0 );
+	preyActiveTab = shown;
+	if ( shown != (int)requested ) {
+		idWinVar *activeVar = GetWinVarByName( "activeTab", false );
+		if ( activeVar != NULL ) {
+			activeVar->Set( va( "%d", shown ) );		// out of range: the tab shown
+		}
+	}
+
+	idWindow *desktop = gui->GetDesktop();
+	idWindow *page = NULL;
+	for ( int i = 0; i < count; i++ ) {
+		idWindow *tab = PreyTab( i );
+		tab->visible = ( i == shown );
+		if ( i == shown ) {
+			page = tab;
+			continue;
+		}
+		// a hidden page keeps no mouse or keyboard
+		if ( overChild == tab ) {
+			tab->MouseExit();
+			overChild = NULL;
+		}
+		if ( desktop != NULL ) {
+			for ( idWindow *w = desktop->captureChild; w != NULL; w = w->parent ) {
+				if ( w == tab ) {
+					desktop->captureChild->LoseCapture();
+					desktop->captureChild = NULL;
+					break;
+				}
+			}
+			for ( idWindow *w = desktop->focusedChild; w != NULL; w = w->parent ) {
+				if ( w == tab ) {
+					desktop->focusedChild->LoseFocus();
+					desktop->focusedChild = NULL;
+					break;
+				}
+			}
+		}
+	}
+
+	if ( change && runScript && page != NULL ) {
+		page->cmd = "";
+		page->RunScript( ON_TABACTIVATE );
+		if ( gui->Active() && page->cmd.Length() > 0 ) {
+			idStr &pend = gui->GetPendingCmd();
+			if ( pend.Length() > 0 ) {
+				pend += " ; ";
+			}
+			pend += page->cmd;
+		}
+		page->cmd = "";
+	}
+}
+
+void idWindow::DrawPreyTabs( const idRectangle &drawRect ) {
+	const int count = PreyTabCount();
+	if ( count == 0 ) {
+		return;
+	}
+	float vertical = 0.0f;
+	Gui_PreyNumbers( this, "horizontal", &vertical, 1 );
+	const bool column = ( vertical != 0.0f );
+	const int hovered = noEvents ? -1 : PreyTabAt( gui->CursorX(), gui->CursorY() );
+
+	for ( int i = 0; i < count; i++ ) {
+		idWindow *tab = PreyTab( i );
+		idRectangle r;
+		if ( !PreyTabRect( drawRect, i, r ) ) {
+			continue;
+		}
+		const bool shown = ( i == preyActiveTab );
+		const bool over = ( i == hovered );
+
+		const idMaterial *start = shown ? Gui_PreyMaterial( tab, "buttonActiveLeftMat" ) : NULL;
+		const idMaterial *middle = shown ? Gui_PreyMaterial( tab, "buttonActiveMiddleMat" ) : NULL;
+		const idMaterial *end = shown ? Gui_PreyMaterial( tab, "buttonActiveRightMat" ) : NULL;
+		if ( start == NULL ) {
+			start = Gui_PreyMaterial( tab, "buttonLeftMat" );
+		}
+		if ( middle == NULL ) {
+			middle = Gui_PreyMaterial( tab, "buttonMiddleMat" );
+		}
+		if ( end == NULL ) {
+			end = Gui_PreyMaterial( tab, "buttonRightMat" );
+		}
+		if ( start == NULL && middle == NULL && end == NULL && !column ) {
+			start = declManager->FindMaterial( shown ? "guis/assets/menu/tabedgeactive" : "guis/assets/menu/tabedge" );
+			middle = declManager->FindMaterial( shown ? "guis/assets/menu/tabstripactive" : "guis/assets/menu/tabstrip" );
+		}
+		float edge = 8.0f;
+		Gui_PreyNumbers( tab, "buttonEdgeWidth", &edge, 1 );
+		idVec4 artColor = tab->matColor;
+		idVec4 hoverArt;
+		if ( over && !shown && Gui_PreyColor( tab, "hoverMatColor", hoverArt ) ) {
+			artColor = hoverArt;
+		}
+		if ( start != NULL || middle != NULL || end != NULL ) {
+			Gui_DrawPreyPieces( dc, r, column, edge, start, middle, end, artColor );
+		}
+
+		if ( tab->text.Length() > 0 ) {
+			idVec4 textColor = tab->foreColor;
+			if ( shown ) {
+				Gui_PreyColor( tab, "activeColor", textColor );
+			} else if ( over ) {
+				textColor = tab->hoverColor;
+			}
+			idRectangle label = r;
+			label.x += tab->textAlignx;
+			label.y += tab->textAligny;
+			tab->SetFont();
+			dc->DrawWindowText( tab->text, tab->textScale, 1, textColor, label, false, tab->textShadow, (int)tab->textStyle, tab->textSpacing );
+		}
+	}
+	SetFont();
+}
+
+void idWindow::DrawPreyTabOutline( const idRectangle &drawRect ) {
+	float lines[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+	if ( parent == NULL || parent->preyWindowType != PREY_WIN_TABCONTAINER ||
+			Gui_PreyNumbers( this, "seperatorLines", lines, 4 ) == 0 ) {
+		return;
+	}
+	idVec4 color;
+	if ( !Gui_PreyColor( this, "sepcolor", color ) && !Gui_PreyColor( parent, "sepcolor", color ) ) {
+		return;
+	}
+
+	// the shown tab's button opens the line it meets
+	float gapStart = 0.0f, gapEnd = 0.0f;
+	bool gapLeft = false, gapTop = false;
+	idRectangle button;
+	if ( parent->PreyTab( parent->preyActiveTab ) == this && parent->PreyTabRect( parent->drawRect, parent->preyActiveTab, button ) ) {
+		float vertical = 0.0f;
+		Gui_PreyNumbers( parent, "horizontal", &vertical, 1 );
+		if ( vertical != 0.0f && idMath::Fabs( button.Right() - drawRect.x ) <= 2.0f ) {
+			gapLeft = true;
+			gapStart = button.y;
+			gapEnd = button.Bottom();
+		} else if ( vertical == 0.0f && idMath::Fabs( button.Bottom() - drawRect.y ) <= 2.0f ) {
+			gapTop = true;
+			gapStart = button.x;
+			gapEnd = button.Right();
+		}
+	}
+
+	const idRectangle &r = drawRect;
+	if ( lines[0] > 0.0f ) {
+		const float w = Min( lines[0], r.w );
+		if ( gapLeft ) {
+			const float a = idMath::ClampFloat( r.y, r.Bottom(), gapStart );
+			const float b = idMath::ClampFloat( r.y, r.Bottom(), gapEnd );
+			if ( a > r.y ) {
+				dc->DrawFilledRect( r.x, r.y, w, a - r.y, color );
+			}
+			if ( b < r.Bottom() ) {
+				dc->DrawFilledRect( r.x, b, w, r.Bottom() - b, color );
+			}
+		} else {
+			dc->DrawFilledRect( r.x, r.y, w, r.h, color );
+		}
+	}
+	if ( lines[1] > 0.0f ) {
+		const float h = Min( lines[1], r.h );
+		if ( gapTop ) {
+			const float a = idMath::ClampFloat( r.x, r.Right(), gapStart );
+			const float b = idMath::ClampFloat( r.x, r.Right(), gapEnd );
+			if ( a > r.x ) {
+				dc->DrawFilledRect( r.x, r.y, a - r.x, h, color );
+			}
+			if ( b < r.Right() ) {
+				dc->DrawFilledRect( b, r.y, r.Right() - b, h, color );
+			}
+		} else {
+			dc->DrawFilledRect( r.x, r.y, r.w, h, color );
+		}
+	}
+	if ( lines[2] > 0.0f ) {
+		const float w = Min( lines[2], r.w );
+		dc->DrawFilledRect( r.Right() - w, r.y, w, r.h, color );
+	}
+	if ( lines[3] > 0.0f ) {
+		const float h = Min( lines[3], r.h );
+		dc->DrawFilledRect( r.x, r.Bottom() - h, r.w, h, color );
 	}
 }
 
@@ -1316,9 +2234,43 @@ idWindow::DrawBorderAndCaption
 ================
 */
 void idWindow::DrawBorderAndCaption(const idRectangle &drawRect) {
-	if ( flags & WIN_BORDER && borderSize && borderColor.w() ) {
-		dc->DrawRect(drawRect.x, drawRect.y, drawRect.w, drawRect.h, borderSize, borderColor);
+	idVec4 color = borderColor;
+	// DUDE: a Prey buttonDef's border takes hoverBorderColor with the mouse over it
+	if ( preyWindowType == PREY_WIN_BUTTON && parent != NULL && parent->overChild == this && !noEvents ) {
+		GetPreyColor( "hoverBorderColor", color );
 	}
+	if ( flags & WIN_BORDER && borderSize && color.w ) {
+		dc->DrawRect(drawRect.x, drawRect.y, drawRect.w, drawRect.h, borderSize, color);
+	}
+}
+
+bool idWindow::GetPreyColor( const char *name, idVec4 &out ) {
+	return Gui_PreyColor( this, name, out );
+}
+
+/*
+================
+idWindow::RunScriptCommands
+
+DUDE: runs event n (a Prey event raised outside the timeline: onSliderChange, onMaxChars, ...) and queues the
+commands its script sets ("set "cmd" "play ...""), as a timeline event's are; a window's cmd would otherwise be
+cleared unread by its next Time()
+================
+*/
+void idWindow::RunScriptCommands( int n ) {
+	if ( n < 0 || n >= SCRIPT_COUNT || scripts[n] == NULL ) {
+		return;		// no such script: the window's cmd is left as it is (every Doom 3 / Quake 4 window)
+	}
+	cmd = "";
+	RunScript( n );
+	if ( gui->Active() && cmd.Length() > 0 ) {
+		idStr &pend = gui->GetPendingCmd();
+		if ( pend.Length() > 0 ) {
+			pend += " ; ";
+		}
+		pend += cmd;
+	}
+	cmd = "";
 }
 
 /*
@@ -1338,6 +2290,11 @@ void idWindow::SetupTransforms(float x, float y) {
 		static idVec3 vec(0, 0, 1);
 		rot.Set( org, vec, rotate );
 		trans = rot.ToMat3();
+	}
+
+	if ( preyShearRegs[0] >= 0 && preyShearRegs[1] >= 0 ) {
+		shear.x = EvalRegs( preyShearRegs[0], true );		// DUDE: a Prey shear expression
+		shear.y = EvalRegs( preyShearRegs[1] );
 	}
 
 	if ( shear.x || shear.y ) {
@@ -1428,6 +2385,10 @@ void idWindow::Redraw(float x, float y) {
 	}
 
 	CalcClientRect(0, 0);
+
+	if ( preyWindowType == PREY_WIN_TABCONTAINER ) {
+		PreyUpdateTabs( true );		// DUDE: a script may have set activeTab
+	}
 
 	SetFont();
 
@@ -1677,6 +2638,7 @@ void idWindow::SetupFromState() {
 	CalcClientRect(0,0);
 	if ( scripts[ ON_ACTION ] ) {
 		cursor = idDeviceContext::CURSOR_HAND;
+		preyCursorSet = true;
 		flags |= WIN_CANFOCUS;
 	}
 }
@@ -1934,6 +2896,9 @@ idWindow::ParseScriptEntry
 */
 bool idWindow::ParseScriptEntry(const char *name, idParser *src) {
 	for (int i = 0; i < SCRIPT_COUNT; i++) {
+		if ( i >= ON_TABACTIVATE && !Gui_IsPreyTitle() ) {
+			continue;		// DUDE: a Prey event; the other titles parse what they always did
+		}
 		if (idStr::Icmp(name, ScriptNames[i]) == 0) {
 			delete scripts[i];
 			scripts[i] = new idGuiScriptList;
@@ -1961,6 +2926,13 @@ idWindow::PostParse
 ================
 */
 void idWindow::PostParse() {
+	if ( preyWindowType == PREY_WIN_CREDIT || preyWindowType == PREY_WIN_SPLINE ) {
+		PreyCreateCreditVars();		// DUDE: before FixupParms resolves the scripts' "CreditLine1::onCallReset"
+	}
+	if ( preyWindowType == PREY_WIN_TABCONTAINER ) {
+		preyActiveTab = -1;
+		PreyUpdateTabs( false );	// DUDE: show the Prey container's first page, without its onTabActivate
+	}
 }
 
 /*
@@ -2229,6 +3201,16 @@ bool idWindow::ParseInternalVar(const char *_name, idParser *src) {
 		forceAspectHeight = src->ParseFloat();
 		return true;
 	}
+	if ( idStr::Icmp( _name, "matscale" ) == 0 && Gui_IsPreyTitle() ) {
+		// DUDE: Prey's "matscale x, y" - matScaleX and matScaleY in one (noninteract_meter's tiled border)
+		matScalex = src->ParseFloat();
+		idToken tok;
+		if ( src->ReadToken( &tok ) && tok != "," ) {
+			src->UnreadToken( &tok );
+		}
+		matScaley = src->ParseFloat();
+		return true;
+	}
 	if (idStr::Icmp(_name, "matscalex") == 0) {
 		matScalex = src->ParseFloat();
 		return true;
@@ -2263,6 +3245,19 @@ bool idWindow::ParseInternalVar(const char *_name, idParser *src) {
 		textAligny = src->ParseFloat();
 		return true;
 	}
+	if (idStr::Icmp(_name, "shear") == 0 && Gui_IsPreyTitle()) {
+		// DUDE: Prey's shear takes expressions - the credits' "shear 0, ("shearvalue")", the jukebox's
+		// "shear 0, "gui::amplitude"" - read every frame (SetupTransforms)
+		preyShearRegs[0] = ParseExpression( src );
+		idToken tok;
+		src->ReadToken( &tok );
+		if ( tok.Icmp( "," ) ) {
+			src->Error( "Expected comma in shear definiation" );
+			return false;
+		}
+		preyShearRegs[1] = ParseExpression( src );
+		return true;
+	}
 	if (idStr::Icmp(_name, "shear") == 0) {
 		shear.x = src->ParseFloat();
 		idToken tok;
@@ -2290,6 +3285,12 @@ bool idWindow::ParseInternalVar(const char *_name, idParser *src) {
 		if ( src->ParseBool() ) {
 			flags |= WIN_NOCLIP;
 		}
+		return true;
+	}
+	if ( idStr::Icmp( _name, "cursor" ) == 0 && Gui_IsPreyTitle() ) {
+		// DUDE: Prey's "cursor N" (0 its default pointer, 1 the hand, 2 the Earth cursor; DeviceContext Init)
+		cursor = (unsigned char)idMath::ClampInt( 0, idDeviceContext::CURSOR_COUNT - 1, src->ParseInt() );
+		preyCursorSet = true;
 		return true;
 	}
 	if (idStr::Icmp(_name, "nocursor") == 0) {
@@ -2409,7 +3410,8 @@ bool idWindow::ParseRegEntry(const char *name, idParser *src) {
 		// DUDE: Prey only - a value list ("margins 25, 25, 7, 0") or a negative number, which the
 		// lexer splits in two, stays one string variable
 		idStr list = tok;
-		if ( tok == "-" && Gui_IsPreyTitle() && src->ReadToken( &tok ) ) {
+		// (punctuation only: a quoted "-", help.gui's minus key, is a value of its own)
+		if ( tok == "-" && tok.type == TT_PUNCTUATION && Gui_IsPreyTitle() && src->ReadToken( &tok ) ) {
 			list += tok;
 		}
 		Gui_ReadPreyValueList( src, list, work, gui );
@@ -2485,7 +3487,11 @@ bool idWindow::Parse( idParser *src, bool rebuild) {
 	idStr work;
 
 	if (rebuild) {
+		// DUDE: the Prey window type the parent set before this parse (PREY_WIN_NONE for the other
+		// titles) outlives CleanUp, whose CommonInit clears it
+		const int keepPreyType = preyWindowType;
 		CleanUp();
+		preyWindowType = keepPreyType;
 	}
 
 	drawWin_t dwt;
@@ -2515,21 +3521,39 @@ bool idWindow::Parse( idParser *src, bool rebuild) {
 		// track what was parsed so we can maintain it for the guieditor
 		src->SetMarker ( );
 
-		if ( token == "windowDef" || token == "animationDef" || Gui_PreyStandInWindowType( token, gui ) ) {
+		if ( Gui_IsPreyTitle() && token.Icmp( "bindKeyDef" ) == 0 ) {
+			// DUDE: Prey's bindKeyDef is Doom 3's bindDef - the keys bound to its "bind" command, a click
+			// binds the next key ("Click on the bindings below to associate a key with an action") - with a
+			// groupColor the help screen's keyboard paints those keys in (DrawPreyKey)
+			idBindWindow *win = new idBindWindow(dc, gui);
+			win->SetPreyWindowType( PREY_WIN_BINDKEY );
+			SaveExpressionParseState();
+			win->Parse(src, rebuild);
+			RestoreExpressionParseState();
+			AddChild(win);
+			win->SetParent(this);
+			dwt.simp = NULL;
+			dwt.win = win;
+			drawWindows.Append(dwt);
+		}
+		else if ( token == "windowDef" || token == "animationDef" || Gui_PreyStandInWindowType( token, gui ) ) {
 			if (token == "animationDef") {
 				visible = false;
 				rect = idRectangle(0,0,0,0);
 			}
+			const int preyType = Gui_PreyWindowTypeOf( token );		// DUDE: Prey's window types (P4)
 			src->ExpectTokenType( TT_NAME, 0, &token );
 			token2 = token;
 			src->UnreadToken(&token);
 			drawWin_t *dw = FindChildByName(token2.c_str());
 			if (dw && dw->win) {
+				dw->win->SetPreyWindowType( preyType );
 				SaveExpressionParseState();
 				dw->win->Parse(src, rebuild);
 				RestoreExpressionParseState();
 			} else {
 				idWindow *win = new idWindow(dc, gui);
+				win->SetPreyWindowType( preyType );
 				SaveExpressionParseState();
 				win->Parse(src, rebuild);
 				RestoreExpressionParseState();
@@ -4758,6 +5782,11 @@ bool idWindow::IsSimple() {
 
 	// dont do simple windows when in gui editor
 	if ( com_editors & EDITOR_GUI ) {
+		return false;
+	}
+
+	// DUDE: a Prey window type draws more than an idSimpleWindow can (a buttonDef's art, ...)
+	if ( preyWindowType != PREY_WIN_NONE ) {
 		return false;
 	}
 

@@ -580,7 +580,10 @@ void idListWindow::Draw(int time, float x, float y) {
 			if ( flags & WIN_FOCUS ) {
 				idVec4 color = borderColor;
 				color.w = 1.0f;
-				dc->DrawRect(rect.x, rect.y + pixelOffset, rect.w, rect.h, 1.0f, color );
+				GetPreyColor( "focusColor", color );		// DUDE: a Prey listDef's own focus outline colour
+				if ( color.w > 0.0f ) {
+					dc->DrawRect(rect.x, rect.y + pixelOffset, rect.w, rect.h, 1.0f, color );
+				}
 			}
 		}
 		rect.y ++;

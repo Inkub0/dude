@@ -38,6 +38,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "framework/FileSystem.h"		// DUDE: FS_SetThreadReadSafe
 
 #include "framework/GameCallbacks_local.h"
+#include "framework/GameTitle.h"			// DUDE: Prey's _menushot
 
 #include "framework/ParallelFor.h"	// DUDE: parallel image load
 #include <atomic>						// DUDE: parallel image load
@@ -2342,6 +2343,11 @@ void idImageManager::Init() {
 	cinematicImage = ImageFromFunction("_cinematic", R_RGBA8Image );
 	scratchImage = ImageFromFunction("_scratch", R_RGBA8Image );
 	scratchImage2 = ImageFromFunction("_scratch2", R_RGBA8Image );
+	if ( GameTitle::Get().title == GAME_TITLE_PREY ) {
+		// DUDE: Prey's still of the game its menu opens over (guis/assets/menu/menuscreenshot; idSessionLocal::StartMenu
+		// captures into it as StartWipe captures _scratch)
+		ImageFromFunction( "_menushot", R_RGBA8Image );
+	}
 	accumImage = ImageFromFunction("_accum", R_RGBA8Image );
 	scratchCubeMapImage = ImageFromFunction("_scratchCubeMap", makeNormalizeVectorCubeMap );
 	currentRenderImage = ImageFromFunction("_currentRender", R_RGBA8Image );

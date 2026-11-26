@@ -27,6 +27,7 @@ If you have questions concerning this license or the applicable additional terms
 */
 
 #include "sys/platform.h"
+#include "framework/GameTitle.h"
 #include "framework/Session.h"
 #include "renderer/RenderWorld.h"
 
@@ -487,6 +488,11 @@ void idSoundEmitterLocal::CheckForCompletion( int current44kHzTime ) {
 					// DUDE: a pitched play (PlayRate) lasts length / rate
 					chan->Stop();
 
+					// DUDE: Prey - a voice-ducker line that played out lets the rest come back
+					if ( chan->parms.soundClass == SND_PREY_CLASS_VOICEDUCKER && GameTitle::Get().title == GAME_TITLE_PREY ) {
+						soundWorld->SetVoiceDucker( false );
+					}
+
 					// free hardware resources
 					chan->ALStop();
 
@@ -858,6 +864,12 @@ int idSoundEmitterLocal::StartSound( const idSoundShader *shader, const s_channe
 	}
 	chan->stopped = false;
 	chan->Start();
+
+	// DUDE: Prey - a voice-ducker line lowers the rest as it starts (and lets go as it completes,
+	// CheckForCompletion; a stopped one leaves the duck in place, as retail does)
+	if ( chanParms.soundClass == SND_PREY_CLASS_VOICEDUCKER && GameTitle::Get().title == GAME_TITLE_PREY ) {
+		soundWorld->SetVoiceDucker( true );
+	}
 
 	// we need to start updating the def and mixing it in
 	playing = true;

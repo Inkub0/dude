@@ -268,7 +268,8 @@ public:
 	bool				objectiveFailed;		// DUDE: Quake 4's game failed an objective on this map: no saving
 	idStr				ultraNightmareSave;		// file name (no path/extension) of the run's single checkpoint slot
 	bool				restartMenuUltraNightmare;	// the restart (death) menu is up for an Ultra Nightmare death: main menu only
-	bool				restartMenuBannerSaved;		// the menu's own "Restart2" hint line is saved below (it doubles as the GAME OVER banner)
+	bool				restartMenuBannerSaved;
+	bool				menuShotPending;		// DUDE: Prey - capture the game into _menushot at the next frame (Draw)		// the menu's own "Restart2" hint line is saved below (it doubles as the GAME OVER banner)
 	idStr				restartMenuBannerRect;
 	idStr				restartMenuBannerText;
 	idStr				restartMenuBannerColor;
@@ -315,6 +316,8 @@ public:
 	idUserInterface *	guiGameOver;
 	idUserInterface *	guiTest;
 	idUserInterface *	guiTakeNotes;
+	idUserInterface *	guiSubtitles;			// DUDE: Prey's guis/subtitles.gui (DrawPreySubtitles), NULL elsewhere
+	idStr				subtitleKeys[4];		// DUDE: the #str key each of its lines shows
 
 	idUserInterface *	guiMsg;
 	idUserInterface *	guiMsgRestore;				// store the calling GUI for restore
@@ -342,6 +345,7 @@ public:
 	void				Clear();
 
 	void				DrawCmdGraph();
+	void				DrawPreySubtitles();	// DUDE
 	void				Draw();
 
 	void				WriteCmdDemo( const char *name, bool save = false);

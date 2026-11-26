@@ -95,6 +95,17 @@ void idSoundWorldLocal::Init( idRenderWorld *renderWorld ) {
 				// pow(10.0, (-1150*1.5)/2000.0)
 				soundSystemLocal.alFilterf(listenerFilters[1], AL_LOWPASS_GAINHF, 0.137246f);
 			}
+
+			// DUDE: Prey's spirit-walk low-pass, its gains set as the effect turns on (SetSpiritWalkEffect)
+			alGetError();
+			soundSystemLocal.alGenFilters(2, spiritFilters);
+			if (alGetError() != AL_NO_ERROR) {
+				spiritFilters[0] = AL_FILTER_NULL;
+				spiritFilters[1] = AL_FILTER_NULL;
+			} else {
+				soundSystemLocal.alFilteri(spiritFilters[0], AL_FILTER_TYPE, AL_FILTER_LOWPASS);
+				soundSystemLocal.alFilteri(spiritFilters[1], AL_FILTER_TYPE, AL_FILTER_LOWPASS);
+			}
 			// allow reducing the gain effect globally via s_alReverbGain CVar
 			listenerSlotReverbGain = soundSystemLocal.s_alReverbGain.GetFloat();
 			soundSystemLocal.alAuxiliaryEffectSlotf(listenerSlot, AL_EFFECTSLOT_GAIN, listenerSlotReverbGain);
@@ -124,6 +135,8 @@ void idSoundWorldLocal::Init( idRenderWorld *renderWorld ) {
 	slowmoActive		= false;
 	slowmoSpeed			= 0;
 	enviroSuitActive	= false;
+	spiritWalkActive	= false;
+	voiceDuckFade.Clear();
 }
 
 /*
@@ -136,6 +149,9 @@ idSoundWorldLocal::idSoundWorldLocal() {
 	listenerSlot                  = 0;
 	listenerAreFiltersInitialized = false;
 	listenerSlotReverbGain = 1.0f;
+	spiritFilters[0] = AL_FILTER_NULL;
+	spiritFilters[1] = AL_FILTER_NULL;
+	spiritWalkActive = false;
 }
 
 /*
@@ -186,6 +202,11 @@ void idSoundWorldLocal::Shutdown() {
 				soundSystemLocal.alDeleteFilters(2, listenerFilters);
 				listenerFilters[0] = AL_FILTER_NULL;
 				listenerFilters[1] = AL_FILTER_NULL;
+			}
+			if (spiritFilters[0] != AL_FILTER_NULL && spiritFilters[1] != AL_FILTER_NULL) {
+				soundSystemLocal.alDeleteFilters(2, spiritFilters);
+				spiritFilters[0] = AL_FILTER_NULL;
+				spiritFilters[1] = AL_FILTER_NULL;
 			}
 		}
 		listenerSlotReverbGain = 1.0f;
@@ -1143,6 +1164,9 @@ void idSoundWorldLocal::ForegroundUpdate( int current44kHzTime ) {
 	if ( fpa[0] ) {
 		AVIUpdate();
 	}
+
+	// DUDE: Prey's testVoiceAmplitude readout
+	Snd_PreyVoiceAmplitudeTick( this );
 }
 
 /*
@@ -1760,6 +1784,12 @@ void idSoundWorldLocal::AddChannelContribution( idSoundEmitterLocal *sound, idSo
 	fadeDb = soundClassFade[parms->soundClass].FadeDbAt44kHz( current44kHz );
 	volume *= soundSystemLocal.dB2Scale( fadeDb );
 
+	// DUDE: Prey's voice ducker lowers the normal and spirit classes under dialogue (SetVoiceDucker)
+	const bool prey = GameTitle::Get().title == GAME_TITLE_PREY;
+	if ( prey && ( parms->soundClass == SND_PREY_CLASS_NORMAL || parms->soundClass == SND_PREY_CLASS_SPIRIT ) ) {
+		volume *= soundSystemLocal.dB2Scale( voiceDuckFade.FadeDbAt44kHz( current44kHz ) );
+	}
+
 	// DUDE: Quake 4's mix (quake4/SettingsQ4.h): music (sound class 3) by its music volume, every
 	// other positional sound but voice-over by the ambient volume - so voice-over stays above the
 	// rest as in retail; nothing for Doom 3
@@ -1804,6 +1834,10 @@ void idSoundWorldLocal::AddChannelContribution( idSoundEmitterLocal *sound, idSo
 			// we tweak the spatialization bias when you are inside the minDistance
 			spatialize = dlen / mind;
 		}
+		// DUDE: Prey's omniWhenClose - within its minDistance the sound plays in every speaker alike
+		if ( ( parms->soundShaderFlags & SSF_PREY_OMNI_WHEN_CLOSE ) && dlen <= mind ) {
+			omni = true;
+		}
 	}
 
 	//
@@ -1842,7 +1876,9 @@ void idSoundWorldLocal::AddChannelContribution( idSoundEmitterLocal *sound, idSo
 
 	// global volume scale - DG: now done after clamping to 1.0, so reducing the
 	// global volume doesn't cause the different weapon volume issues described above
-	volume *= soundSystemLocal.dB2Scale( idSoundSystemLocal::s_volume.GetFloat() );
+	// DUDE: Prey scales its music class by its music volume in place of the master volume (retail PREY.exe 1.4)
+	const bool preyMusic = prey && parms->soundClass == SND_PREY_CLASS_MUSIC;
+	volume *= soundSystemLocal.dB2Scale( ( preyMusic ? idSoundSystemLocal::s_musicVolume : idSoundSystemLocal::s_volume ).GetFloat() );
 
 	//
 	// do we have anything to add?
@@ -1851,6 +1887,12 @@ void idSoundWorldLocal::AddChannelContribution( idSoundEmitterLocal *sound, idSo
 		return;
 	}
 	chan->lastVolume = volume;
+
+	// DUDE: Prey's profanity bleep (com_profanity 0) silences its window; after lastVolume, so the
+	// channel goes on being fed through it (a streamed line would otherwise run dry)
+	if ( prey && PreyBleepSilences( chan, current44kHz ) ) {
+		volume = 0.0f;
+	}
 
 	//
 	// fetch the sound from the cache as 44kHz, 16 bit samples
@@ -1896,12 +1938,20 @@ void idSoundWorldLocal::AddChannelContribution( idSoundEmitterLocal *sound, idSo
 			alSourcef( chan->openalSource, AL_PITCH, ( ( slowmoActive && !chan->disallowSlow ) ? ( slowmoSpeed ) : ( 1.0f ) ) * chan->PlayRate( sound ) );
 
 			if (idSoundSystemLocal::useEFXReverb) {
+				// DUDE: Prey's noReverb - no send into the reverb slot
+				const ALint reverbSlot = ( parms->soundShaderFlags & SSF_PREY_NOREVERB ) ? (ALint)AL_EFFECTSLOT_NULL : (ALint)listenerSlot;
+				// DUDE: Prey's spirit walk muffles every mono normal-class source, whatever its flags
+				const bool spiritMuffle = spiritWalkActive && parms->soundClass == SND_PREY_CLASS_NORMAL
+										&& chan->leadinSample->objectInfo.nChannels == 1 && spiritFilters[0] != AL_FILTER_NULL;
 				if (enviroSuitActive) {
 					alSourcei(chan->openalSource, AL_DIRECT_FILTER, listenerFilters[0]);
-					alSource3i(chan->openalSource, AL_AUXILIARY_SEND_FILTER, listenerSlot, 0, listenerFilters[1]);
+					alSource3i(chan->openalSource, AL_AUXILIARY_SEND_FILTER, reverbSlot, 0, listenerFilters[1]);
+				} else if (spiritMuffle) {
+					alSourcei(chan->openalSource, AL_DIRECT_FILTER, spiritFilters[0]);
+					alSource3i(chan->openalSource, AL_AUXILIARY_SEND_FILTER, reverbSlot, 0, spiritFilters[1]);
 				} else {
 					alSourcei(chan->openalSource, AL_DIRECT_FILTER, AL_FILTER_NULL);
-					alSource3i(chan->openalSource, AL_AUXILIARY_SEND_FILTER, listenerSlot, 0, AL_FILTER_NULL);
+					alSource3i(chan->openalSource, AL_AUXILIARY_SEND_FILTER, reverbSlot, 0, AL_FILTER_NULL);
 				}
 			}
 
@@ -2083,7 +2133,7 @@ idSoundWorldLocal::FindAmplitude
 ===============
 */
 float idSoundWorldLocal::FindAmplitude( idSoundEmitterLocal *sound, const int localTime, const idVec3 *listenerPosition,
-									   const s_channelType channel, bool shakesOnly ) {
+									   const s_channelType channel, bool shakesOnly, int requiredFlags ) {
 	int		i, j;
 	soundShaderParms_t *parms;
 	float	volume;
@@ -2117,6 +2167,11 @@ float idSoundWorldLocal::FindAmplitude( idSoundEmitterLocal *sound, const int lo
 		}
 
 		if ( channel != SCHANNEL_ANY && chan->triggerChannel != channel) {
+			continue;
+		}
+
+		// DUDE: Prey's voice amplitude counts only its "jawFlap" sounds
+		if ( ( chan->parms.soundShaderFlags & requiredFlags ) != requiredFlags ) {
 			continue;
 		}
 
@@ -2251,8 +2306,17 @@ void	idSoundWorldLocal::FadeSoundClasses( const int soundClass, const float to, 
 		common->Error( "idSoundWorldLocal::FadeSoundClasses: bad soundClass %i", soundClass );
 	}
 
-	idSoundFade	*fade = &soundClassFade[ soundClass ];
+	FadeTo( &soundClassFade[ soundClass ], to, over );
+}
 
+/*
+=================
+idSoundWorldLocal::FadeTo
+
+Starts fade on its way to volume to (dB) over seconds, from where it is now (FadeSoundClasses)
+=================
+*/
+void idSoundWorldLocal::FadeTo( idSoundFade *fade, const float to, const float over ) {
 	int	length44kHz = soundSystemLocal.MillisecondsToSamples( over * 1000 );
 
 	// if it is already fading to this volume at this rate, don't change it
@@ -2302,4 +2366,48 @@ idSoundWorldLocal::SetEnviroSuit
 */
 void idSoundWorldLocal::SetEnviroSuit( bool active ) {
 	enviroSuitActive = active;
+}
+
+/*
+=================
+idSoundWorldLocal::SetSpiritWalkEffect
+
+DUDE: Prey's spirit world. Retail adds s_lowPassSpirit (EAX source occlusion, mB) to every mono
+normal-class source while it is on. Read here as OpenAL Soft's EAX emulation reads occlusion, with
+EAX's default ratios (LF 0.25, direct 1.0, room 1.5): the direct path low-passed to occlusion * 0.25
+overall and occlusion at high frequencies, the reverb send to occlusion * 0.75 and occlusion * 1.5.
+The game's -8 dB fade of the normal class is its own FadeSoundClasses call.
+=================
+*/
+void idSoundWorldLocal::SetSpiritWalkEffect( bool active ) {
+	if ( active && spiritFilters[0] != AL_FILTER_NULL ) {
+		const float mB = idMath::ClampFloat( -10000.0f, 0.0f, idSoundSystemLocal::s_lowPassSpirit.GetFloat() );
+		const float directGain = idMath::Pow( 10.0f, mB * 0.25f / 2000.0f );
+		const float sendGain = idMath::Pow( 10.0f, mB * 0.75f / 2000.0f );
+		const float directHF = idMath::Pow( 10.0f, mB / 2000.0f ) / directGain;
+		const float sendHF = idMath::Pow( 10.0f, mB * 1.5f / 2000.0f ) / sendGain;
+		soundSystemLocal.alFilterf( spiritFilters[0], AL_LOWPASS_GAIN, directGain );
+		soundSystemLocal.alFilterf( spiritFilters[0], AL_LOWPASS_GAINHF, Min( directHF, 1.0f ) );
+		soundSystemLocal.alFilterf( spiritFilters[1], AL_LOWPASS_GAIN, sendGain );
+		soundSystemLocal.alFilterf( spiritFilters[1], AL_LOWPASS_GAINHF, Min( sendHF, 1.0f ) );
+	}
+	spiritWalkActive = active;
+}
+
+/*
+=================
+idSoundWorldLocal::SetVoiceDucker
+
+DUDE: Prey's dialogue ducking: the normal and spirit classes fade to s_voiceDuckVolume over
+s_voiceDuckFadeTimeOut, and back to 0 dB over s_voiceDuckFadeTimeIn. Its game calls it around a
+dialogue (hhPlayer::DialogStart / DialogStop); a voice-ducker class line calls it as it starts and as it
+completes (idSoundEmitterLocal). A fade of its own, on top of the class fades the game sets.
+=================
+*/
+void idSoundWorldLocal::SetVoiceDucker( bool active ) {
+	if ( active ) {
+		FadeTo( &voiceDuckFade, idSoundSystemLocal::s_voiceDuckVolume.GetFloat(), idSoundSystemLocal::s_voiceDuckFadeTimeOut.GetFloat() );
+	} else {
+		FadeTo( &voiceDuckFade, 0.0f, idSoundSystemLocal::s_voiceDuckFadeTimeIn.GetFloat() );
+	}
 }

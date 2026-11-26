@@ -129,6 +129,7 @@ public:
 	enum {
 		CURSOR_ARROW,
 		CURSOR_HAND,
+		CURSOR_EARTH,		// DUDE: Prey's third cursor, "cursor 2 // Earth cursor" (the arrow; Init)
 		CURSOR_COUNT
 	};
 
@@ -223,6 +224,9 @@ private:
 
 	// DG: this is used for the "make sure menus are rendered as 4:3" hack
 	idVec2				fixScaleForMenu;
+public:
+	bool				GetMenuScaleFix( void ) const { return fixScaleForMenu.x != 1.0f || fixScaleForMenu.y != 1.0f; }	// DUDE
+private:
 	idVec2				fixOffsetForMenu;
 
 	idVec2				drawOffset;			// DUDE: SetDrawOffset

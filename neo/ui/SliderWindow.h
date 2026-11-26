@@ -81,6 +81,7 @@ private:
 	bool				vertical;
 	bool				verticalFlip;
 	bool				scrollbar;
+	bool				volumeSlider;	// DUDE: Prey's "volumeslider" - a linear 0..1 volume over a dB cvar
 	idWindow *			buddyWin;
 	idStr				thumbShader;
 

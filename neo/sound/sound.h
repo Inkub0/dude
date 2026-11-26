@@ -69,6 +69,20 @@ static const int	SSF_IS_VO =				BIT(13);	// a voice-over line (the game passes i
 static const int	SSF_CAUSE_RUMBLE =		BIT(14);	// shakes the controller
 static const int	SSF_CENTER =			BIT(15);	// plays through the centre speaker only
 static const int	SSF_HILITE =			BIT(16);	// draws its emitter's debug info
+// DUDE: Prey (2006). Its SDK numbers these 10-13, which Quake 4's take here; the Prey game library's facade (P5)
+// moves them to these bits
+static const int	SSF_PREY_VOICEAMPLITUDE =	BIT(17);	// "jawFlap": counts in the voice amplitude (lip sync)
+static const int	SSF_PREY_OMNI_WHEN_CLOSE =	BIT(18);	// "omniWhenClose": omnidirectional within minDistance
+static const int	SSF_PREY_NOREVERB =			BIT(19);	// "noReverb": no reverb send
+static const int	SSF_PREY_NOPORTALFLOW =		BIT(20);	// "noPortalFlow": does not flow through game portals
+
+// DUDE: Prey (2006): one subtitle line of a sound shader ("subtitleN [cK] <seconds> <text>")
+typedef struct {
+	int						number;			// N of "subtitleN" (a later line with the same N replaces it)
+	float					time;			// seconds after the start it shows; it lasts until the next one's
+	int						slot;			// the subtitles.gui line, 0-3: cK gives K - 1, a combat line 3 more
+	idStr					text;			// a #str key
+} soundPreySubtitle_t;
 
 // these options can be overriden from sound shader defaults on a per-emitter and per-channel basis
 typedef struct {
@@ -163,6 +177,12 @@ private:
 	bool					noShakes;
 	idStrList				shakeData;					// per entry index, "" = none
 
+	// DUDE: Prey (appended)
+	idList<soundPreySubtitle_t>	preySubtitles;			// by number, which is their order in time
+	int						preyBleepSample;			// the entry com_profanity 0 silences ("bleep"), -1 none
+	float					preyBleepDelay;				// seconds after that entry's start
+	float					preyBleepDuration;			// seconds
+
 private:
 	void					Init( void );
 	bool					ParseShader( idLexer &src );
@@ -217,6 +237,11 @@ public:
 
 	// for save games.  Index will always be > 0
 	virtual	int				Index( void ) const = 0;
+
+	// DUDE: Prey (appended). CurrentAmplitude's measure of what plays on the channel (SCHANNEL_ANY:
+	// every one) from shaders flagged "jawFlap" only, 0 when none plays; Prey's game moves a
+	// speaker's jaw by it
+	virtual float			CurrentVoiceAmplitude( const s_channelType channel ) = 0;
 };
 
 /*
@@ -291,6 +316,11 @@ public:
 	virtual void			SetSlowmo( bool active ) = 0;
 	virtual void			SetSlowmoSpeed( float speed ) = 0;
 	virtual void			SetEnviroSuit( bool active ) = 0;
+
+	// DUDE: Prey (2006), appended. The spirit world's muffle on normal-class sounds (its game pairs it with
+	// FadeSoundClasses( 0, -8, 1 )), and the voice ducker: normal and spirit-class sounds lowered under dialogue
+	virtual void			SetSpiritWalkEffect( bool active ) = 0;
+	virtual void			SetVoiceDucker( bool active ) = 0;
 };
 
 

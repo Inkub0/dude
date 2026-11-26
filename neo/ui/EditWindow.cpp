@@ -284,10 +284,12 @@ const char *idEditWindow::HandleEvent(const sysEvent_t *event, bool *updateVisua
 
 		if ( dc->GetOverStrike() ) {
 			if ( maxChars && cursorPos >= maxChars ) {
+				RunScriptCommands( ON_MAXCHARS );		// DUDE: Prey's onMaxChars (no script elsewhere)
 				return "";
 			}
 		} else {
 			if ( ( len == MAX_EDITFIELD - 1 ) || ( maxChars && len >= maxChars ) ) {
+				RunScriptCommands( ON_MAXCHARS );
 				return "";
 			}
 			memmove( &buffer[ cursorPos + 1 ], &buffer[ cursorPos ], len + 1 - cursorPos );

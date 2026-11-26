@@ -41,6 +41,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "quake4/GuiPatchesQ4.h"
 #include "framework/LoadTiming.h"
 #include "framework/Session_local.h"
+#include "sound/SoundPrey.h"
 
 // DUDE: load-phase sub-timers (LoadTiming.h); reset at the top of ExecuteMapChange
 loadTiming_t loadTiming;
@@ -62,6 +63,8 @@ idCVar	idSessionLocal::com_minTics( "com_minTics", "1", CVAR_SYSTEM, "" );
 idCVar	idSessionLocal::com_showTics( "com_showTics", "0", CVAR_SYSTEM | CVAR_BOOL, "" );
 idCVar	idSessionLocal::com_fixedTic( "com_fixedTic", "0", CVAR_SYSTEM | CVAR_INTEGER | CVAR_ARCHIVE, "", -1, 10 );
 extern idCVar com_interpolate; // declared in Common.cpp; when set, don't block waiting for the next game tic
+// DUDE: Prey's subtitles setting (the Options menu's Subtitles choice writes it); retail's default, off
+idCVar g_subtitles( "g_subtitles", "0", CVAR_SYSTEM | CVAR_BOOL | CVAR_ARCHIVE, "Prey: display subtitles" );
 extern idCVar r_scaleMenusTo43;
 
 // DUDE benchmark (docs/benchmark.md). Doom 3's timedemo consumed one 30 Hz demo frame per
@@ -390,6 +393,7 @@ void idSessionLocal::Clear() {
 	ultraNightmareSave.Clear();
 	restartMenuUltraNightmare = false;
 	restartMenuBannerSaved = false;
+	menuShotPending = false;
 
 	currentMapName.Clear();
 	aviDemoShortName.Clear();
@@ -449,7 +453,7 @@ idSessionLocal::idSessionLocal
 idSessionLocal::idSessionLocal() {
 	guiInGame = guiMainMenu = guiIntro \
 		= guiRestartMenu = guiLoading = guiGameOver = guiActive \
-		= guiTest = guiMsg = guiMsgRestore = guiTakeNotes = NULL;
+		= guiTest = guiMsg = guiMsgRestore = guiTakeNotes = guiSubtitles = NULL;
 
 	menuSoundWorld = NULL;
 
@@ -659,9 +663,16 @@ static void Session_TestGUI_f( const idCmdArgs &args ) {
 idSessionLocal::TestGUI
 ================
 */
+void UI_CallStartup( idUserInterface *gui );		// UserInterface.cpp (DUDE: Prey's CallStartup)
+
 void idSessionLocal::TestGUI( const char *guiName ) {
 	if ( guiName && *guiName ) {
 		guiTest = uiManager->FindGui( guiName, true, false, true );
+		// DUDE: Prey's help screen (guis/help.gui) lists key bindings, which its game fills; show them here too
+		if ( guiTest != NULL && GameTitle::Get().title == GAME_TITLE_PREY ) {
+			guiTest->SetKeyBindingNames();
+			UI_CallStartup( guiTest );		// as its game does (onStartup)
+		}
 	} else {
 		guiTest = NULL;
 	}
@@ -2025,6 +2036,34 @@ void idSessionLocal::LoadLoadingGui( const char *mapName ) {
 		guiLoading->SetStateString( "loading_levelname",
 			common->GetLanguageDict()->GetString( mapDef->dict.GetString( "name", mapName ) ) );
 	}
+	// DUDE: Prey's one loading GUI (guis/map/loading.gui) draws "gui::image" behind the level's name,
+	// "gui::friendlyname", and its engine fills both (retail PREY.exe 1.4 as openPREY reads it:
+	// idSessionLocal::LoadLoadingGui, idFileSystemLocal::FindMapScreenshot). The picture: a loading
+	// save's own screenshot, else guis/assets/loading/<map>, else the generic guis/assets/loading/loading
+	// (retail also looks in addon paks not mounted yet; DUDE does not). The name: the mapDef's, localized,
+	// else the map's.
+	if ( GameTitle::Get().title == GAME_TITLE_PREY ) {
+		idStr image;
+		if ( loadingSaveGame && savegameFile != NULL ) {
+			idStr shot = savegameFile->GetName();
+			shot.SetFileExtension( ".tga" );
+			if ( fileSystem->ReadFile( shot, NULL, NULL ) != -1 ) {
+				image = shot;
+				// the same save name may hold a newer screenshot than the one already loaded
+				const idMaterial *material = declManager->FindMaterial( image );
+				if ( material != NULL ) {
+					material->ReloadImages( false );
+				}
+			}
+		}
+		if ( image.IsEmpty() ) {
+			const idStr mapShot = va( "guis/assets/loading/%s", stripped.c_str() );
+			image = ( fileSystem->ReadFile( mapShot + ".tga", NULL, NULL ) != -1 ) ? mapShot : idStr( "guis/assets/loading/loading" );
+		}
+		guiLoading->SetStateString( "image", image );
+		guiLoading->SetStateString( "friendlyname", mapDef != NULL ? common->GetLanguageDict()->GetString( mapDef->dict.GetString( "name", mapName ) ) : mapName );
+		guiLoading->StateChanged( com_frameTime );
+	}
 	// DUDE: Quake 4's loading GUIs (guis/loading/*.gui) are 640x480 layouts with 4:3 art but,
 	// unlike its menus and Doom 3's per-map loading GUIs, carry no "menugui 1", so they
 	// stretched to the screen's width. Fit them to 4:3 like menus (r_scaleMenusTo43) through
@@ -3240,6 +3279,22 @@ void idSessionLocal::Draw() {
 	D3P_ScopedCPUSample(Session_Draw);
 	bool fullConsole = false;
 
+	// DUDE: Prey's menu opens over a still of the game (StartMenu asked for it). Captured here, inside the frame:
+	// rendered before BeginFrame, the game's view reused the last frame's dynamic models, whose frame-temporary
+	// vertices were already gone (the still's particles drew as long streaks). The game draws into the crop as
+	// StartWipe draws it - the whole screen rounded down to powers of two, so the capture fills its texture -
+	// then the menu draws over it
+	if ( menuShotPending ) {
+		menuShotPending = false;
+		idUserInterface *menu = guiActive;
+		guiActive = NULL;
+		renderSystem->CropRenderSize( 640, 480, true );
+		Draw();
+		renderSystem->CaptureRenderToImage( "_menushot" );
+		renderSystem->UnCrop();
+		guiActive = menu;
+	}
+
 	if ( insideExecuteMapChange || loadClickPending ) {
 		if ( guiLoading ) {
 			guiLoading->Redraw( com_frameTime );
@@ -3292,6 +3347,8 @@ void idSessionLocal::Draw() {
 		if ( writeDemo ) {
 			renderSystem->WriteDemoPics();
 		}
+
+		DrawPreySubtitles();
 	} else {
 #if ID_CONSOLE_LOCK
 		if ( com_allowConsole.GetBool() ) {
@@ -3332,6 +3389,48 @@ void idSessionLocal::Draw() {
 	// draw the half console / notify console on top of everything
 	if ( !fullConsole ) {
 		console->Draw( false );
+	}
+}
+
+/*
+===============
+idSessionLocal::DrawPreySubtitles
+
+DUDE: Prey. Its engine shows the subtitles of the sounds playing (their shaders' "subtitleN" lines)
+over the game view, through guis/subtitles.gui: line N's text in "subtitleTextN", shown with
+"subtitleAlphaN" 1. With g_subtitles 0 the lines empty. The text is the #str key's string, its
+<PROFANITY> marks resolved by com_profanity.
+===============
+*/
+void idSessionLocal::DrawPreySubtitles() {
+	if ( guiSubtitles == NULL ) {
+		return;
+	}
+	idStr keys[SND_PREY_SUBTITLE_SLOTS];
+	if ( g_subtitles.GetBool() ) {
+		Snd_PreySubtitleKeys( keys );
+	}
+	bool changed = false;
+	bool any = false;
+	for ( int i = 0; i < SND_PREY_SUBTITLE_SLOTS; i++ ) {
+		any |= !keys[i].IsEmpty();
+		if ( keys[i] == subtitleKeys[i] ) {
+			continue;
+		}
+		subtitleKeys[i] = keys[i];
+		idStr text;
+		if ( !keys[i].IsEmpty() ) {
+			Snd_PreyFilterProfanity( common->GetLanguageDict()->GetString( keys[i] ), text );
+		}
+		guiSubtitles->SetStateString( va( "subtitleText%d", i + 1 ), text );
+		guiSubtitles->SetStateFloat( va( "subtitleAlpha%d", i + 1 ), keys[i].IsEmpty() ? 0.0f : 1.0f );
+		changed = true;
+	}
+	if ( changed ) {
+		guiSubtitles->StateChanged( com_frameTime );
+	}
+	if ( any ) {
+		guiSubtitles->Redraw( com_frameTime );
 	}
 }
 
@@ -3826,10 +3925,16 @@ void idSessionLocal::Init() {
 	// DUDE: a freshly loaded restart menu has all its rows where its file puts them
 	restartMenuUltraNightmare = false;
 	restartMenuBannerSaved = false;
-	guiGameOver = uiManager->FindGui( "guis/gameover.gui", true, false, true );
+	// DUDE: Prey ships no game-over GUI (nothing shows guiGameOver); not asked for, so no warning at every start
+	guiGameOver = ( GameTitle::Get().title == GAME_TITLE_PREY ) ? NULL : uiManager->FindGui( "guis/gameover.gui", true, false, true );
 	guiMsg = uiManager->FindGui( "guis/msg.gui", true, false, true );
 	guiTakeNotes = uiManager->FindGui( "guis/takeNotes.gui", true, false, true );
 	guiIntro = uiManager->FindGui( "guis/intro.gui", true, false, true );
+	// DUDE: Prey's engine shows its sound shaders' subtitles through this GUI (DrawPreySubtitles)
+	guiSubtitles = ( GameTitle::Get().title == GAME_TITLE_PREY ) ? uiManager->FindGui( "guis/subtitles.gui", true, false, true ) : NULL;
+	for ( int i = 0; i < 4; i++ ) {
+		subtitleKeys[i].Empty();
+	}
 
 	whiteMaterial = declManager->FindMaterial( "_white" );
 

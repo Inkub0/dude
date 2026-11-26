@@ -50,6 +50,9 @@ void idSoundShader::Init( void ) {
 	maxFrequencyShift = 1.0f;
 	frequentlyUsed = false;
 	noShakes = false;
+	preyBleepSample = -1;
+	preyBleepDelay = 0.0f;
+	preyBleepDuration = 0.0f;
 }
 
 /*
@@ -75,7 +78,7 @@ idSoundShader::Size
 =================
 */
 size_t idSoundShader::Size( void ) const {
-	return sizeof( idSoundShader ) + shakeData.Allocated();
+	return sizeof( idSoundShader ) + shakeData.Allocated() + preySubtitles.Allocated();
 }
 
 /*
@@ -87,6 +90,10 @@ void idSoundShader::FreeData() {
 	numEntries = 0;
 	numLeadins = 0;
 	shakeData.Clear();
+	preySubtitles.Clear();
+	preyBleepSample = -1;
+	preyBleepDelay = 0.0f;
+	preyBleepDuration = 0.0f;
 }
 
 /*
@@ -179,6 +186,67 @@ static int Snd_PreySoundClass( idToken &token ) {
 		}
 	}
 	return ( token.type == TT_NUMBER ) ? token.GetIntValue() : -1;
+}
+
+/*
+===============
+Snd_ParsePreySubtitle
+
+"subtitleN [cK] <seconds> <text>" and "subtitlecombatN ...", as retail Prey reads them: N from 1
+(none = 1), K 1-4 the subtitles.gui line, a combat line three lines further down. A line with the
+number of an earlier one replaces it; the list stays in number order, which is their order in time.
+===============
+*/
+static bool Snd_ParsePreySubtitle( idLexer &src, const idToken &directive, idList<soundPreySubtitle_t> &list ) {
+	const bool combat = !directive.IcmpPrefix( "subtitlecombat" );
+	const char *suffix = directive.c_str() + idStr::Length( combat ? "subtitlecombat" : "subtitle" );
+	for ( const char *p = suffix; *p != '\0'; p++ ) {
+		if ( *p < '0' || *p > '9' ) {
+			src.Warning( "unknown keyword '%s' (a subtitle is subtitleN or subtitlecombatN)", directive.c_str() );
+			return false;
+		}
+	}
+	const int number = ( suffix[0] != '\0' ) ? atoi( suffix ) : 1;
+	if ( number < 1 ) {
+		src.Warning( "subtitle number out of range in '%s'", directive.c_str() );
+		return false;
+	}
+	idToken token;
+	if ( !src.ReadTokenOnLine( &token ) ) {
+		src.Warning( "expected time after %s", directive.c_str() );
+		return false;
+	}
+	int slot = 0;
+	if ( token[0] == 'c' || token[0] == 'C' ) {
+		const int channel = atoi( token.c_str() + 1 );
+		if ( channel < 1 || channel > 4 ) {
+			src.Warning( "subtitle line '%s' out of range 1-4", token.c_str() );
+			return false;
+		}
+		slot = channel - 1;
+		if ( !src.ReadTokenOnLine( &token ) ) {
+			src.Warning( "expected time after subtitle channel" );
+			return false;
+		}
+	}
+	soundPreySubtitle_t sub;
+	sub.number = number;
+	sub.time = token.GetFloatValue();
+	sub.slot = combat ? slot + 3 : slot;
+	if ( !src.ReadTokenOnLine( &token ) ) {
+		src.Warning( "expected text after %s and its time", directive.c_str() );
+		return false;
+	}
+	sub.text = token;
+	int i;
+	for ( i = 0; i < list.Num() && list[i].number < number; i++ ) {
+	}
+	if ( i < list.Num() && list[i].number == number ) {
+		list[i] = sub;
+	} else {
+		list.Insert( sub, i );
+	}
+	return true;
 }
 
 // A Prey keyword parsed but not acted on yet: once per keyword
@@ -364,15 +432,32 @@ bool idSoundShader::ParseShader( idLexer &src ) {
 				}
 			}
 		}
-		// DUDE: Prey (2006) keywords the mixer and game library act on later (P4/P5)
-		else if ( Snd_IsPrey() && ( !token.Icmp( "noReverb" ) || !token.Icmp( "noPortalFlow" )
-				  || !token.Icmp( "omniWhenClose" ) || !token.Icmp( "jawFlap" ) ) ) {
-			Snd_PreyReportOnce( token, GetName(), "not acted on yet" );
+		// DUDE: Prey (2006) flags (its SDK's SSF_*, at DUDE's bits: sound.h). The mixer acts on noReverb and
+		// omniWhenClose; noPortalFlow keeps a sound out of the game portals, which carry no sound in DUDE yet;
+		// jawFlap's voice amplitude is the game library's to read (P5)
+		else if ( Snd_IsPrey() && !token.Icmp( "noReverb" ) ) {
+			parms.soundShaderFlags |= SSF_PREY_NOREVERB;
 		}
-		else if ( Snd_IsPrey() && ( !token.IcmpPrefix( "subtitle" ) || !token.Icmp( "bleep" ) ) ) {
-			// "subtitle1 <time> <string>", "bleep <a> <b> <c>": subtitles and profanity bleeps
-			Snd_PreyReportOnce( token, GetName(), "read, not shown or played yet" );
-			Decl_SkipValuesOnLine( src );
+		else if ( Snd_IsPrey() && !token.Icmp( "omniWhenClose" ) ) {
+			parms.soundShaderFlags |= SSF_PREY_OMNI_WHEN_CLOSE;
+		}
+		else if ( Snd_IsPrey() && !token.Icmp( "noPortalFlow" ) ) {
+			parms.soundShaderFlags |= SSF_PREY_NOPORTALFLOW;
+		}
+		else if ( Snd_IsPrey() && !token.Icmp( "jawFlap" ) ) {
+			parms.soundShaderFlags |= SSF_PREY_VOICEAMPLITUDE;
+		}
+		else if ( Snd_IsPrey() && !token.IcmpPrefix( "subtitle" ) ) {
+			// shown by the session (subtitles.gui) while the sound plays
+			if ( !Snd_ParsePreySubtitle( src, token, preySubtitles ) ) {
+				Decl_SkipValuesOnLine( src );
+			}
+		}
+		else if ( Snd_IsPrey() && !token.Icmp( "bleep" ) ) {
+			// "bleep <entry> <delay> <duration>": the mixer silences that part of that entry with com_profanity 0
+			preyBleepSample = src.ParseInt();
+			preyBleepDelay = src.ParseFloat();
+			preyBleepDuration = src.ParseFloat();
 		}
 		else if ( Snd_IsPrey() && !token.Icmp( "if" ) ) {
 			// "if ( parm6 == 0 ) <sample>": one retail shader, which its own comment calls

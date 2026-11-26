@@ -847,6 +847,392 @@ and the moving deforms do not touch them). What it needs:
   ceiling"). If retail is dimmer: an opt-in per-map list of fake bounce lights to fade where RTGI runs (the light
   editor's deletes only reach Path Tracing today). A heuristic detector is not reliable.
 
+### 3.9 P4 plan: GUI and sound (started 2026-11-25)
+
+P3 closed 2026-11-25 (gate passed; master `842ddcda`, two all-title fixes before it). P4 is on `feat/prey-p4-gui-sound`.
+Who owns what, from the SDK: Prey's window types are the engine's (its SDK has none of them), so DUDE writes them; the
+sound system's effects and subtitle storage are the engine's too, but the game switches them on and draws the
+subtitles on its HUD (`hhSound`, `game_player.cpp`), so those parts only show once P5's game library calls them.
+openPREY draws the window types in its `Window.cpp` (button segments, frames, tab pages, credits): a behaviour
+reference, rewritten in DUDE's own code (decision 5).
+
+**GUI** (counts from `tools/prey/prey_gui_census.py`, the main menu and its 39 fragments):
+1. `buttonDef` (417): edge art `leftMat` / `middleMat` / `rightMat` (+ the `*HoverMat` set), `edgeWidth`,
+   `hoverBorderColor`, `hoverMatColor`. **Built 2026-11-25** (`Window.cpp` `idWindow::DrawPreyButton`; every window
+   now carries its Prey type, `PREY_WIN_*`, set by the parser): left cap `edgeWidth` wide (half the height without
+   one), stretched middle, right cap or the left one mirrored, in `matColor`; over it, the hover set and
+   `hoverMatColor`. `hoverBorderColor` not drawn yet. **Did not draw until item 3's fix**: the parser sets the type
+   before a window's `Parse`, whose `CleanUp` (run on every GUI load, which parses with rebuild) ends in `CommonInit`
+   and cleared it, so every Prey window had type 0 (the hover animation the user saw is the scripts'). `Parse` now
+   keeps the type through `CleanUp`, as openPREY keeps its def type there; and a Prey window with no children or
+   scripts no longer becomes an `idSimpleWindow` (`IsSimple`), which would drop its art. User check pending.
+2. `superWindowDef` (64): frames from `cornerMat` / `topMat` / `leftMat` with `cornerSize`, `edgeSize`, `margins`.
+   **Built 2026-11-25** (`idWindow::DrawPreySuperWindowFrame`, the fill in `DrawBackground`), as openPREY's
+   `DrawRetailSuperWindowFrame`: `cornerMat` in the four corners `cornerSize` big (mirrored right, flipped
+   bottom), `topMat` between them top and bottom `edgeSize` deep (the menu's `window_top` band is 38% of its
+   image, 1.5 units at 4 - the claw's own rail at 32), `leftMat` down both sides; all in `matColor`. The fill
+   (`backcolor`, `background`) keeps inside `margins` "left, right, top, bottom". A window no taller than its
+   corners draws only the bottom row (the panels' slide-in starts 32 high). Two families in the 37: the menu
+   panels (`window_cornerUL` claws, no `leftMat`, `_black` fill at 0.5-0.7) and the picture frames
+   (`pictureframe_*`, 4-unit corners). Checked offline: the Options panel's claws, rails and fill land where
+   the layout puts them. User check pending. The panels' black fill vanished from the High tier up on Vulkan (user,
+   2026-11-25): an all-zero-alpha image (`_black`) sampled alpha 0 on VK's uncompressed tiers where GL samples 1;
+   fixed for all titles in the Vulkan upload (docs/vulkan-backend.md M4, "All-zero alpha"). **User check passed
+   2026-11-25** (claws, rails and fill on the bottom bar). The earth halo behind the menu banded on Medium (DXT3's
+   16-level alpha): textures are now uncompressed by default in every title and preset, compression an opt-in
+   (feat/textures-uncompressed-default); user: smooth.
+3. `tabContainerDef` (23) / `tabDef` (80): one page shown at a time, the tab buttons' art (`button*Mat`,
+   `buttonActive*Mat`, `buttonEdgeWidth`), `activeColor`, `hoverMatColor`, `seperatorLines`, `tabHeight`,
+   `horizontal`, `activeTab`, the `onTabActivate` events. **Built 2026-11-25** (`Window.cpp`, `idWindow::PreyTab*`,
+   `DrawPreyTabs`, `DrawPreyTabOutline`): the container shows the tabDef `activeTab` names and hides the others
+   (picked at parse, followed every frame, so the multiplayer scripts' `set "MainTabs::activeTab"` works); its
+   buttons fill a strip `tabHeight` deep (20 without one) along the top, or down the left side with `horizontal 1`,
+   shared equally between the `tabMargins` ends; a press on one shows its page and runs its `onTabActivate` (the new
+   `ON_TABACTIVATE` event, appended after Quake 4's and parsed for Prey only), its commands queued as a timeline
+   event's are. Button art as a buttonDef's along the strip (`button*Mat`, `buttonActive*Mat` on the shown tab,
+   `buttonEdgeWidth`, half the depth without one); top tabs naming no art use `guis/assets/menu/tabedge` /
+   `tabstrip` (+ `active`), which ship with Prey and no script names. Label = the tab's `text`, centred across the
+   button, moved by `textAlignx/y`, in `activeColor` / `hoverColor` / `foreColor`; the tab no longer prints it on
+   its page. `seperatorLines` outlines each page in `sepcolor`, left open along the shown tab's button. Retail
+   assumptions in 6.1 (Main menu). First build drew nothing (the type cleared by `CleanUp`, item 1). Then compared
+   with openPREY's `UpdateTabContainerState` / `DrawTabContainerTabs` / click path end to end and aligned: the
+   default end piece is 8 units (was half the strip), the state is re-read at the top of every event as well as every
+   frame, an out-of-range `activeTab` is written back as the tab shown. openPREY's invented fill colours for tabs
+   with no art and no `backcolor` are not taken (no retail source). Checked offline (no game) with the engine's own
+   `ui/*.o` and stand-in services: every container shows only its first page; clicks on Video, its Advanced side tab,
+   Controls and its Profiles side tab each show that page and return `play guisounds_menu_tabflip` (Profiles adds
+   `scanforprofiles`); the whole menu redraws. **User check passed 2026-11-25** ("Tabs work").
+4. `bindKeyDef` (39, `groupColor`) and `keyDef` (104, the help screen's keyboard: `key`, `pressedImage`,
+   `highlightImage`). **Built 2026-11-25**, both only in `guis/help.gui` (the game opens it; P4 shows it with
+   `testGui guis/help.gui`). `bindKeyDef` is Doom 3's `bindDef` (`idBindWindow`: the keys bound to its `bind`
+   command, a click binds the next key - the screen says "Click on the bindings below to associate a key with an
+   action"; openPREY reads it the same way), typed `PREY_WIN_BINDKEY` for its `groupColor`. `keyDef`
+   (`idWindow::DrawPreyKey`) draws one of three caps: held down, its `pressedImage` in white; bound to the command
+   of a binding the screen shows (a `bindKeyDef` on the shown tab), its `highlightImage` in that binding's
+   `groupColor` (Movement red, Combat blue, ...); otherwise its `background`. Without them the engine's own art,
+   shipped with Prey and named by no script: `guis/assets/help/key` (the outlined cap) and `keyhighlighted` (a white
+   cap made to be tinted). openPREY draws `keyDef` as a plain window, so this is DUDE's reading of the art (6.1).
+   `testGui` now fills a Prey GUI's bindings (`SetKeyBindingNames`) and prints the `bind` command a click returns;
+   the game runs it (P5). Found on the way: P1's value-list parse joined a quoted `"-"` (help.gui's minus key) with
+   the next token, swallowing its closing brace, so every later key nested inside the minus key; a `-` or `,` now
+   joins only as punctuation (only that one value in Prey's GUIs). `Binding_Zoom` is commented out in the file (39,
+   not 40). Checked offline (`build/branch-snapshots/prey-gui-tree/run_help.sh`): 104 keys and 39 bindings typed,
+   every binding found by name, W / S / Space lit movement red on the Movement tab, a held S white. **User check
+   passed 2026-11-25** (`testGui guis/help.gui`: "all good").
+5. `creditDef` (333) / `splineDef` (2): the credits along splines (`splineIn`, `trailOffset`, `trails`,
+   `splinePoints`, `duration`) and their parenthesised values. **Built 2026-11-25** (`Window.cpp`,
+   `PreyCreateCreditVars` / `PreyRunCreditTick` / `DrawPreySplineText`), from the user's video of the retail credits
+   and the scripts: the credits page scrolls up 5300 units in 130 s; a script setting `onCallEnable` /
+   `onCallDisable` / `onCallReset` on a creditDef raises "Enable" / "Disable" / "Reset" across the GUI ("Call
+   disable on all windows"); "Enable" arms every creditDef, which starts its timeline (from its `noTime`) when it
+   scrolls up to screen y 350 (the first heading sits there; the video: titles enter at ~344). Titles then slide
+   in by script (`xvalue` 1000 -> 150 in `rect`, `shear 0, ("shearvalue")` -0.6 -> 0.6 -> 0); names and headings
+   set `onStart`, which starts the fly-in when `splineIn` is on: each letter from a scattered start over the
+   screen along a curve through `splinePoints` points over `duration` ms, slowing as it lands and brightening,
+   `trails` copies `trailOffset` of the flight behind it, fading toward the tail; once landed the line draws whole
+   while the trails finish. Defaults where a window gives none (openPREY's, retail unknown): `splineIn` 1,
+   `duration` 1000, `trailOffset` 0.01, `splinePoints` 5, `trails` 10. Prey's `shear` now takes expressions (also
+   item 7's jukebox `shear 0, "gui::amplitude"`). Checked offline (`run_credits.sh`, the real script at 60 fps):
+   every line starts at y 349.4-349.9, a title's name 0.48 s after it (video: ~0.35-0.5 s), a name's fly-in lasts
+   1.12 s, the title shear runs -0.6 -> 0.5 -> 0 as it lands. User check 1: the letters showed only inside their
+   line's own 320x20 box (each window draws inside its clip rect) - they now fly out of it, clipped only by the
+   page's clipper (`VirtualPageClipper`, the panel between its title and bottom bars). **User check passed
+   2026-11-25** ("Perfect. credits solved").
+5b. Cursors (user, 2026-11-25: retail's menu cursor is a white figure). **Built 2026-11-25** (`DeviceContext.cpp`
+   Init, `Window.cpp`): Prey ships three cursor images and its GUIs number them - `cursor 1` on the elevator buttons,
+   `cursor 2 // Earth cursor` on the Roadhouse screens' desktops. DUDE reads 0 = Prey's default, `guicursor_menu` (the
+   figure, the retail menus), 1 = `guicursor_hand`, 2 = `guicursor_arrow` (the plain "Earth" arrow for the bar on
+   Earth); openPREY puts the figure at 2, which would make the Roadhouse's Earth cursor the alien figure. `cursor N`
+   is parsed for Prey (Doom 3 never read it); a desktop's cursor is its GUI's default, a window that names none
+   (no `cursor`, no `onAction`, whose hand Doom 3 gives it) keeps its parent's. Checked offline: jukebox desktop 2,
+   elevator button 1, main menu desktop 0 and its buttons the hand. User check 1: right figure, "huge in comparison" -
+   Prey draws its cursors at half Doom 3's size, 16 units on a menu (measured on the user's retail screenshot: button
+   pitch 27 units = 81.8 px, figure 21x27 texels of 32 shown ~30x34 px, so ~1.45 px per texel = ~16 units), in-world
+   screens 32 in proportion (`idUserInterfaceLocal::DrawCursor`). **User check passed 2026-11-25** ("Right size").
+6. Events and odd properties: `onStartup` (11), `onSliderChange` (2), `onMaxChars` (1); `listDef focusColor` (16).
+   **Built 2026-11-25**: the three events appended after `onTabActivate` (`ON_SLIDERCHANGE`, `ON_STARTUP`,
+   `ON_MAXCHARS`, parsed for Prey only), each run through `idWindow::RunScriptCommands`, which queues the commands its
+   script sets (a window's `cmd` is otherwise cleared unread by its next `Time()`). `onStartup`: the desktop's, run by
+   `idUserInterfaceLocal::CallStartup` - Prey's `idUserInterface::CallStartup`, which its game calls once it has set an
+   entity's GUI parms (SDK `Entity.cpp`; P5's facade calls `UI_CallStartup`); `testGui` calls it for Prey.
+   `onSliderChange`: when the player's move writes the slider's cvar (Options > Audio's volume tick). `onMaxChars`:
+   a key typed into a full editDef (the CD-key boxes). `focusColor`: a listDef's outline around the selected row
+   while the list has focus, instead of Doom 3's `borderColor` at alpha 1; alpha 0 (the chat history) draws none.
+   Found with them: `volumeslider 1` (Options > Audio's volume) - the slider shows a linear 0..1 volume while its cvar
+   `s_volume_dB` holds dB, converted as Doom 3's sound system converts (`dB2Scale`: 6 dB a doubling, silent at -60);
+   without it the slider wrote 0..1 dB into the cvar. And item 1's `hoverBorderColor`: a buttonDef's border with the
+   mouse over it (the radio buttons, whose hover colour is their border colour, so nothing shows). **User check
+   passed 2026-11-25** ("All good": volume tick and position, list focus outline, forcefield onStartup).
+7. Expressions in property values: the jukebox's `shear 0, "gui::amplitude"` and the HUD's colour arithmetic (health,
+   spirit outlines) - check what DUDE's parser makes of them; the HUD itself is shown by the game (P5), here only
+   through `testGui`. **Done 2026-11-25**: every Prey GUI (106 `.gui`) parsed offline with the engine's own parser
+   (`build/branch-snapshots/prey-gui-tree/run_all_guis.sh`): no parse warning left once the harness's own (no string
+   table, no cvars) are set aside. The `gui::` arithmetic sits in properties Doom 3 already evaluates as expressions
+   (`rect` 348, `matcolor`/`forecolor`/`bordercolor`/`backcolor` 183, `rotate` 9, `textscale` 1); `shear` (22, the
+   jukebox's and the credits') takes expressions since item 5; Prey's `matscale x, y` sets `matScaleX`/`matScaleY`.
+   Startup warnings the user found (2026-11-25): Prey's menu draws a still of the game when it opens during play
+   (`noIntro`: ScreenShotBackground, material `guis/assets/menu/menuscreenshot` = image `_menushot`, until the portal
+   has opened) - the image did not exist, so the default image showed for half a second; `_menushot` is now
+   registered for Prey and `StartMenu` captures the game's frame into it (640x480, as `StartWipe` captures
+   `_scratch`). `guis/gameover.gui` (Doom 3's session loads it, nothing shows it, Prey has none) and the scrollbar
+   art Prey does not ship (horizontal bar, arrows: never drawn) are no longer asked for. User check 1: the still
+   was squeezed from 16:9 into the 4:3 menu (r_scaleMenusTo43) - a window whose background shows `_menushot` now
+   draws with the 4:3 fix off, over the whole screen. User check 2: uncropped, the capture (the game's 1920x1080
+   at the user's render scale) sat in a corner of a 4096x2048 power-of-two texture - the still showed small, bottom
+   left; back to StartWipe's crop, `CropRenderSize( 640, 480, true )`, which is the whole screen in physical pixels
+   rounded down to powers of two (2048x1024 on 2560x1440), so the capture fills its texture. User check 3: long
+   yellow streaks in the still only (r_skipParticles removed them, r_fsr 0 did not) - StartMenu ran during event
+   processing, before BeginFrame, so tr.frameCount had not moved and the game's view reused the last frame's
+   dynamic models, whose frame-temporary vertices were already released (the particles drew from garbage). StartMenu
+   now only asks for the still (`menuShotPending`); the next frame's `Draw` captures it first, inside the frame, then
+   draws the menu. Doom 3's own `StartWipe` renders outside the frame the same way (a latent hazard for a wipe over
+   particles; not changed). **User check passed 2026-11-25** ("Clean now": the still fills the screen, no streaks).
+   Also from that screenshot (lotaa): the cyan "Perch" box was an `info_talon_perch` marker - the null game now
+   hides the Prey classes whose Spawn ends in an unconditional `Hide()` (SDK survey: `hhTalonTarget`, `hhTalon`,
+   `hhSunCorona`, `hhTrackMover`, `hhDebrisSpawner`, `hhHand`; `hhFuncEmitter` hides only with `start_off`, already
+   honoured).
+
+**Sound** (engine side; the game's calls come with P5's facade):
+8. Shader flags acted on: `noReverb`, `noPortalFlow`, `omniWhenClose`. **Built 2026-11-25**: Prey's SDK flags
+   (`SSF_VOICEAMPLITUDE` 10, `SSF_OMNI_WHEN_CLOSE` 11, `SSF_NOREVERB` 12, `SSF_NOPORTALFLOW` 13) collide with Quake
+   4's bits 10-13 in DUDE's `sound.h`, so the engine keeps them at bits 17-20 (`SSF_PREY_*`); P5's facade moves the
+   game library's. The shader parser sets them (258 `noReverb`, 126 `omniWhenClose`, 204 `jawFlap`, 1
+   `noPortalFlow`); the mixer (`snd_world.cpp`) sends a `noReverb` sound to no EFX slot, and plays an
+   `omniWhenClose` sound omnidirectional (listener-relative, every speaker alike) within its `minDistance`.
+   `noPortalFlow` keeps a sound out of game portals, which carry no sound in DUDE yet (Prey's "sound through
+   gameportals", HUMANHEAD - a feature of its own, not in this plan). To hear (corrected 2026-11-25: the Mother
+   Sphere's lines are `speaker_spherevoice`s, which wait for a trigger, so no map speaker plays a `noReverb` sound at
+   spawn): an A/B on the room's reverb send, live with `s_alReverbGain` (default 0.5) indoors (`roadhouse`): at 1
+   and at 0, `testSound ftc_tom_sphere01` (no flag) changes and `testSound ftc_sphere01` (`noReverb`) does not.
+   The Mother Sphere's lines carry their own echo in the recording (user 2026-11-25: "it seems both have reverb";
+   `ftc_sphere01.ogg` has no silence between words and a ~1 s smooth tail from -18 to -60 dB, Tommy's line gaps
+   and a cut end), which is why their shaders keep the room's reverb off. `omniWhenClose` is on weapon and creature sounds
+   the game plays (P5), and on the crawlers' spawn sound (`weapon_crawler_grenade_pickup`, 5 in `feedingtowerc`).
+   **User check passed 2026-11-25** (`noReverb`, the A/B above in `roadhouse`): "tommy's line changes while the
+   sphere01 sounds stays the same".
+8b. **Map speakers in the null game (built 2026-11-25; user-noticed: "I don't hear any music or map sounds")**. The
+   null game started no sounds at all. It now starts what the map's entities start as they spawn
+   (`neo/nullgame/NullGameSpeakers.cpp`, all titles, used only under the null game): every entity whose spawn args
+   (map keys over its entityDef) name an `s_shader` and do not set `s_waitfortrigger` (`idEntity::Spawn`'s
+   auto-start), from an emitter at its origin with the parms `idGameEdit::ParseSpawnArgsToRefSound` reads
+   (`s_volume`, `s_mindistance`, `s_maxdistance`, `s_omni`, `s_looping`, `s_occlusion`, `s_global`,
+   `s_unclamped`, `s_soundClass`, `s_diversity`); a speaker's `wait` / `random` timer (`idSound`); Prey's `hhSound`
+   extras from its SDK's behaviour: `s_useRandomDelay` (first start after `s_minDelay`..`s_maxDelay` seconds, then a
+   check every such delay that starts it again when quiet - its SDK adds the start's boolean result, 1 ms, not the
+   sound's length), `s_useRandomVolume` (`s_minVolume`..`s_maxVolume` dB per start), `s_useRandomPosition`
+   (`s_minRadius`..`s_maxRadius` times a vector of three -1..1 values off the origin, per start), and the channel
+   stopped before each immediate start. In Prey's 25 single-player maps: 2314 entities play at spawn (2249
+   speakers, 61 crawlers, 3 lights, 1 console; `feedingtowerc` 145, `roadhouse` 34), 11 with the random delay and
+   volume, 4 with the random position, none with `wait`. Load message: `null game: N speakers started (M of them play again
+   on a timer)`. Not done: `s_justVolume`, `s_leadthrough`, `s_plain` (on most speakers; no SDK code reads them - editor
+   keys); what waits for a trigger (the voices: `speaker_tommyvoice`, `speaker_spherevoice`,
+   `speaker_grandfathervoice` set `s_waitfortrigger` in their defs); music, which the scripts and the jukebox start
+   (only 3 single-player speakers carry music: `feedingtowerd`'s music box, two in `harvesterb`); the lights a
+   speaker targets taking its emitter for their sound-driven shaders (`hhSound::Event_SetTargetHandles`, 197
+   speakers in all maps name targets) - the dressing's lights have no emitter yet. Skill-filtered entities (`not_easy`...)
+   play as on any skill. Doom 3 and Quake 4 run the null game only with `fs_game nullgame`; their own game
+   libraries are unchanged. Heard in `roadhouse` as part of item 9's check (its ambience loops dipped and
+   muffled), 2026-11-25.
+9. `SetVoiceDucker` (the voice-ducker class lowers the rest while voices play) and `SetSpiritWalkEffect` (the spirit
+   world's filter), `SetSlowmo` / `SetEnviroSuit` alongside. **Built 2026-11-25**, behaviour from openPREY's
+   write-ups of retail `PREY.exe` (`docs/dev/audio-modernization.md`, `retail-audio-reverb.md`; copies in
+   `build/branch-snapshots/prey-p4-item9/`) and the SDK's callers:
+   - `idSoundWorld` gains `SetSpiritWalkEffect` and `SetVoiceDucker`, appended (frozen ABI). `SetSlowmo`,
+     `SetSlowmoSpeed` and `SetEnviroSuit` were already there (Resurrection of Evil); Prey never turns the suit on.
+   - **Voice ducker**: the normal (0) and spirit (2) classes fade to `s_voiceDuckVolume` (-4.5 dB) over
+     `s_voiceDuckFadeTimeOut` (0.2 s), and back to 0 dB over `s_voiceDuckFadeTimeIn` (0.5 s); voice (3) and music
+     (4) keep their level. The game calls it around a dialogue (`hhPlayer::DialogStart` with voice ducking,
+     `DialogStop`); the engine also calls it as a voice-ducker class (1) line starts and again as it plays out,
+     while a stopped line leaves the duck in place (233 shaders, the Tommy and grandfather lines among them).
+   - **Spirit walk**: while it is on, every mono normal-class source takes `s_lowPassSpirit` (-3000 mB EAX
+     occlusion) whatever its flags; the game adds a -8 dB fade of the normal class over 1 s (back to 0 dB over
+     0.5 s). EAX occlusion is read as OpenAL Soft's EAX emulation reads it, with EAX's default ratios: the
+     direct path low-passed to gain 0.42 with high frequencies at -30 dB, the reverb send to 0.075 and -45 dB.
+     Needs EFX (`s_useEAXReverb 1`), as the enviro suit's filter does.
+   - Under the null game, Prey's own console commands of the same names drive them (`spiritwalkmode <1|0>`,
+     `dialogmode <1|0>`, cheats, as in its SDK). D3/Q4: nothing calls them, and the mixer's added terms are
+     Prey-only.
+   To hear, indoors in `roadhouse` near an ambience loop: `spiritwalkmode 1` (the room goes quieter and muffled
+   over a second), `spiritwalkmode 0`; `dialogmode 1` (a -4.5 dB dip in 0.2 s), `dialogmode 0`; `testSound
+   ftc_gf_spiritwalk` (a 6.6 s voice-ducker line: the room dips while it plays and comes back after). **User check
+   passed 2026-11-25** ("ok 'sounds' good").
+   Found while reading for item 9, retail sound rules DUDE does not follow yet (openPREY's
+   `retail-audio-reverb.md`), candidates for their own items: the reverb per area by area number, then by the
+   location the game registers for it (`RegisterLocation` from `info_location`; most of Prey's `.efx` files name
+   locations, e.g. `roadhouse womens bathroom`), then `default` - DUDE looks up the area number and the listener's
+   area name, and the null game names none; voice and voice-ducker lines sent to the reverb 600 mB lower;
+   `s_quadraticFalloff` on by default; sound flowing through game portals (with `noPortalFlow`); music scaled by
+   its own volume in place of the master volume (done in the P4 gate, `s_musicVolume_dB`).
+10. Subtitles: each shader's `subtitle*` lines stored per shader (`GetSubtitleIndex`, `SetSubtitleData`,
+    `GetSubtitle`, `GetSubtitleList`); `bleep` (profanity) with `com_profanity`. Read 2026-11-25: the engine shows
+    them, not the game (the SDK's game code never calls the four; retail `prey.exe` names `guis/subtitles.gui`,
+    `subtitleText%i` / `subtitleAlpha%i`, `g_subtitles` "Display subtitles", `com_profanity` "if off, blocks
+    profanity", `MAX_SUBTITLE_CHANNELS`), so it can be checked now under the null game with `testSound`.
+    `subtitles.gui` has five slots (1-3 normal lines, 4 combat, 5 mid-screen). In the shaders (33 files, comments
+    left out): 1239 `subtitleN <seconds> "#str_..."` lines, 17 `subtitlecombatN`, 56 `bleep <index> <seconds>
+    <seconds>` (index 0 on 52, 11 on 4: the sound's profanity index, delay and duration in `soundShaderParms_t`). The English strings
+    mark 46 lines `<PROFANITY>...</PROFANITY>`. openPREY's reading: a 1-based table handle in the parms (0 none),
+    a cue lasts until the next starts and the last until the channel ends. The Options menu's Subtitles choice
+    writes `g_subtitles`. The game's own subtitles (`hhSound` "subtitle" key, `hhMonsterAI`, `hhTarget_Subtitle`)
+    go through the HUD's `DisplaySubtitle` (P5).
+    **Built 2026-11-25**, behaviour after openPREY's reading of retail (its `snd_shader.cpp` / `snd_system.cpp` /
+    `snd_emitter.cpp` / `LangDict.cpp`), retail's own cvar table and strings; DUDE's own code:
+    - **Parse** (`snd_shader.cpp`): `subtitleN [cK] <seconds> "<text>"` and `subtitlecombatN ...` into the shader
+      (`preySubtitles`, appended to `idSoundShader` after Quake 4's data), in number order; N none = 1, K 1-4 the
+      line, a combat line three lines further down, a repeated N replaces the earlier line; a malformed line warns
+      and is skipped. `bleep <entry> <delay> <duration>` into `preyBleep*`. Checked offline against every shader:
+      all 1256 lines read (none names a `cK`: dialogue is on line 1, combat lines on line 4); 1173 of their 1174
+      keys are in `english001.lang` (the other is a blank `" "`). A bleep's entry is the shader's sample, 0-based:
+      the four `player_pain_*` shaders bleep entry 11, their twelfth sample (`tommypain12.wav`).
+    - **Show** (`Session.cpp` `DrawPreySubtitles`, `snd_prey.cpp`): each frame, over the game view (after the
+      game's own drawing and its HUD, before the wipe and console), every sound playing in the current sound world
+      whose shader has subtitles (looping ones aside) puts its last line whose time has come on that line; a line
+      lasts until the next one's time, the last one until the sound ends. `guis/subtitles.gui` (Prey's file, loaded
+      for Prey only) gets `subtitleTextN` (the key's string) and `subtitleAlphaN` 1, or "" and 0; drawn only while
+      a line shows. `g_subtitles` (new, retail's flags and default: archived, **0**; the localized default configs
+      set 1, the English one nothing) off empties them.
+    - **Profanity** (`com_profanity`, new, retail's default **1**, archived, no cheat): with 0, the subtitle text
+      shows `#str_41028` ("!@#$", the string retail keeps beside its `<PROFANITY>` marks) in place of each marked
+      part (45 of the 46 marked strings are subtitles), and the mixer silences a bleep's entry from its delay for
+      its duration (`PreyBleepSilences`; 56 shaders, e.g. `gen_tom_diefucker05` 0.4 s for 0.6 s). OpenAL takes a
+      channel's gain once per mix block (4096 samples, 93 ms), so every block overlapping the window is silent: the
+      word never shows through, up to a block on either side goes too. With 1 the words stay in text and sound.
+    - D3/Q4: the parse and draw are Prey-only and the bleep test sits behind the title check; the two cvars exist
+      (and are archived) in every title, read only by Prey's code.
+    To check, in `roadhouse` with `g_subtitles 1` (or Options > Game > Subtitles): `testSound rh_tom_mirror1`
+    (Tommy at the mirror: four lines bottom centre, changing at 1.4, 2.9 and 6.0 s, the last until he stops);
+    `testSound gen_tom_diefucker05` with `com_profanity 1` ("[Tommy] Die Fucker!", heard whole), then `com_profanity
+    0` ("[Tommy] Die !@#$!", the word silent); `g_subtitles 0`: no text. **User check passed 2026-11-26** (the
+    `testSound` checks above: "they work fine").
+    **After P4, on its own branch (user, 2026-11-26)**: this layer becomes the one subtitle layer for the titles whose
+    lines the engine can see. Quake 4 feeds it from its lipSync decls: each of the 2268 has the name of the voice
+    line's sound shader and a `text` key; one block per line; opt-in, since retail Quake 4 showed none. One DUDE
+    "Subtitles" setting writes each title's own switch through the mod cvar shim: Prey `g_subtitles`, Phobos
+    `g_showSubtitles`, Doom3[CC]'s. Mods whose lines live in their own game library keep drawing them as they do:
+    - Phobos: 307 `sys.showSubtitle(name, text)` script calls timed by `sys.wait`, its own `subtitles.gui`.
+    - Doom3[CC]: per-map caption files keyed by the sample's name, hooked into `idEntity::StartSoundShader`.
+    Doom 3 and RoE ship no transcripts.
+11. `jawFlap` / `SSF_VOICEAMPLITUDE`: the voice amplitude the game reads for lip movement. **Built 2026-11-26**:
+    - What the game does with it (SDK `hhAnimatedEntity::JawFlap`, every frame for actors, monsters, the player):
+      it reads `CurrentVoiceAmplitude( SND_CHANNEL_VOICE )` from the head's emitter, then the body's. Each
+      `jawbone_*` joint turns by `jawflapR_*` and moves by `jawflapT_*` times the amplitude past its `jawflapRMin_*` /
+      `jawflapTMin_*`. `g_jawflap` (game) and `noJawFlap` (spawn arg) switch it off.
+    - The engine side: `idSoundEmitter::CurrentVoiceAmplitude( channel )`, appended to the interface (frozen ABI;
+      P5's facade maps Prey's own slot to it). It is Doom 3's `CurrentAmplitude` measure (`FindAmplitude`: the
+      raw sample, volume and distance aside, its peak-to-peak over the next 512 samples through atan - 0 silent, 1
+      at half the full range, ~1.4 at most) over the channel's sounds whose shader carries `jawFlap` only (the SDK:
+      "include in findamplitude queries"); 184 of the 204 such shaders have all their samples in the paks, and 20
+      name files Prey does not ship (`rh_gf_quitscrewin`, `rh_dalton_sitdown`, ...).
+    - `FindAmplitude` gains a required-flags argument (default none: Doom 3's and Quake 4's calls unchanged).
+    - Under the null game nothing animates a jaw yet (P5). To check it, the console command `testVoiceAmplitude
+      <shader>` (Prey only, cheat, like `testSound`) plays the shader as `testSound` does and prints the amplitude
+      every 0.1 s as a bar. Offline, the same measure on `rh_tom01`'s sample ("Doesn't anyone ever clean this
+      place?", 1.6 s): 0.9-1.2 on the words, 0.16 and 0.02 in the two gaps (0.7 s, 1.2 s), 0 at the ends.
+    To check, in `roadhouse`: `testVoiceAmplitude rh_tom01` (bars that rise on the words and drop in the gaps,
+    about as above, a block later); `testVoiceAmplitude rh_tom_mirror1` (no `jawFlap`: it says so, 0 throughout).
+    **User check passed 2026-11-26** ("seems to work as intended"): `rh_tom01` read 0.7-1.3 on the words and
+    0.03 / 0.02 in the gaps at 0.8 s and 1.3 s, the offline curve 0.1 s later; `rh_tom_mirror1` 0.00 for its 15.5 s.
+
+**Order**: the GUI first (1-7), because the main menu shows it now in the null game and the user can check it; then
+the sound engine side (8-11) with console tests; the game-driven parts wait for P5. **Gate**: the main menu navigable on
+GL3 and Vulkan (buttons, frames, one tab page at a time, credits, key binds), the HUD GUIs drawing through `testGui`,
+the sound features verified by console tests.
+
+**Gate run** (started 2026-11-26, all eleven items passed the user's checks):
+- **Offline** (`build/branch-snapshots/prey-gui-tree/run_all_guis.sh -- --list .../all_guis.txt`, D3BASE the Prey
+  install): all 106 GUIs parse with the current build, output identical to item 7's run; only the harness's own
+  warnings (no cvars, no string table).
+- **Sound**: items 8-11's console tests passed (the user, on Vulkan); the sound code does not depend on the renderer.
+- **Main menu, by hand on GL3** (the items were checked on Vulkan): `./run-prey.sh +set r_graphicsAPI opengl3`;
+  button art and hover, the Options panels' frames, one tab page at a time (Video and its Advanced side tab,
+  Controls and Profiles), Options > Audio's volume tick, the credits, the cursor; `testGui guis/help.gui` (bindings
+  lit by group).
+- **In-game GUIs, both renderers**: `tools/prey/smoke-guis.sh vulkan`, then `opengl3`. One run each: the menu, then
+  15 GUIs through `testGui` (`hud`, `mphud`, `vehicles/shuttlehud` / `railhud` / `shuttle1`, `weapons/auto_cannon` /
+  `hider` / `sniperoverlay` / `soulstripper`, `wallwalk`, `help`, `scoreboard`, `chat`, `spectate`, `map/loading`),
+  a screenshot of each; `summary.txt` lists each GUI's warnings and its screenshot. Without the game library the
+  HUDs show their empty state (no health, no ammo). The first run (Vulkan, 2026-11-26) crashed 0.3 s in: the script
+  passed its sequence as 88 `+` commands, and Doom 3's `ParseCommandLine` keeps 32 (`com_consoleLines`) without
+  checking. Line 33 landed on the console's cvars (`con_notifyTime`, `con_noPrint`; core dump) and
+  `RegisterStaticVars` read a NULL name. The script now writes the sequence to `nullgame/smoke-guis.cfg` in its
+  config copy and passes one `+exec`. The engine drops `+` commands past the 32nd with a warning, and
+  `idCmdArgs::AppendArg` drops arguments past its 64 / 2 KB (all titles: branch `fix/cmdline-bounds` off master,
+  twin `a9f14c1f` here; checked offline against the built idlib: 100 long arguments stop at 11, 100 short ones at
+  64, nothing past the object written).
+- **Before the P4 squash**: merge the all-title branches into master and leave their twins out of the squash:
+  `fix/vk-zero-alpha-opaque` (twin `959d4a54`), `feat/textures-uncompressed-default` (twin `07cb2b03`),
+  `fix/cmdline-bounds` (twin `a9f14c1f`).
+- **Smoke runs passed their log check (2026-11-26)**: `logs/prey-guis-vulkan-20261126-090420` and
+  `logs/prey-guis-opengl3-20261126-090431`. Both exit 0 and reach the end; 0 warnings on the menu and on all 15 GUIs
+  on both renderers. The startup's warnings are the 31 known menu settings above, each printed twice. 16 screenshots
+  each (Vulkan `shot00002`-`00017`, GL3 `shot00018`-`00033`). Each run took ~4 s, so each GUI was up for only about
+  0.1 s before its screenshot: the console's `wait` counts command-buffer passes, which the engine makes once per
+  input event as well as several times a frame (stock Doom 3), not frames. The script now waits 600 passes per
+  GUI (about a second) and twice that on the menu, so a GUI that fades or slides in is settled when its screenshot
+  is taken. The screenshots are the user's to check. Rerun with the longer waits (`logs/prey-guis-vulkan-20261126-090737`,
+  `logs/prey-guis-opengl3-20261126-090846`, ~26 s each): clean again, 0 warnings on the menu and all 15 GUIs.
+- **Gate passed 2026-11-26** (user: "done" - the screenshots, the GL3 main menu pass, the music and master sliders
+  against the menu's overture). Squash preconditions checked read-only: the three all-title branches each sit
+  one commit on master `842ddcda`, each twin is the same patch (`git patch-id`), and the three stack on master
+  without conflict (7 files); P4's own change on top is 30 files, +2736 / -43.
+- **Open, raised by the user at the gate's end (2026-11-26)**:
+  1. **Prey's loading screens show no picture in DUDE.** Prey ships one loading GUI, `guis/map/loading.gui`,
+     whose backdrop is `background "gui::image"` and whose title is `gui::friendlyname`; DUDE's
+     `LoadLoadingGui` sets neither for Prey (it fills Quake 4's `loading_bkgnd` / `loading_levelname` from a mapDef
+     `loadimage`, which no Prey mapDef has), so the screen loads with no picture and no level name. Retail's
+     lookup (openPREY's reading of `idSessionLocal::LoadLoadingGui` / `idFileSystemLocal::FindMapScreenshot` in
+     `PREY.exe` 1.4, `docs/dev/levelshot-capture.md`): a loading save's own screenshot; then
+     `guis/assets/loading/<map>` (Prey ships 33, `.tga` and `dds/`); then an addon pak's copy; then the generic
+     `guis/assets/loading/loading`. The title: the mapDef's `name`, localized, else the map's name (openPREY's
+     `Session.cpp`). Engine-side, so it can be done and checked under the null game. **Built 2026-11-26** (user:
+     fix it in P4 first), in `idSessionLocal::LoadLoadingGui`, Prey only: `gui::image` is a loading save's own
+     screenshot (`savegames/<save>.tga`, its images reloaded as the load menu does), else
+     `guis/assets/loading/<map>` when its `.tga` is there, else `guis/assets/loading/loading`; `gui::friendlyname`
+     is the mapDef's `name`, localized, else the map as named to the load. Not done: retail's copy out of an addon
+     pak not mounted yet. Checked offline (the paks' file list, `def/maps.def`, `english001.lang`): all 22 levels
+     get their own picture and their chapter title (`roadhouse` "Last Call", `feedingtowera` "Escape Velocity", ...
+     `spherebrain` "Mother's Embrace"); the three deathwalk maps, which retail appends to the level rather than
+     loading alone, get the generic picture and their map path. The GUI is a `menugui`, so it keeps 4:3 as the
+     menus do. A save's screenshot can only be checked once saving works (P5). To check: `map game/roadhouse` from
+     the console or menu (the roadhouse key art, "Last Call" across the top), `map game/lotaa` ("Rites of
+     Passage"). User check pending.
+  2. **Recapturing the loading pictures, maybe, with openPREY's method**
+     (github.com/themuffinator/openPR06, `docs/dev/levelshot-capture.md`; a copy in `build/refs/openprey`).
+     Retail's art is 4:3 (1024x1024 squares holding a 4:3 view). openPREY recovers each picture's camera from the
+     art: probes with linear depth, RootSIFT matches, PnP with RANSAC, solves at 0.2-0.5 px; seeds from the player
+     starts, cube-face probes for the multiplayer views. It then re-renders the set there with every light shadow
+     mapped, 1.4x supersampled, plus left / right / top / bottom tiles continuing the view's projection plane, so
+     a wide or tall screen shows real scene instead of stretched edges. 31 sets ship. Two are held back
+     (`loading` and `roadhouse` are key art), and `feedingtowera`'s is staged in a copy of `roadhouse`, frozen at
+     43.4 s. The retail cameras are in its `poses.json`. For DUDE this would be generated art
+     (the assets repo, like the PBR and AO packs), captured with DUDE's renderer; which renderer settings
+     (retail-like or DUDE's own) is the user's call. Not started.
+- **Settings Prey's menu names that DUDE lacks**: the one warning class left in a Prey run's log (32 settings, from
+  `mainmenu.gui` and `mpmain.gui`; P3's gate left them to P4). Classified from Prey's SDK and from the static cvar
+  records in retail `prey.exe`:
+  - 20 are the game library's (SDK `SysCvar.cpp`), there once P5 loads it: `g_crosshair`, `g_decals`,
+    `g_mapCycle`, `g_password`, `g_runMapCycle`, `g_showHud`, `g_useDDA`, `r_aspectRatio`, `si_fragLimit`,
+    `si_gameType`, `si_maxPlayers`, `si_name`, `si_pure`, `si_spectators`, `si_teamDamage`, `si_timeLimit`,
+    `si_usepass`, `si_warmup`, `ui_autoSwitch`, `ui_showGun`.
+  - 12 are retail's engine's, missing in DUDE (retail default, menu place):
+    - `s_musicVolume_dB` 0 (Audio: music volume). Retail scales a music-class sound by it in place of
+      `s_volume_dB` (openPREY, read from `PREY.exe` 1.4). **Built 2026-11-26** (user: add it to P4): the cvar with
+      retail's default and flags (sound, float, archived; in every title, read only by Prey), and the mixer
+      (`AddChannelContribution`) takes it in place of `s_volume_dB` for Prey's music class (4), so the master volume
+      no longer moves the score. Music-class sounds: 126 shaders, the score (`sound/music/score/`) and the main
+      menu's overture (`guisounds_menu_music`); the jukebox and the `mapload_*` music are other classes and keep the
+      master volume, as in retail. To check, at the main menu: Options > Audio's music slider changes the overture
+      as it moves, the master volume slider leaves it alone (`s_musicVolume_dB` / `s_volume_dB` in the console show
+      the values written).
+    - `g_levelLoadMusic` 1 (Audio: music during level loads; the `mapload_*` shaders).
+    - `s_useOpenAL` 0 and `s_deviceName` "" (Audio: sound system, device). DUDE always uses OpenAL and picks the
+      device with `s_device`.
+    - `in_freeLook` 1 (Game: free look). DUDE has no such setting; mouse look is always on.
+    - `r_shaderLevel` 0, `r_normalizeBumpmap` 1, `r_correctSpecular` 1, `r_useFastSkinning` 0,
+      `r_lowParticleDetail` 0, `r_skipGlowOverlay` 0 (Video > Advanced). These are Prey's renderer's options;
+      DUDE's renderer has its own settings (decision 3 keeps the `shaderFallback` stages).
+    - `gui_filter_pb` 0 (multiplayer browser: PunkBuster filter), P9.
+
 ## 4. Phases, gates, estimates
 
 | # | Phase | Scope | Gate | Est. (person-weeks) |
@@ -1103,7 +1489,46 @@ here as the port goes on.
 - [ ] **Jitter** (P5): the only map surface with it is in a multiplayer map; the rest are
   game-spawned (keeper flash, bow vision, spirit bridge fade-on).
 - [ ] **Main menu** (P4): button art, one tab page at a time, credits scrolling, `resetCapture`;
-  the loading screen and its pictures.
+  the loading screen and its pictures. Tabs (Options; and Multiplayer, Help), assumptions to compare (3.9 item 3):
+  - the four top tabs (Controls, Game Options, Video, Audio) name no art; DUDE draws Prey's unused
+    `guis/assets/menu/tabedge` / `tabstrip` art behind their labels, a 10-unit end piece each side (half the
+    20-unit strip) - does retail show plates behind them, and that shape?
+  - tab labels are centred across their button (no tab sets `textalign`) and sit `textaligny` below the button's
+    top edge (top-aligned text): the Options side tabs at 15 or 30 units down - compare where the words sit;
+  - the side tabs take `buttonEdgeWidth 16` end pieces top and bottom (`tabtop` / `tabbottom`) with the strip
+    stretched between; the active tab its `*active` art;
+  - each page is outlined by 1-unit lines in `sepcolor`, open along the shown tab's button; `seperatorMargin`
+    (0, 1, 50 or 81 in the scripts) is not used - look for a gap or offset in retail's lines that it could be;
+  - switching tabs plays `guisounds_menu_tabflip` (its `onTabActivate`); the page shown when Options first opens
+    plays nothing and does not run its `onTabActivate` (the Video page's `resetTime "OVN_QualityLevels"` only runs
+    on a click) - compare;
+  - a hovered tab's art takes `hoverMatColor` (0.7 grey), its label `hoverColor`; the shown tab ignores hover.
+  Panels (`superWindowDef`, 3.9 item 2), assumptions to compare:
+  - the claw corners and rails take the panel's `matColor`, so they are as see-through as its black fill
+    (0.5 on Options, 0.7 on the others) - or does retail draw the frame solid?
+  - the menu panels name no `leftMat`, so their sides have no rail between the claws - compare;
+  - the black fill stops `margins` in from the edges (Options: 25 left and right, 7 at the top, none at the
+    bottom), inside the claws;
+  - as a panel slides in it starts 32 units high and shows only its bottom claws and rail until it grows.
+  Help screen keyboard (`keyDef`, 3.9 item 4), assumptions to compare (P5, when the game opens `guis/help.gui`;
+  until then `testGui guis/help.gui`):
+  - keys bound to an action of the SHOWN tab light up in that tab's colour (`keyhighlighted`, or the spacebar's
+    `highlightImage`), other keys show the outlined cap (`key`) - or does retail light every bound key, all
+    colours at once, or only on hover?
+  - a key held down turns white (`pressedImage` / `keyhighlighted`); does retail also flash the action's title
+    (each title has an `onTrigger` that flashes it, which DUDE never runs)?
+  - the binding text has no drop shadow (Doom 3's bindDef ignores `shadow 1`).
+  Credits (`creditDef`, 3.9 item 5), against the user's retail video (`2026-11-25 15-25-28.mp4`, from ~4 s):
+  - the letters' curves are DUDE's: a start within 280 units either side of the line's centre and 180 above to
+    80 below it, the points between pulled toward the landing spot, slowing in (ease-out, power 2.5), alpha 0.15 ->
+    1 over the flight, trail copies at 0.6 fading to the tail - compare the spread, the curl and the brightness;
+  - the entry line is 350 (titles in the video enter at ~344);
+  - the hidden bonus page's `splineDef` texts (7 s flights, `trails 0`) are untested (shown only after a
+    `bonus` trigger).
+  Cursors (3.9 item 5b): the figure everywhere a window names no cursor; over a menu button (an `onAction`) the hand,
+  as Doom 3 does - does retail switch to the hand over the main menu's buttons? In-world: the Roadhouse screens'
+  "Earth cursor" is the plain arrow here (P5, when the game shows them); in-world cursors drawn 32 units (half Doom 3's
+  64, as the menus' 16 is half its 32) - compare their size.
 - [ ] **Jukebox** (P4 + P5) - `map game/roadhouse`, `setviewpos 470 -30 80 0` (`rhJukeBox`, the
   east wall): its screen plays songs and pulses with the music. Prey's game code
   (`game_jukebox.cpp`) plays the songs and writes `gui::amplitude` every frame, so under the null
@@ -1112,6 +1537,27 @@ here as the port goes on.
   'gui::amplitude'" warnings, P4). User-noticed 2026-11-22.
 - [ ] **Sound** (P4): `noReverb`, `noPortalFlow`, `omniWhenClose`, `jawFlap`, subtitles, bleeps;
   the music sound class.
+- [ ] **Voice ducker and spirit walk** (P4 9): read from openPREY's notes on retail, not heard in retail here.
+  Compare: whether the duck stacks with a class fade the game set (DUDE: a fade of its own, multiplied) or
+  replaces it; how muffled the spirit world is (DUDE: EAX occlusion through OpenAL Soft's mapping, default
+  ratios; retail ran on EAX hardware or its emulation); retail applies the spirit low-pass only while
+  `s_useOcclusion` is on and sums it with the suit's -1150 (DUDE: always, and the suit's filter wins - Prey
+  never turns the suit on).
+- [ ] **Subtitles and bleeps** (P4 10): read from openPREY's reading of retail and retail's cvar table, not seen in
+  retail here. Compare: where and how the lines show (DUDE: Prey's `subtitles.gui` as it is, set when a line
+  changes, no fade); whether a line shows for any sound playing (DUDE: any non-looping sound in the current sound
+  world, however far or quiet) and whether `testSound`'s local emitter counts; two sounds on one line (DUDE: the
+  later emitter's); the bleep's edges (DUDE: whole 93 ms mix blocks around the window, silent) and whether retail
+  plays a tone there (DUDE: silence, as openPREY reads it); the subtitle text's stand-in (DUDE: `#str_41028`).
+- [ ] **Jaw flapping** (P4 11, P5 to see): DUDE measures Prey's voice amplitude as Doom 3 measures a sound's
+  amplitude (raw sample, peak-to-peak over 512 samples, atan; up to ~1.4). Compare the jaws' movement with retail
+  once P5 animates them: if retail used another scale, the jaws open too far or too little.
+- [ ] **Loading screen** (P4 gate): DUDE fills Prey's `loading.gui` as openPREY reads retail. Compare a level load
+  (picture, title text and its place) and a save's load (the save's screenshot as the backdrop); a map without
+  a mapDef name shows its path in DUDE, retail's text unknown.
+- [ ] **Map ambience** (P4 8b, null game): the speakers that play at spawn, compared with retail standing at the
+  same spot: which loops play, their loudness and falloff, the random-delay speakers' spacing. Retail also plays
+  what triggers and scripts start, which the null game does not.
 - [ ] **Play feel** (P5): run or walk by default (Prey binds no run key), the difficulty choice
   (`gui::wicked` / `gui::casino`), FX orientation (`useAxis`).
 

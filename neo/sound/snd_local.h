@@ -103,6 +103,11 @@ const int SOUND_MAX_CHANNELS		= 8;
 // DUDE: sound class slots the mixer keeps - Prey has five (music is its class 4); the game-facing
 // SOUND_MAX_CLASSES (sound.h) stays Doom 3's four, and Doom 3 / Quake 4 shaders are still held to it
 const int SOUND_CLASS_SLOTS		= 5;
+// DUDE: Prey's sound classes the mixer acts on (its SDK's SOUNDCLASS_*; voice 3 is left alone)
+const int SND_PREY_CLASS_NORMAL			= 0;
+const int SND_PREY_CLASS_VOICEDUCKER	= 1;	// a line that ducks the rest while it plays
+const int SND_PREY_CLASS_SPIRIT			= 2;
+const int SND_PREY_CLASS_MUSIC			= 4;
 const int SOUND_DECODER_FREE_DELAY	= 1000 * MIXBUFFER_SAMPLES / USERCMD_MSEC;		// four seconds
 
 const int PRIMARYFREQ				= 44100;			// samples per second
@@ -488,6 +493,9 @@ public:
 	// used for save games
 	virtual	int			Index( void ) const;
 
+	// DUDE: Prey's jaw flapping (snd_prey.cpp)
+	virtual float		CurrentVoiceAmplitude( const s_channelType channel );
+
 	//----------------------------------------------
 
 	void				Clear( void );
@@ -627,6 +635,8 @@ public:
 	virtual void			SetSlowmo( bool active );
 	virtual void			SetSlowmoSpeed( float speed );
 	virtual void			SetEnviroSuit( bool active );
+	virtual void			SetSpiritWalkEffect( bool active );
+	virtual void			SetVoiceDucker( bool active );
 
 	//=======================================
 
@@ -646,7 +656,13 @@ public:
 	void					MixLoop( int current44kHz, int numSpeakers, float *finalMixBuffer );
 	void					AVIUpdate( void );
 	void					ResolveOrigin( const int stackDepth, const soundPortalTrace_t *prevStack, const int soundArea, const float dist, const idVec3& soundOrigin, idSoundEmitterLocal *def );
-	float					FindAmplitude( idSoundEmitterLocal *sound, const int localTime, const idVec3 *listenerPosition, const s_channelType channel, bool shakesOnly );
+	// DUDE: requiredFlags - only channels whose parms carry all these SSF_* flags count
+	float					FindAmplitude( idSoundEmitterLocal *sound, const int localTime, const idVec3 *listenerPosition, const s_channelType channel, bool shakesOnly, int requiredFlags = 0 );
+	void					FadeTo( idSoundFade *fade, const float to, const float over );
+	// DUDE: Prey's subtitles: the #str key each subtitles.gui line shows now ("" none; snd_prey.cpp)
+	void					PreySubtitleKeys( idStr *keys, int numKeys );
+	// DUDE: Prey's profanity bleep: whether this mix block of the channel falls in its shader's bleep
+	bool					PreyBleepSilences( const idSoundChannel *chan, int current44kHz ) const;
 
 	//============================================
 
@@ -684,6 +700,11 @@ public:
 	bool					slowmoActive;
 	float					slowmoSpeed;
 	bool					enviroSuitActive;
+
+	// DUDE: Prey
+	bool					spiritWalkActive;		// SetSpiritWalkEffect
+	ALuint					spiritFilters[2];		// its low-pass: 0 - direct; 1 - send
+	idSoundFade				voiceDuckFade;			// SetVoiceDucker, on the normal and spirit classes
 };
 
 /*
@@ -869,6 +890,13 @@ public:
 
 	static idCVar			s_alReverbGain;
 
+	// DUDE: Prey's (retail cvars)
+	static idCVar			s_voiceDuckVolume;
+	static idCVar			s_voiceDuckFadeTimeOut;
+	static idCVar			s_voiceDuckFadeTimeIn;
+	static idCVar			s_lowPassSpirit;
+	static idCVar			s_musicVolume;
+
 	static idCVar			s_scaleDownAndClamp;
 	static idCVar			s_alOutputLimiter;
 	static idCVar			s_alHRTF;
@@ -887,6 +915,12 @@ public:
 };
 
 extern	idSoundSystemLocal	soundSystemLocal;
+
+// DUDE: Prey (snd_prey.cpp) - the testVoiceAmplitude command and its readout, which every world's
+// ForegroundUpdate ticks
+class idCmdArgs;
+void				Snd_TestVoiceAmplitude_f( const idCmdArgs &args );
+void				Snd_PreyVoiceAmplitudeTick( idSoundWorldLocal *world );
 
 
 /*

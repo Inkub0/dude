@@ -81,6 +81,14 @@ idCVar idSoundSystemLocal::s_decompressionLimit( "s_decompressionLimit", "6", CV
 
 idCVar idSoundSystemLocal::s_alReverbGain( "s_alReverbGain", "0.5", CVAR_SOUND | CVAR_FLOAT | CVAR_ARCHIVE, "reduce reverb strength (0.0 to 1.0)", 0.0f, 1.0f );
 
+// DUDE: Prey's, with its retail values (the game turns them on: SetVoiceDucker, SetSpiritWalkEffect)
+idCVar idSoundSystemLocal::s_voiceDuckVolume( "s_voiceDuckVolume", "-4.5", CVAR_SOUND | CVAR_FLOAT, "Prey: dB the normal and spirit-class sounds are lowered to while dialogue plays" );
+idCVar idSoundSystemLocal::s_voiceDuckFadeTimeOut( "s_voiceDuckFadeTimeOut", "0.2", CVAR_SOUND | CVAR_FLOAT, "Prey: seconds the voice duck takes to lower them" );
+idCVar idSoundSystemLocal::s_voiceDuckFadeTimeIn( "s_voiceDuckFadeTimeIn", "0.5", CVAR_SOUND | CVAR_FLOAT, "Prey: seconds they take to come back" );
+// DUDE: Prey's music volume (Options > Audio's music slider); retail's default and flags
+idCVar idSoundSystemLocal::s_musicVolume( "s_musicVolume_dB", "0", CVAR_SOUND | CVAR_ARCHIVE | CVAR_FLOAT, "Prey: music volume in dB (its music class takes it in place of s_volume_dB)" );
+idCVar idSoundSystemLocal::s_lowPassSpirit( "s_lowPassSpirit", "-3000", CVAR_SOUND | CVAR_FLOAT, "Prey: EAX occlusion (mB, -10000..0) of normal-class sounds in the spirit world, read as it is entered", -10000.0f, 0.0f );
+
 idCVar idSoundSystemLocal::s_scaleDownAndClamp( "s_scaleDownAndClamp", "1", CVAR_SOUND | CVAR_BOOL | CVAR_ARCHIVE, "Clamp and reduce volume of all sounds to prevent clipping or temporary downscaling by OpenAL. When disabling this, you probably want to explicitly disable s_alOutputLimiter" );
 idCVar idSoundSystemLocal::s_alOutputLimiter( "s_alOutputLimiter", "-1", CVAR_SOUND | CVAR_INTEGER | CVAR_ARCHIVE, "Configure OpenAL's output-limiter. 0: Disable, 1: Enable, -1: Let OpenAL decide (default)" );
 idCVar idSoundSystemLocal::s_alHRTF( "s_alHRTF", "-1", CVAR_SOUND | CVAR_INTEGER | CVAR_ARCHIVE, "Enable HRTF for better surround sound with stereo *headphones*. 0: Disable, 1: Enable, -1: Let OpenAL decide (default)" );
@@ -564,6 +572,10 @@ void idSoundSystemLocal::Init() {
 	cmdSystem->AddCommand( "reloadSounds", SoundReloadSounds_f, CMD_FL_SOUND|CMD_FL_CHEAT, "reloads all sounds" );
 	cmdSystem->AddCommand( "testSound", TestSound_f, CMD_FL_SOUND | CMD_FL_CHEAT, "tests a sound", idCmdSystem::ArgCompletion_SoundName );
 	cmdSystem->AddCommand( "s_restart", SoundSystemRestart_f, CMD_FL_SOUND, "restarts the sound system" );
+	if ( GameTitle::Get().title == GAME_TITLE_PREY ) {
+		cmdSystem->AddCommand( "testVoiceAmplitude", Snd_TestVoiceAmplitude_f, CMD_FL_SOUND | CMD_FL_CHEAT,
+			"Prey: plays a sound as testSound does and prints its voice amplitude (jawFlap) every 0.1 s", idCmdSystem::ArgCompletion_SoundName );
+	}
 }
 
 /*

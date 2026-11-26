@@ -31,6 +31,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "ui/DeviceContext.h"
 #include "ui/Window.h"
 #include "ui/UserInterfaceLocal.h"
+#include "framework/GameTitle.h"
 
 #include "ui/SliderWindow.h"
 
@@ -40,6 +41,7 @@ idSliderWindow::CommonInit
 ============
 */
 void idSliderWindow::CommonInit() {
+	volumeSlider = false;
 	value = 0.0;
 	low = 0.0;
 	high = 100.0;
@@ -95,6 +97,10 @@ bool idSliderWindow::ParseInternalVar(const char *_name, idParser *src) {
 	}
 	if (idStr::Icmp(_name, "scrollbar") == 0) {
 		scrollbar = src->ParseBool();
+		return true;
+	}
+	if ( idStr::Icmp( _name, "volumeslider" ) == 0 && GameTitle::Get().title == GAME_TITLE_PREY ) {
+		volumeSlider = src->ParseBool();		// DUDE: Prey (UpdateCvar)
 		return true;
 	}
 	if (idStr::Icmp(_name, "thumbshader") == 0) {
@@ -388,8 +394,34 @@ void idSliderWindow::InitCvar( ) {
 idSliderWindow::UpdateCvar
 ============
 */
+// DUDE: Prey's volumeslider - the slider shows a linear volume, its cvar holds dB (s_volume_dB), converted as
+// Doom 3's sound system converts (dB2Scale: 6 dB a doubling, silent at -60)
+static float Slider_VolumeToDB( float volume ) {
+	return ( volume <= 0.0f ) ? -60.0f : ( volume >= 1.0f ? 0.0f : idMath::Log( volume ) * ( 6.0f / 0.693147181f ) );
+}
+static float Slider_DBToVolume( float db ) {
+	return ( db <= -60.0f ) ? 0.0f : ( db >= 0.0f ? 1.0f : idMath::Pow( 2.0f, db * ( 1.0f / 6.0f ) ) );
+}
+
 void idSliderWindow::UpdateCvar( bool read, bool force ) {
 	if ( buddyWin || !cvar ) {
+		return;
+	}
+	if ( volumeSlider && ( force || liveUpdate ) ) {
+		const float volume = Slider_DBToVolume( cvar->GetFloat() );
+		const float shown = gui->State().GetFloat( cvarStr );
+		if ( read ) {
+			value = volume;
+			if ( idMath::Fabs( volume - shown ) > 0.0001f ) {
+				gui->SetStateFloat( cvarStr, volume );
+			}
+		} else {
+			value = shown;
+			if ( idMath::Fabs( volume - shown ) > 0.0001f ) {
+				cvar->SetFloat( Slider_VolumeToDB( shown ) );
+				RunScriptCommands( ON_SLIDERCHANGE );		// the player moved it
+			}
+		}
 		return;
 	}
 	if ( force || liveUpdate ) {
@@ -400,6 +432,7 @@ void idSliderWindow::UpdateCvar( bool read, bool force ) {
 			} else {
 				value = gui->State().GetFloat( cvarStr );
 				cvar->SetFloat( value );
+				RunScriptCommands( ON_SLIDERCHANGE );		// DUDE: Prey's onSliderChange (no script elsewhere)
 			}
 		}
 	}

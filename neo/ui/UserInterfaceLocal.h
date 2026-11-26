@@ -65,6 +65,7 @@ public:
 	virtual bool				WriteToSaveGame( idFile *savefile ) const;
 	virtual bool				ReadFromSaveGame( idFile *savefile );
 	virtual void				SetKeyBindingNames( void );
+	void						CallStartup( void );	// DUDE: Prey's (its game calls it once a GUI's parms are set)
 	virtual bool				IsUniqued() const { return uniqued; };
 	virtual void				SetUniqued( bool b ) { uniqued = b; };
 	virtual void				SetCursor( float x, float y );

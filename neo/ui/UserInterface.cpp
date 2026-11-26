@@ -750,11 +750,35 @@ void idUserInterfaceLocal::Redraw( int _time ) {
 	}
 }
 
+/*
+================
+idUserInterfaceLocal::CallStartup
+
+DUDE: Prey's idUserInterface::CallStartup - its game calls it once it has set an entity's GUI parms (SDK
+Entity.cpp), and the desktop's onStartup runs (the force fields', the alarms', ... screens set themselves up)
+================
+*/
+void idUserInterfaceLocal::CallStartup( void ) {
+	if ( desktop != NULL ) {
+		desktop->RunScriptCommands( idWindow::ON_STARTUP );
+	}
+}
+
+// DUDE: CallStartup on a GUI the engine handed out (testGui; P5's game facade)
+void UI_CallStartup( idUserInterface *gui ) {
+	if ( gui != NULL ) {
+		static_cast<idUserInterfaceLocal *>( gui )->CallStartup();
+	}
+}
+
 void idUserInterfaceLocal::DrawCursor() {
+	// DUDE: Prey draws its cursors at half Doom 3's size - 16 units on a menu, measured on a retail screenshot of the
+	// main menu (user, 2026-11-25); in-world screens in proportion (docs/prey-port.md 6.1)
+	const float scale = ( GameTitle::Get().title == GAME_TITLE_PREY ) ? 0.5f : 1.0f;
 	if ( !desktop || desktop->GetFlags() & WIN_MENUGUI ) {
-		uiManagerLocal.dc.DrawCursor(&cursorX, &cursorY, 32.0f );
+		uiManagerLocal.dc.DrawCursor(&cursorX, &cursorY, 32.0f * scale );
 	} else {
-		uiManagerLocal.dc.DrawCursor(&cursorX, &cursorY, 64.0f );
+		uiManagerLocal.dc.DrawCursor(&cursorX, &cursorY, 64.0f * scale );
 	}
 }
 
