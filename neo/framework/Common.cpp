@@ -1207,6 +1207,7 @@ doom set test blah + map test
 #define		MAX_CONSOLE_LINES	32
 int			com_numConsoleLines;
 idCmdArgs	com_consoleLines[MAX_CONSOLE_LINES];
+static int	com_droppedConsoleLines;	// DUDE: "+" commands past MAX_CONSOLE_LINES, warned about in Init
 
 /*
 ==================
@@ -1217,12 +1218,25 @@ void idCommonLocal::ParseCommandLine( int argc, char **argv ) {
 	int i;
 
 	com_numConsoleLines = 0;
+	// DUDE: id wrote a "+" command past MAX_CONSOLE_LINES beyond com_consoleLines (a command line of 88 "+"
+	// commands overwrote the console's cvars: a crash in RegisterStaticVars). Those commands and their
+	// arguments are dropped now, with a warning once the console prints (Init).
+	com_droppedConsoleLines = 0;
+	bool dropping = false;
 	// API says no program path
 	for ( i = 0; i < argc; i++ ) {
 		if ( argv[ i ][ 0 ] == '+' ) {
+			dropping = ( com_numConsoleLines == MAX_CONSOLE_LINES );
+			if ( dropping ) {
+				com_droppedConsoleLines++;
+				continue;
+			}
 			com_numConsoleLines++;
 			com_consoleLines[ com_numConsoleLines-1 ].AppendArg( argv[ i ] + 1 );
 		} else {
+			if ( dropping ) {
+				continue;
+			}
 			if ( !com_numConsoleLines ) {
 				com_numConsoleLines++;
 			}
@@ -4135,6 +4149,12 @@ void idCommonLocal::Init( int argc, char **argv ) {
 		Printf( "%s using SDL v%u.%u.%u\n",
 				version.string, sdlv.major, sdlv.minor, sdlv.patch );
 #endif
+
+		// DUDE: ParseCommandLine's dropped commands, now that the console prints
+		if ( com_droppedConsoleLines > 0 ) {
+			Warning( "command line: %d \"+\" commands past the first %d were ignored (exec a config file for long command lists)",
+				com_droppedConsoleLines, MAX_CONSOLE_LINES );
+		}
 
 #if SDL_VERSION_ATLEAST(2, 0, 0)
 		Printf( "SDL video driver: %s\n", SDL_GetCurrentVideoDriver() );

@@ -184,7 +184,13 @@ void idCmdArgs::AppendArg( const char *text ) {
 		argv[ 0 ] = tokenized;
 		idStr::Copynz( tokenized, text, sizeof( tokenized ) );
 	} else {
-		argv[ argc ] = argv[ argc-1 ] + strlen( argv[ argc-1 ] ) + 1;
+		// DUDE: id checked neither bound; an argument past MAX_COMMAND_ARGS or past the end of tokenized
+		// is dropped instead of written beyond them
+		char *next = argv[ argc-1 ] + strlen( argv[ argc-1 ] ) + 1;
+		if ( argc >= MAX_COMMAND_ARGS || next >= tokenized + sizeof( tokenized ) ) {
+			return;
+		}
+		argv[ argc ] = next;
 		idStr::Copynz( argv[ argc ], text, sizeof( tokenized ) - ( argv[ argc ] - tokenized ) );
 		argc++;
 	}
