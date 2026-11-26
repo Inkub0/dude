@@ -17,6 +17,8 @@ Doom 3 GPL Source Code (see ArbProgram.h for license header)
 #include "framework/DeclManager.h"
 #include "framework/DeclEntityDef.h"
 #include "framework/DeclBeam.h"
+#include "framework/DeclAF.h"
+#include "idlib/geometry/TraceModel.h"
 #include "cm/CollisionModel.h"
 #include "renderer/Material.h"
 #include "renderer/Model.h"
@@ -49,6 +51,7 @@ struct counts_t {
 	int			models;
 	int			posed;			// MD5 models on frame 0 of an animation
 	int			bindPose;		// MD5 models with no usable animation
+	int			ragdolls;		// articulated figures posed from the bodies their map saved (AFRestPose)
 	int			heads;
 	int			guis;
 	int			missing;		// a model key that names nothing loadable
@@ -291,14 +294,21 @@ bool LoadAnimFrame0( const char *fileName, const idRenderModel *model, idJointQu
 	return ok;
 }
 
-// a joint whose transform comes from elsewhere (a Quake 4 head's copy_joint), the way
-// idAnimator applies JOINTMOD_LOCAL_OVERRIDE (parent-relative, before the hierarchy) and
-// JOINTMOD_WORLD_OVERRIDE (model space, children follow it)
+// a joint whose transform comes from elsewhere (a Quake 4 head's copy_joint, an articulated
+// figure's body), the way idAnimator applies JOINTMOD_LOCAL_OVERRIDE (parent-relative, before the
+// hierarchy) and JOINTMOD_WORLD_OVERRIDE (model space, children follow it); a model-space override
+// can set only the axis or only the origin, as idAnimator::FinishAFPose's AF_JOINTMOD_AXIS /
+// AF_JOINTMOD_ORIGIN do (the other part follows the parent)
+const int OVERRIDE_AXIS		= 1;
+const int OVERRIDE_ORIGIN	= 2;
+const int OVERRIDE_BOTH		= OVERRIDE_AXIS | OVERRIDE_ORIGIN;
 struct jointOverride_t {
+				jointOverride_t( void ) : joint( -1 ), modelSpace( false ), parts( OVERRIDE_BOTH ) {}
 	int			joint;
 	bool		modelSpace;
 	idMat3		axis;
 	idVec3		origin;
+	int			parts;			// model space: OVERRIDE_AXIS, OVERRIDE_ORIGIN or both
 };
 
 /*
@@ -364,14 +374,27 @@ bool PoseModel( idRenderModel *model, const char *animFile, const idVec3 &offset
 	}
 	mats[0].SetTranslation( offset );
 	for ( int i = 0; i < numJoints; i++ ) {
+		const int parent = ( i > 0 && md5Joints[i].parent != NULL ) ? (int)( md5Joints[i].parent - md5Joints ) : -1;
+		const bool hasParent = parent >= 0 && parent < i;
 		if ( modelSpace[i] != NULL ) {
-			mats[i].SetRotation( modelSpace[i]->axis );
-			mats[i].SetTranslation( modelSpace[i]->origin );
-		} else if ( i > 0 && md5Joints[i].parent != NULL ) {
-			const int parent = md5Joints[i].parent - md5Joints;
-			if ( parent >= 0 && parent < i ) {
-				mats[i] *= mats[parent];
+			const jointOverride_t &o = *modelSpace[i];
+			if ( o.parts == OVERRIDE_AXIS ) {
+				// the joint's position follows its parent and its local offset
+				if ( hasParent ) {
+					mats[i].SetTranslation( mats[parent].ToVec3() + mats[i].ToVec3() * mats[parent].ToMat3() );
+				}
+				mats[i].SetRotation( o.axis );
+			} else if ( o.parts == OVERRIDE_ORIGIN ) {
+				if ( hasParent ) {
+					mats[i].SetRotation( mats[i].ToMat3() * mats[parent].ToMat3() );
+				}
+				mats[i].SetTranslation( o.origin );
+			} else {
+				mats[i].SetRotation( o.axis );
+				mats[i].SetTranslation( o.origin );
 			}
+		} else if ( hasParent ) {
+			mats[i] *= mats[parent];
 		}
 	}
 	jointFrames.Append( mats );
@@ -637,6 +660,176 @@ One render entity for an entity's model key; for an actor with "def_head", the h
 placed on the body's head joint as idActor::SetupHead does.
 ================
 */
+/*
+================
+AFJointTransform
+
+idDeclAF::Finish's joint lookup (idAF's GetJointTransform): the model's joint of that name in frame.
+================
+*/
+bool AFJointTransform( void *model, const idJointMat *frame, const char *jointName, idVec3 &origin, idMat3 &axis ) {
+	const int joint = static_cast<idRenderModel *>( model )->GetJointHandle( jointName );
+	if ( joint < 0 ) {
+		return false;
+	}
+	origin = frame[joint].ToVec3();
+	axis = frame[joint].ToMat3();
+	return true;
+}
+
+/*
+================
+AFRestPose
+
+An articulated figure (Doom 3's idAFEntity_*, Prey's hhAFEntity*: ragdolled bodies) as its map
+left it. The editor saves each body's world position and angles ("body <name>" "x y z pitch yaw
+roll"), idAF::LoadState puts the bodies there, and the game's physics carries on from that pose;
+the null game has no physics, so it poses the skeleton from those bodies as idAF does each frame:
+- idAF::Load: the model def's "af_pose" animation, frame 0, places the figure's bodies (the
+  figure's vectors resolved on that frame, idDeclAF::Finish); LoadBody puts each body at its
+  trace model's centre of mass; AddBody keeps each body's offset to its joint; the body on the
+  "origin" joint is the base (SetBase), which turns the first child of "origin" by its axis;
+- idAF::UpdateAnimation: the render origin and axis follow the base body, and each joint takes
+  the axis and/or origin its body gives (in model space; applied as idAnimator::FinishAFPose).
+False when the entity saves no body or misses one, or its figure, its af_pose or a joint is missing:
+it is then posed as any other MD5 entity.
+================
+*/
+bool AFRestPose( idRenderModel *model, const modelDef_t &def, const idDict &args, idList<jointOverride_t> &overrides,
+				 idVec3 &renderOrigin, idMat3 &renderAxis ) {
+	if ( args.MatchPrefix( "body ", NULL ) == NULL ) {
+		return false;
+	}
+	idStr afName = args.GetString( "articulatedFigure" );
+	afName.StripFileExtension();
+	const idDeclAF *af = afName.IsEmpty() ? NULL : static_cast<const idDeclAF *>( declManager->FindType( DECL_AF, afName, false ) );
+	const char *afPose = def.anims.GetString( "af_pose" );
+	if ( af == NULL || af->bodies.Num() == 0 || af->bodies[0]->jointName != "origin" || afPose[0] == '\0' ) {
+		return false;
+	}
+	const idMD5Joint *md5Joints = model->GetJoints();
+	int originChild = -1;
+	for ( int j = 1; j < model->NumJoints() && originChild < 0; j++ ) {
+		if ( md5Joints[j].parent == &md5Joints[0] ) {
+			originChild = j;
+		}
+	}
+
+	// the af_pose frame, model space with the model def's offset (idAF::Load's ANIM_CreateAnimFrame)
+	renderEntity_t poseRe;
+	memset( &poseRe, 0, sizeof( poseRe ) );
+	if ( !PoseModel( model, afPose, def.offset, poseRe ) ) {
+		return false;
+	}
+	const idJointMat *frame = poseRe.joints;
+	af->Finish( AFJointTransform, frame, model );
+
+	struct afJointMod_t {
+		int		joint;
+		int		parts;
+		idVec3	jointBodyOrigin;	// the body relative to its joint, in the joint's space (AddBody)
+		idMat3	jointBodyAxis;
+		idVec3	bodyOrigin;			// where the map saved the body
+		idMat3	bodyAxis;
+	};
+	idList<afJointMod_t> mods;
+	bool haveBase = false;
+	idVec3 baseOrigin, baseWorldOrigin;
+	idMat3 baseAxis, baseWorldAxis;
+	for ( int b = 0; b < af->bodies.Num(); b++ ) {
+		const idDeclAF_Body *fb = af->bodies[b];
+		const idKeyValue *saved = args.FindKey( va( "body %s", fb->name.c_str() ) );
+		if ( saved == NULL ) {
+			return false;
+		}
+		idVec3 worldOrigin;
+		idAngles worldAngles;
+		if ( sscanf( saved->GetValue(), "%f %f %f %f %f %f", &worldOrigin.x, &worldOrigin.y, &worldOrigin.z,
+					 &worldAngles.pitch, &worldAngles.yaw, &worldAngles.roll ) != 6 ) {
+			return false;
+		}
+
+		// LoadBody: the body on the af_pose frame, moved to its trace model's centre of mass
+		idVec3 origin = fb->origin.ToVec3();
+		idMat3 axis = fb->angles.ToMat3();
+		idBounds bounds( fb->v1.ToVec3(), fb->v2.ToVec3() );
+		idTraceModel trm;
+		switch ( fb->modelType ) {
+			case TRM_BOX:			trm.SetupBox( bounds ); break;
+			case TRM_OCTAHEDRON:	trm.SetupOctahedron( bounds ); break;
+			case TRM_DODECAHEDRON:	trm.SetupDodecahedron( bounds ); break;
+			case TRM_CYLINDER:		trm.SetupCylinder( bounds, fb->numSides ); break;
+			case TRM_CONE:
+				bounds[0].z -= bounds[1].z;		// the apex at the origin
+				bounds[1].z = 0.0f;
+				trm.SetupCone( bounds, fb->numSides );
+				break;
+			case TRM_BONE: {
+				axis[2] = fb->v2.ToVec3() - fb->v1.ToVec3();
+				const float length = axis[2].Normalize();
+				axis[2].NormalVectors( axis[0], axis[1] );
+				axis[1] = -axis[1];
+				trm.SetupBone( length, fb->width );
+				break;
+			}
+			default:
+				return false;
+		}
+		float mass;
+		idVec3 centerOfMass;
+		idMat3 inertiaTensor;
+		trm.GetMassProperties( 1.0f, mass, centerOfMass, inertiaTensor );
+		origin += centerOfMass * axis;
+
+		afJointMod_t m;
+		if ( fb->jointName == "origin" ) {
+			// SetBase
+			haveBase = true;
+			baseOrigin = origin;
+			baseAxis = axis;
+			baseWorldOrigin = worldOrigin;
+			baseWorldAxis = worldAngles.ToMat3();
+			m.joint = originChild;
+			m.parts = OVERRIDE_AXIS;
+		} else {
+			m.joint = model->GetJointHandle( fb->jointName );
+			m.parts = ( fb->jointMod == DECLAF_JOINTMOD_ORIGIN ) ? OVERRIDE_ORIGIN
+					: ( fb->jointMod == DECLAF_JOINTMOD_BOTH ) ? OVERRIDE_BOTH : OVERRIDE_AXIS;
+		}
+		if ( m.joint < 0 ) {
+			return false;
+		}
+		if ( m.joint == 0 ) {
+			continue;		// UpdateAnimation leaves the origin joint alone
+		}
+		const idMat3 jointAxisT = frame[m.joint].ToMat3().Transpose();
+		m.jointBodyOrigin = ( origin - frame[m.joint].ToVec3() ) * jointAxisT;
+		m.jointBodyAxis = axis * jointAxisT;
+		m.bodyOrigin = worldOrigin;
+		m.bodyAxis = worldAngles.ToMat3();
+		mods.Append( m );
+	}
+	if ( !haveBase ) {
+		return false;
+	}
+
+	// UpdateAnimation, term for term
+	renderAxis = baseAxis.Transpose() * baseWorldAxis;
+	renderOrigin = baseWorldOrigin - baseOrigin * renderAxis;
+	const idMat3 renderAxisT = renderAxis.Transpose();
+	for ( int i = 0; i < mods.Num(); i++ ) {
+		const afJointMod_t &m = mods[i];
+		jointOverride_t o;
+		o.joint = m.joint;
+		o.modelSpace = true;
+		o.parts = m.parts;
+		o.axis = m.jointBodyAxis.Transpose() * ( m.bodyAxis * renderAxisT );
+		o.origin = ( m.bodyOrigin - m.jointBodyOrigin * o.axis - renderOrigin ) * renderAxisT;
+		overrides.Append( o );
+	}
+	return true;
+}
+
 void AddModel( idRenderWorld *rw, int entityNum, const idDict &args, const idMaterial *referenceShader, bool quake4, counts_t &counts, int gameTime,
 			   renderView_t *remoteView = NULL ) {
 	const char *modelName = args.GetString( "model" );
@@ -660,7 +853,21 @@ void AddModel( idRenderWorld *rw, int entityNum, const idDict &args, const idMat
 		// an actor's visual model sits at its "offsetModel" from the entity origin
 		const idVec3 modelOffset = args.GetVector( "offsetModel" );
 		re.origin += modelOffset * re.axis;
-		if ( PoseModel( model, AnimFileFor( args, def ), def.offset, re ) ) {
+		idList<jointOverride_t> afPose;
+		idVec3 afOrigin;
+		idMat3 afAxis;
+		if ( haveDef && AFRestPose( model, def, args, afPose, afOrigin, afAxis ) ) {
+			// a ragdoll lies as its map saved it, its frame following its base body
+			re.origin = afOrigin;
+			re.axis = afAxis;
+			PoseModel( model, def.anims.GetString( "af_pose" ), def.offset, re, &afPose );
+			// the bodies can reach past the reference pose's box
+			for ( int j = 0; j < re.numJoints; j++ ) {
+				re.bounds.AddPoint( re.joints[j].ToVec3() );
+			}
+			re.bounds.ExpandSelf( 24.0f );
+			counts.ragdolls++;
+		} else if ( PoseModel( model, AnimFileFor( args, def ), def.offset, re ) ) {
 			counts.posed++;
 		} else if ( re.joints != NULL ) {
 			counts.bindPose++;
@@ -1561,8 +1768,8 @@ void NullGameDressing::Spawn( const idMapFile &mapFile, idRenderWorld *rw, int g
 			counts.dropped, counts.dropStuck );
 	}
 
-	common->Printf( "null game: dressed the map with %d lights, %d models (%d MD5 on an animation frame, %d in bind pose, %d heads), %d GUIs; %d model keys found nothing to load\n",
-		counts.lights, counts.models + counts.heads, counts.posed, counts.bindPose, counts.heads, counts.guis, counts.missing );
+	common->Printf( "null game: dressed the map with %d lights, %d models (%d MD5 on an animation frame, %d ragdolls in their saved pose, %d in bind pose, %d heads), %d GUIs; %d model keys found nothing to load\n",
+		counts.lights, counts.models + counts.heads, counts.posed, counts.ragdolls, counts.bindPose, counts.heads, counts.guis, counts.missing );
 	if ( counts.beams > 0 ) {
 		common->Printf( "null game: %d beams on\n", counts.beams );
 		Think( rw, gameTime );

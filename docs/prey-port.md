@@ -1206,7 +1206,75 @@ the sound features verified by console tests.
      (`loading` and `roadhouse` are key art), and `feedingtowera`'s is staged in a copy of `roadhouse`, frozen at
      43.4 s. The retail cameras are in its `poses.json`. For DUDE this would be generated art
      (the assets repo, like the PBR and AO packs), captured with DUDE's renderer; which renderer settings
-     (retail-like or DUDE's own) is the user's call. Not started.
+     (retail-like or DUDE's own) is the user's call. **Built after the P4 squash** (user, 2026-11-26: "recreate the
+     loading images as 21:9 ... behind a CVAR", "taken at Nightmare Path Tracing"), branch `feat/prey-wide-loading`:
+     - `tools/prey/loading-cameras.txt`: openPR06's 32 solved retail cameras (its `poses.json` at `d2510380`,
+       GPLv3, attributed); `feedingtowera` is left out (a scripted moment of roadhouse's end that openPR06 stages in
+       a copy of roadhouse; the null game runs no scripts), `roadhouse` and `loading` are key art.
+     - `tools/prey/capture-wide-loading.sh [set ...]` (the user runs it): per set, the null game on Vulkan at
+       `dude_preset 5` + `dude_rtx 2` (Nightmare, Path Tracing) rendered at native resolution (`r_fsrScale 1`;
+       the preset's own 0.75 is for frame rate), a 2520x1080 (21:9) window under XWayland, the camera held at
+       the retail camera for 3 s of game time (Path Tracing's lighting has settled by then; user, 2026-11-26: 5 s, then 3), then
+       `screenshot guis/assets/loading/wide/<set>.tga` and quit. The null game's hor+ field of view (90 degrees at
+       4:3, widened) gives the 21:9 picture retail's vertical field of view, so the retail 4:3 picture is its
+       middle. The pictures are packed into `~/.local/share/dude/prey/base/z_prey_wide_loading.pk4` (a rerun of
+       some sets replaces only theirs); `summary.txt` flags a run that was not path traced (no ray query, or
+       `dude_rtx` not 2), a preset other than 5, another render scale or SDL video driver, a missing picture or a
+       wrong size.
+     - Null game: `viewShot <delayMsec> <file> <x y z pitch yaw roll> [command]` (holds the camera, ignoring
+       input, takes the screenshot after the delay in game time, then runs the command), and `setviewpos` takes
+       a roll (two multiplayer cameras are rolled: `dmescher` 86 degrees, `dmtunnelrat_8` 180).
+     - `com_preyWideLoading` (archived, default **0**: retail's 4:3 pictures): with 1, a level whose wide picture
+       is installed loads over it; a save's own screenshot still comes first, as retail. The picture fills the
+       whole screen (`idWindow::DrawBackground`, as the menu's still of the game does), cut to the screen's shape
+       rather than stretched: a 16:9 screen shows its middle 16:9, a 32:9 screen its middle band. The title bar
+       and the progress bar stay where the 4:3 layout puts them.
+     - Not done: retail's two-pass camera work for staged scenes; the multiplayer maps were never loaded in the
+       null game before (the P3 sweep covered the 25 single-player maps), so their runs are the first.
+     - First run (2026-11-26, `logs/prey-wide-loading-20261126-092939`): all 32 written and path traced, user: "good
+       results" except two. Every picture came out 2226x1097, not 2560x1097: SDL ran on Wayland, where a window is
+       sized in the desktop's scaled units, and the main display (2560x1440 at scale 1.15) is 2227 of them across, so
+       KWin narrowed the window (and stretched its 2226 pixels to the display). The null game widened its view to the
+       window it got, so the pictures are undistorted but 2.03:1, and the scene was rendered at the preset's 75% and
+       upscaled by FSR2. The session reads each picture's own shape from its TGA header (`imageAspect` in the GUI
+       state) and crops to that, whatever window the capture got. For the second run (user, 2026-11-26: "images with
+       a height of 1080"): 2520x1080 by default, the runs under XWayland (`SDL_VIDEODRIVER=x11`; KDE's
+       `[Xwayland] Scale=1.15`, "apply scaling themselves", gives X windows the display's own pixels, 2560 across)
+       and at `r_fsrScale 1`. Trial on `biolabsb` (`logs/prey-wide-loading-20261126-142402`): SDL x11, window,
+       swapchain and picture 2520x1080, render scale 1, 10.9 s; user: "trial looks right". Its two warnings are
+       `r_fullscreenDisplay` naming a monitor XWayland does not report by that name, which only a fullscreen
+       window would use. Second run (2026-11-26, `logs/prey-wide-loading-20261126-142547`, 3 s at each camera): all
+       32 at 2520x1080, SDL x11, render scale 1, path traced, exit 0, 6.5-10.5 s each (4 min 19 s in all); 50
+       ragdolls posed from their saved bodies across 7 maps; the pack is 145 MB. `girlfriendx`'s one MD5 in bind
+       pose is a model with no animation to pose from, as in the first run, not a ragdoll.
+       - T-posed bodies: `env_ragdoll_*` (Prey's `hhAFEntity_WithAttachedHead`, 33 figure classes) lie where their
+         map saved them ("body <name>" keys, idAF::LoadState); the null game, having no physics, drew them in bind
+         pose. It now poses them from those bodies as idAF does (`AFRestPose` in NullGameDressing.cpp; the load line
+         counts "ragdolls in their saved pose"). Ragdolls in front of a capture camera: `biolabsb` (the closest,
+         211-358 units), `biolabsa`, `feedingtowerb`, `superportal`, `salvageboss`. **User check passed
+         2026-11-26** on the `biolabsb` trial capture ("5 ragdolls in their saved pose, 0 in bind pose").
+       - Black sky: `dmshuttle1`'s Earth window (openPR06's notes name this view: a black fog light,
+         `fogs/basicfog` `_color 0 0 0`, wraps the `textures/editor/skyboxportal` brush above it). The sky camera is
+         found; DUDE's fog passes (GL and Vulkan) fog only lit surfaces, as retail, and the sky portal surface is
+         unlit. User bisect: `r_skipFogLights 1` brings the Earth back. Cause: the fog pass also draws the volume's
+         far side (back-face caps, depth LESS) wherever it lies in front of the depth buffer, and the Vulkan/GL3
+         depth prepass left the sky window out as a far-plane sky (`RB_RHI_IsSkyMaterial`: unlit, screen texgen),
+         so the black caps painted over it. Retail (and openPR06, from `PREY.exe`) draws the sky view first and the
+         window keeps that colour while writing its own depth, which stops the caps. Fixed for Prey's
+         `skyboxPortal` only (`idMaterial::IsPreySkyboxPortal`): it seals its depth in the prepass, its stage draws
+         at that depth instead of pinned to the far plane, and the G-buffer marks it as the game portals are (AO
+         mask 0), so SSAO, SSR, RT reflections, RTGI, RTAO, RT shadows and the ReSTIR / path-tracing apply leave it
+         alone. RoE's `portalSky` is unchanged. Effect in every Prey sky-portal map (16): a window now hides what
+         lies behind it, as in retail. GL3 and Vulkan; the legacy ARB2 path always wrote it. First build of it
+         (user: "even worse, now even skipfoglights won't show the sky"): the stage's program, `portalsky`
+         (RoE's portal-sky shader), pins every vertex to the far plane (z = w), so against the window's own depth
+         nothing drew. `portalsky.vert` now leaves z alone when `u_localParam0.w` is set, which only the Prey window's
+         stage sets, and that stage tests its depth LEQUAL (both transform its vertices with the same invariant
+         `u_mvpMatrix * position`, so the depths match). **User check passed 2026-11-26** (`dmshuttle1`: "Earth
+         shows").
+     To make them: quit the game, then `tools/prey/capture-wide-loading.sh` (32 runs of ~15 s; keep hands off
+     while each window is up); then `com_preyWideLoading 1` and `map game/biolabsa`. Captures and the look are
+     the user's to judge.
 - **Settings Prey's menu names that DUDE lacks**: the one warning class left in a Prey run's log (32 settings, from
   `mainmenu.gui` and `mpmain.gui`; P3's gate left them to P4). Classified from Prey's SDK and from the static cvar
   records in retail `prey.exe`:

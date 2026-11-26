@@ -19,7 +19,7 @@ Doom 3 GPL Source Code (see ArbProgram.h for license header)
 // Selected with  +set fs_game nullgame  (a missing title game library is a startup
 // dialog and an error now, GameTitle::GameLibraryMissing - never this).
 //
-// Console commands: getviewpos, setviewpos x y z [yaw [pitch]], listDressing.
+// Console commands: getviewpos, setviewpos x y z [yaw [pitch [roll]]], viewShot, listDressing.
 
 #include "sys/platform.h"
 #include "idlib/Lib.h"
@@ -123,6 +123,9 @@ public:
 
 	void						GetViewPos( idVec3 &origin, idAngles &angles ) const;
 	void						SetViewPos( const idVec3 &origin, const idAngles &angles );
+	// viewShot: the camera held at a pose, then a screenshot to file after delayMsec of game time,
+	// then the command "then" (may be empty)
+	void						StartViewShot( const idVec3 &origin, const idAngles &angles, int delayMsec, const char *file, const char *then );
 	idSoundWorld *				SoundWorld( void ) const { return soundWorld; }
 
 private:
@@ -143,6 +146,10 @@ private:
 	idAngles					viewAngles;			// what is drawn
 	idAngles					deltaViewAngles;	// view = usercmd angles + delta, so the start yaw sticks
 	short						lastCmdAngles[3];
+
+	int							viewShotTime;		// game time of the pending viewShot's screenshot, -1 none
+	idStr						viewShotFile;
+	idStr						viewShotThen;
 
 	// the map's portal sky camera, handed to the renderer: RoE's idPortalSky (its portalSky
 	// surfaces show the capture) or Quake 4's rvCameraPortalSky (its sky is where the world
@@ -168,6 +175,7 @@ idNullGame::idNullGame( void ) {
 	viewAngles.Zero();
 	deltaViewAngles.Zero();
 	lastCmdAngles[0] = lastCmdAngles[1] = lastCmdAngles[2] = 0;
+	viewShotTime = -1;
 	hasPortalSky = false;
 	portalSkyOrigin.Zero();
 }
@@ -189,8 +197,8 @@ static void NullGame_ListDressing_f( const idCmdArgs &args ) {
 }
 
 static void NullGame_SetViewPos_f( const idCmdArgs &args ) {
-	if ( args.Argc() != 4 && args.Argc() != 5 && args.Argc() != 6 ) {
-		common->Printf( "usage: setviewpos <x> <y> <z> [yaw [pitch]]\n" );
+	if ( args.Argc() < 4 || args.Argc() > 7 ) {
+		common->Printf( "usage: setviewpos <x> <y> <z> [yaw [pitch [roll]]]\n" );
 		return;
 	}
 	idVec3 origin;
@@ -202,10 +210,34 @@ static void NullGame_SetViewPos_f( const idCmdArgs &args ) {
 	if ( args.Argc() >= 5 ) {
 		angles.yaw = atof( args.Argv( 4 ) );
 	}
-	if ( args.Argc() == 6 ) {
+	if ( args.Argc() >= 6 ) {
 		angles.pitch = atof( args.Argv( 5 ) );
 	}
+	if ( args.Argc() == 7 ) {
+		angles.roll = atof( args.Argv( 6 ) );
+	}
 	nullGame.SetViewPos( origin, angles );
+}
+
+/*
+================
+NullGame_ViewShot_f
+
+"viewShot <delayMsec> <file> <x> <y> <z> <pitch> <yaw> <roll> [command ...]": puts the camera at
+that pose and holds it there (input ignored), and once delayMsec of game time has passed takes
+"screenshot <file>" of the window, then runs the command given after the pose (e.g. quit). The
+delay lets the temporal passes (antialiasing, upscaling, ray-traced denoising) settle on the view,
+as they do in play. tools/prey/capture-wide-loading.sh uses it for the 21:9 loading pictures.
+================
+*/
+static void NullGame_ViewShot_f( const idCmdArgs &args ) {
+	if ( args.Argc() < 9 ) {
+		common->Printf( "usage: viewShot <delayMsec> <file> <x> <y> <z> <pitch> <yaw> <roll> [command ...]\n" );
+		return;
+	}
+	const idVec3 origin( atof( args.Argv( 3 ) ), atof( args.Argv( 4 ) ), atof( args.Argv( 5 ) ) );
+	const idAngles angles( atof( args.Argv( 6 ) ), atof( args.Argv( 7 ) ), atof( args.Argv( 8 ) ) );
+	nullGame.StartViewShot( origin, angles, atoi( args.Argv( 1 ) ), args.Argv( 2 ), args.Args( 9 ) );
 }
 
 /*
@@ -280,7 +312,8 @@ void idNullGame::Init( void ) {
 	}
 
 	cmdSystem->AddCommand( "getviewpos", NullGame_GetViewPos_f, CMD_FL_GAME, "prints the null game camera position and angles" );
-	cmdSystem->AddCommand( "setviewpos", NullGame_SetViewPos_f, CMD_FL_GAME, "moves the null game camera: setviewpos x y z [yaw [pitch]]" );
+	cmdSystem->AddCommand( "setviewpos", NullGame_SetViewPos_f, CMD_FL_GAME, "moves the null game camera: setviewpos x y z [yaw [pitch [roll]]]" );
+	cmdSystem->AddCommand( "viewShot", NullGame_ViewShot_f, CMD_FL_GAME, "viewShot <delayMsec> <file> <x> <y> <z> <pitch> <yaw> <roll> [command]: holds the camera there, screenshots it after the delay, then runs the command" );
 	cmdSystem->AddCommand( "listDressing", NullGame_ListDressing_f, CMD_FL_GAME, "lists the null game's dressed MD5 entities, their animation frame and heads" );
 	if ( idStr::Icmp( cvarSystem->GetCVarString( "com_title" ), "prey" ) == 0 ) {
 		cmdSystem->AddCommand( "spiritwalkmode", NullGame_SpiritWalkMode_f, CMD_FL_GAME | CMD_FL_CHEAT, "spiritwalk sound mode" );
@@ -540,6 +573,7 @@ idNullGame::MapShutdown
 ================
 */
 void idNullGame::MapShutdown( void ) {
+	viewShotTime = -1;
 	NullGameDressing::Clear( renderWorld );		// the render world still holds the dressing here
 	NullGameSpeakers::Clear( soundWorld );
 	renderWorld = NULL;
@@ -578,7 +612,16 @@ strafe stays horizontal, up/down is world up.
 gameReturn_t idNullGame::RunFrame( const usercmd_t *clientCmds ) {
 	gameTime += USERCMD_MSEC;
 
-	if ( clientCmds != NULL && localClient >= 0 && localClient < MAX_ASYNC_CLIENTS ) {
+	// a pending viewShot holds the camera where it put it
+	if ( viewShotTime >= 0 ) {
+		if ( gameTime >= viewShotTime ) {
+			viewShotTime = -1;
+			cmdSystem->BufferCommandText( CMD_EXEC_APPEND, va( "screenshot \"%s\"\n", viewShotFile.c_str() ) );
+			if ( !viewShotThen.IsEmpty() ) {
+				cmdSystem->BufferCommandText( CMD_EXEC_APPEND, va( "%s\n", viewShotThen.c_str() ) );
+			}
+		}
+	} else if ( clientCmds != NULL && localClient >= 0 && localClient < MAX_ASYNC_CLIENTS ) {
 		const usercmd_t &cmd = clientCmds[localClient];
 
 		for ( int i = 0; i < 3; i++ ) {
@@ -586,7 +629,7 @@ gameReturn_t idNullGame::RunFrame( const usercmd_t *clientCmds ) {
 		}
 		viewAngles.pitch	= SHORT2ANGLE( cmd.angles[PITCH] ) + deltaViewAngles.pitch;
 		viewAngles.yaw		= SHORT2ANGLE( cmd.angles[YAW] ) + deltaViewAngles.yaw;
-		viewAngles.roll		= 0.0f;
+		viewAngles.roll		= deltaViewAngles.roll;		// only setviewpos / viewShot roll the view
 		viewAngles.pitch	= idMath::ClampFloat( -89.0f, 89.0f, viewAngles.pitch );
 		viewAngles.Normalize360();
 
@@ -699,8 +742,16 @@ void idNullGame::SetViewPos( const idVec3 &origin, const idAngles &angles ) {
 	// re-base the delta so the next usercmd keeps this orientation
 	deltaViewAngles.pitch	= angles.pitch - SHORT2ANGLE( lastCmdAngles[PITCH] );
 	deltaViewAngles.yaw		= angles.yaw - SHORT2ANGLE( lastCmdAngles[YAW] );
-	deltaViewAngles.roll	= 0.0f;
+	deltaViewAngles.roll	= angles.roll;
 	viewAngles = angles;
+}
+
+void idNullGame::StartViewShot( const idVec3 &origin, const idAngles &angles, int delayMsec, const char *file, const char *then ) {
+	SetViewPos( origin, angles );
+	viewShotTime = gameTime + Max( 0, delayMsec );
+	viewShotFile = file;
+	viewShotThen = then;
+	common->Printf( "viewShot: %s in %d ms from (%s) %.3f %.3f %.3f\n", file, delayMsec, origin.ToString( 3 ), angles.pitch, angles.yaw, angles.roll );
 }
 
 /*

@@ -3726,6 +3726,14 @@ test, so those surfaces stay in depth here too.
 =============
 */
 static bool RB_RHI_IsSkyMaterial( const idMaterial *shader ) {
+	// DUDE: Prey's skyboxPortal is a window onto the sky camera's view, not a far-plane sky: retail draws
+	// that view first and the window keeps its colour while writing its own depth (openPR06 reads the same
+	// from PREY.exe: the depth fill multiplies the colour by one and writes depth). Left out of depth, it let
+	// a fog volume's far side (the fog pass's back-face caps, depth LESS) paint over it: dmshuttle1's black
+	// fog around its sky portal blacked out the Earth window.
+	if ( shader->IsPreySkyboxPortal() ) {
+		return false;
+	}
 	const texgen_t tg = shader->Texgen();
 	if ( tg != TG_SCREEN && tg != TG_SCREEN2 && tg != TG_SKYBOX_CUBE && tg != TG_WOBBLESKY_CUBE ) {
 		return false;
@@ -6866,7 +6874,8 @@ static bool RB_RHI_NormalPrepass( rhi::RHI *r, const viewDef_t *viewDef, int pha
 		// leaves its pixels alone. Its own geometry, a recess 16 units deep, had them creasing its picture
 		// along a triangle edge and blacking it out at grazing angles (the recess read as occluded).
 		// It is still drawn here, so what lies behind it does not show through the G-buffer.
-		parms.localParam0[0] = ( surf->space->weaponDepthHack || shader->GetPreyDirectPortal() >= 0 ) ? 0.0f : 1.0f;
+		// The same for a Prey skyboxPortal window, which shows the sky camera's view.
+		parms.localParam0[0] = ( surf->space->weaponDepthHack || shader->GetPreyDirectPortal() >= 0 || shader->IsPreySkyboxPortal() ) ? 0.0f : 1.0f;
 		// R1/A2 velocity force-zero (gbuffer.frag localParam0.z): SEPARATE from the AO mask above.
 		// The view weapon gets REAL motion vectors by default so FSR2 / temporal reprojection stop
 		// garbling its bob/sway and the GUI displays on it (the depth hack only touches Z, so the

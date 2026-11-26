@@ -122,6 +122,20 @@ static bool Gui_ShowsMenuStill( const idMaterial *mat ) {
 	return false;
 }
 
+// a material showing one of DUDE's 21:9 recaptures of Prey's loading pictures (com_preyWideLoading,
+// guis/assets/loading/wide/<map>, tools/prey/capture-wide-loading.sh); the session puts the picture's
+// own shape in the GUI's "imageAspect" (from its file), this when it gives none
+static const float PREY_WIDE_LOADING_ASPECT = 21.0f / 9.0f;
+static bool Gui_ShowsWideLoading( const idMaterial *mat ) {
+	for ( int i = 0; mat != NULL && i < mat->GetNumStages(); i++ ) {
+		const idImage *image = mat->GetStage( i )->texture.image;
+		if ( image != NULL && image->imgName.IcmpPrefixPath( "guis/assets/loading/wide/" ) == 0 ) {
+			return true;
+		}
+	}
+	return false;
+}
+
 // the numbers of a Prey value-list property ("tabMargins 40, 0"): how many were read, 0 when the
 // window has none; out[] keeps its values past them
 static int Gui_PreyNumbers( idWindow *win, const char *name, float *out, int max ) {
@@ -1521,12 +1535,46 @@ void idWindow::DrawBackground(const idRectangle &drawRect) {
 		// DUDE: Prey's still of the game the menu opens over is a capture of the whole screen: drawn over the whole
 		// screen, not into the 4:3 menu (r_scaleMenusTo43), which squeezed a widescreen frame
 		const bool wholeScreen = Gui_IsPreyTitle() && dc->GetMenuScaleFix() && Gui_ShowsMenuStill( background );
-		if ( wholeScreen ) {
-			dc->SetMenuScaleFix( false );
-		}
-		dc->DrawMaterial(fillRect.x, fillRect.y, fillRect.w, fillRect.h, background, matColor, scalex, scaley);
-		if ( wholeScreen ) {
-			dc->SetMenuScaleFix( true );
+		// DUDE: a 21:9 loading picture (com_preyWideLoading) fills the whole screen too, cut to its shape rather
+		// than stretched: on a narrower screen its sides are cropped, on a wider one its top and bottom
+		const bool widePicture = Gui_IsPreyTitle() && Gui_ShowsWideLoading( background );
+		if ( widePicture ) {
+			float imageAspect = gui->State().GetFloat( "imageAspect", "0" );
+			if ( imageAspect <= 0.0f ) {
+				imageAspect = PREY_WIDE_LOADING_ASPECT;
+			}
+			const bool fixWasOn = dc->GetMenuScaleFix();
+			if ( fixWasOn ) {
+				dc->SetMenuScaleFix( false );
+			}
+			float s0 = 0.0f, t0 = 0.0f, s1 = 1.0f, t1 = 1.0f;
+			const float screenW = (float)renderSystem->GetScreenWidth();
+			const float screenH = (float)renderSystem->GetScreenHeight();
+			if ( screenW > 0.0f && screenH > 0.0f ) {
+				const float screenAspect = screenW / screenH;
+				if ( screenAspect < imageAspect ) {
+					const float k = screenAspect / imageAspect;
+					s0 = 0.5f - 0.5f * k;
+					s1 = 0.5f + 0.5f * k;
+				} else {
+					const float k = imageAspect / screenAspect;
+					t0 = 0.5f - 0.5f * k;
+					t1 = 0.5f + 0.5f * k;
+				}
+			}
+			renderSystem->SetColor( matColor );
+			dc->DrawStretchPic( fillRect.x, fillRect.y, fillRect.w, fillRect.h, s0, t0, s1, t1, background, true );
+			if ( fixWasOn ) {
+				dc->SetMenuScaleFix( true );
+			}
+		} else {
+			if ( wholeScreen ) {
+				dc->SetMenuScaleFix( false );
+			}
+			dc->DrawMaterial(fillRect.x, fillRect.y, fillRect.w, fillRect.h, background, matColor, scalex, scaley);
+			if ( wholeScreen ) {
+				dc->SetMenuScaleFix( true );
+			}
 		}
 	}
 

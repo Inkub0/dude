@@ -2677,6 +2677,10 @@ static void RB_RHI_RenderTexgenStage( rhi::RHI *r, const viewDef_t *viewDef, con
 			parms.windowCoord[1] = -1.0f / h;
 			parms.windowCoord[3] = RB_RHI_VkScreenRowOffset( r, viewDef );	// 1.0 but in a glass probe face
 		}
+		// DUDE: a Prey skyboxPortal window keeps the depth it sealed (portalsky.vert leaves z alone)
+		if ( surf->material->IsPreySkyboxPortal() ) {
+			parms.localParam0[3] = 1.0f;
+		}
 		screenImg->Bind();
 		vkTex[0] = screenImg->rhiHandle;
 		break;
@@ -2871,8 +2875,10 @@ static void RB_RHI_RenderTexgenStage( rhi::RHI *r, const viewDef_t *viewDef, con
 	rhi::BufferHandle ub;
 	int uniOfs = r->AllocUniforms( &parms, sizeof( parms ), &ub );
 
-	const bool sky = !subviewStage && ( si.texgen == TG_SCREEN || si.texgen == TG_SCREEN2
-		|| si.texgen == TG_SKYBOX_CUBE || si.texgen == TG_WOBBLESKY_CUBE );
+	// DUDE: a Prey skyboxPortal window sealed its own depth (RB_RHI_IsSkyMaterial), so its stage draws there,
+	// as any surface's, rather than pinned to the far plane
+	const bool sky = !subviewStage && !surf->material->IsPreySkyboxPortal()
+		&& ( si.texgen == TG_SCREEN || si.texgen == TG_SCREEN2 || si.texgen == TG_SKYBOX_CUBE || si.texgen == TG_WOBBLESKY_CUBE );
 
 	rhi::PipelineDesc pd;
 	if ( sky ) {
@@ -2882,6 +2888,11 @@ static void RB_RHI_RenderTexgenStage( rhi::RHI *r, const viewDef_t *viewDef, con
 		pd.stateBits = ( pStage->drawStateBits & ~( GLS_DEPTHFUNC_ALWAYS | GLS_DEPTHFUNC_EQUAL | GLS_ATEST_BITS ) ) | GLS_DEPTHMASK;
 	} else {
 		pd.stateBits = ( pStage->drawStateBits & ~GLS_ATEST_BITS );
+		if ( surf->material->IsPreySkyboxPortal() ) {
+			// LEQUAL (Doom 3's GLS_DEPTHFUNC_LESS) against the depth the window sealed, not EQUAL: the prepass
+			// and this program transform its vertices separately
+			pd.stateBits = ( pd.stateBits & ~( GLS_DEPTHFUNC_ALWAYS | GLS_DEPTHFUNC_EQUAL ) ) | GLS_DEPTHFUNC_LESS | GLS_DEPTHMASK;
+		}
 		if ( !viewDef->viewEntitys ) {
 			pd.stateBits |= GLS_DEPTHFUNC_ALWAYS | GLS_DEPTHMASK;
 		}

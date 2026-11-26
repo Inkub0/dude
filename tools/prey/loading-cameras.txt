@@ -1,0 +1,41 @@
+# Prey (2006) loading pictures: the retail camera of each, as openPR06 recovered it from the retail art
+# (github.com/themuffinator/openPR06, tools/assets/levelshots/poses.json at d2510380, GPLv3; its
+# docs/dev/levelshot-capture.md explains the solve). tools/prey/capture-wide-loading.sh reads this.
+# Every camera is a 90-degree 4:3 view (fovX 90); the eye itself, not a player origin.
+# Left out: feedingtowera, a scripted moment of roadhouse's end (the ship over the bar) that openPR06
+# stages in a copy of roadhouse - the null game runs no scripts, so it keeps retail's 4:3 picture.
+# roadhouse and loading are key art (no camera).
+#
+# set              map                     x             y             z            pitch     yaw       roll
+biolabsa          game/biolabsa           -4668.0       -1956.0       76.25        0.0       0.0       0.0
+biolabsb          game/biolabsb           -386.0        -894.0        76.25        0.0       90.0      0.0
+feedingtowerb     game/feedingtowerb      -1792.0       -2984.0       364.25       0.0       180.0     0.0
+feedingtowerc     game/feedingtowerc      -63.0         -1032.0       340.25       0.0       180.0     0.0
+feedingtowerd     game/feedingtowerd      4752.0        5096.0        -723.75      0.0       270.0     0.0
+girlfriendx       game/girlfriendx        8518.0        -6616.0       7684.25      0.0       90.0      0.0
+harvestera        game/harvestera         11984.0       -8288.0       -899.75      0.0       0.0       0.0
+harvesterb        game/harvesterb         12608.0       -416.0        3580.25      0.0       0.0       0.0
+keeperfortress    game/keeperfortress     84.0          -160.0        -46.75       0.0       90.0      0.0
+lotaa             game/lotaa              2090.25       360.5         365.25       0.0       200.0     0.0
+lotab             game/lotab              -447.5        791.094       341.583      0.0       270.0     0.0
+lotad             game/lotad              1440.0        1047.75       368.134      0.0       270.0     0.0
+salvage           game/salvage            72.0          -7779.75      -627.75      0.0       359.933   0.0
+salvageboss       game/salvageboss        324.0         -420.0        836.25       0.0       90.0      0.0
+shuttlea          game/shuttlea           -75536.0      -2000.0       -955.75      0.0       90.0      0.0
+shuttleb          game/shuttleb           23592.0       1344.0        23468.25     0.0       0.0       0.0
+spherebrain       game/spherebrain        -2368.0       -64.0         -83.75       0.217     90.0      0.0
+spindleb          game/spindleb           -8116.0       23712.0       -10715.75    0.0       180.0     0.0
+superportal       game/superportal        5600.0        -1868.0       576.25       0.0       225.0     0.0
+dmescher          game/dmescher           5643.158      -1986.837     -1456.75     -31.109   187.578   86.061
+dmescher2         game/dmescher2          -1519.75      -1495.5       33.904       -34.324   65.197    0.0
+dmsphere          game/dmsphere           363.0         268.25        849.25       -31.134   215.931   0.0
+dmroadhouse       game/dmroadhouse        -16.91        3217.589      182.75       -12.445   320.254   0.0
+dmplanes_4        game/dmplanes_4         -61.113       529.0         -415.103     57.089    323.679   0.0
+dmtunnelrat_8     game/dmtunnelrat_8      -206.379      -1162.354     120.134      -14.521   23.93     180.0
+spindlea          game/spindlea           -9172.0       -3856.0       -30971.75    0.0       0.0       0.0
+dmshuttle1        game/dmshuttle1         -14323.334    26658.583     -11139.25    -52.93    229.0     0.0
+dmshuttle2        game/dmshuttle2         -2697.151     -939.583      702.658      58.185    35.848    0.0
+dmwallwalk2       game/dmwallwalk2        1018.5        -2822.25      -172.5       8.469     312.0     0.0
+dmgravitylab_6    game/dmgravitylab_6     -1184.0       790.584       475.75       12.76     207.722   0.0
+dmtopillogical_4  game/dmtopillogical_4   492.661       202.75        258.83       19.0      188.232   0.0
+dmsalvagewalk     game/dmsalvagewalk      3195.136      6297.669      -203.406     -16.393   282.619   0.0

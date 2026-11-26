@@ -499,6 +499,9 @@ public:
 						// DUDE: Prey's directPortal - the register holding its distance expression, -1 when
 						// the material is not one (docs/prey-port.md 3.8 step 7)
 	int					GetPreyDirectPortal( void ) const { return preyDirectPortal; }
+						// DUDE: Prey's skyboxPortal - a window onto the sky camera's view that, as in retail, keeps
+						// that view's colour while writing its own depth (not a far-plane sky: RB_RHI_IsSkyMaterial)
+	bool				IsPreySkyboxPortal( void ) const { return preySkyboxPortal; }
 						// (re)runs the list lookup for this material, and builds the displacement height
 						// the parse skipped if it is newly listed; at parse time, by reloadTessList and
 						// by the in-game list edits (tessListAdd / tessListRemove)
@@ -858,6 +861,7 @@ private:
 	bool				decalGlass;			// DUDE: a glass pane / glass-named decal (its sheen stays)
 	bool				tessListed;			// DUDE: named in the tessellation hard list (IsTessListed)
 	int					preyDirectPortal;	// DUDE: Prey's directPortal register, -1 = none (GetPreyDirectPortal)
+	bool				preySkyboxPortal;	// DUDE: Prey's skyboxPortal (IsPreySkyboxPortal)
 
 	void				ClassifyDecal( void );	// DUDE: fills the three decal classes above after a parse
 };

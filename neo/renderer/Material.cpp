@@ -112,6 +112,7 @@ void idMaterial::CommonInit() {
 	stageExtras = NULL;
 	tessListed = false;
 	preyDirectPortal = -1;
+	preySkyboxPortal = false;
 	editorImage = NULL;
 	lightFalloffImage = NULL;
 	shouldCreateBackSides = false;
@@ -2845,6 +2846,7 @@ void idMaterial::ParseMaterial( idLexer &src ) {
 		skySrc.FreeSource();
 		sort = SS_PORTAL_SKY;
 		coverage = MC_OPAQUE;
+		this->preySkyboxPortal = true;
 	}
 
 	// DUDE r_preyLitFoliage: Prey's unlit, hand-tinted bushes as lit cutouts (see Mtr_NotePreyFoliage)

@@ -65,6 +65,10 @@ idCVar	idSessionLocal::com_fixedTic( "com_fixedTic", "0", CVAR_SYSTEM | CVAR_INT
 extern idCVar com_interpolate; // declared in Common.cpp; when set, don't block waiting for the next game tic
 // DUDE: Prey's subtitles setting (the Options menu's Subtitles choice writes it); retail's default, off
 idCVar g_subtitles( "g_subtitles", "0", CVAR_SYSTEM | CVAR_BOOL | CVAR_ARCHIVE, "Prey: display subtitles" );
+// DUDE: Prey's loading screens with DUDE's 21:9 recaptures of retail's loading pictures (opt-in; retail's are 4:3)
+idCVar com_preyWideLoading( "com_preyWideLoading", "0", CVAR_SYSTEM | CVAR_BOOL | CVAR_ARCHIVE,
+	"Prey: a level loads over DUDE's 21:9 recapture of its loading picture, filling the screen, where one is installed "
+	"(guis/assets/loading/wide/<map>, made by tools/prey/capture-wide-loading.sh); 0 = retail's 4:3 pictures" );
 extern idCVar r_scaleMenusTo43;
 
 // DUDE benchmark (docs/benchmark.md). Doom 3's timedemo consumed one 30 Hz demo frame per
@@ -2054,6 +2058,27 @@ void idSessionLocal::LoadLoadingGui( const char *mapName ) {
 				if ( material != NULL ) {
 					material->ReloadImages( false );
 				}
+			}
+		}
+		// DUDE (opt-in): the map's 21:9 recapture, drawn over the whole screen (idWindow::DrawBackground)
+		if ( image.IsEmpty() && com_preyWideLoading.GetBool() ) {
+			const idStr wideShot = va( "guis/assets/loading/wide/%s", stripped.c_str() );
+			idFile *f = fileSystem->OpenFileRead( wideShot + ".tga" );
+			if ( f != NULL ) {
+				// its shape, from the TGA header (width and height at bytes 12-15): the screen crops it to
+				// that, whatever window the capture got
+				byte header[18];
+				float aspect = 21.0f / 9.0f;
+				if ( f->Read( header, sizeof( header ) ) == sizeof( header ) ) {
+					const int w = header[12] | ( header[13] << 8 );
+					const int h = header[14] | ( header[15] << 8 );
+					if ( w > 0 && h > 0 ) {
+						aspect = (float)w / (float)h;
+					}
+				}
+				fileSystem->CloseFile( f );
+				image = wideShot;
+				guiLoading->SetStateFloat( "imageAspect", aspect );
 			}
 		}
 		if ( image.IsEmpty() ) {

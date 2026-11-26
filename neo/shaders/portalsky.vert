@@ -16,5 +16,9 @@ void main() {
 	// and skips the surface in the depth prepass — classic skybox behavior,
 	// chosen over depth-exact fidelity because forceOpaque portal-sky surfaces
 	// otherwise seal the level and occlude what's in front of them.
-	gl_Position.z = gl_Position.w;
+	// DUDE: not for a Prey skyboxPortal window (u_localParam0.w = 1): as in retail it sealed its
+	// own depth in the prepass and shows the sky there (RB_RHI_IsSkyMaterial / RenderTexgenStage).
+	if ( u_localParam0.w < 0.5 ) {
+		gl_Position.z = gl_Position.w;
+	}
 }
