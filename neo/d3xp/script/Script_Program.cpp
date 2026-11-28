@@ -1836,7 +1836,11 @@ bool idProgram::CompileText( const char *source, const char *text, bool console 
 	filenum = GetFilenum( ospath );
 
 	try {
-		compiler.CompileFile( text, filename, console );
+		// DUDE: the compiler's own copy of the name - GetFilenum reassigns filename whenever the
+		// compiler reaches an #included file, which freed the buffer CompileFile still printed from
+		// (ASAN, Prey: a full OS path outgrows idStr's built-in buffer)
+		const idStr compiledName = filename;
+		compiler.CompileFile( text, compiledName, console );
 
 		// check to make sure all functions prototyped have code
 		for( i = 0; i < varDefs.Num(); i++ ) {
