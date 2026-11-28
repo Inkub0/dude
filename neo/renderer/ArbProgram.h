@@ -73,7 +73,8 @@ enum RefBase {
 	RB_ResultColor,			// result.color (dst)
 	RB_ResultTexcoord,		// result.texcoord[index] (vp dst)
 	RB_ResultFogcoord,		// result.fogcoord (vp dst)
-	RB_ResultPointsize		// result.pointsize (vp dst)
+	RB_ResultPointsize,		// result.pointsize (vp dst)
+	RB_ResultDepth			// result.depth (fp dst, its .z: Prey's depthsprite.vfp)
 };
 
 // state.matrix.<X> selectors for RB_StateMatrixRow

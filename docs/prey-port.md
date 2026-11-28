@@ -1606,7 +1606,15 @@ DUDE: `tools/prey/build-preygame.sh [--inventory]`, Quake 4's script for Prey (`
    loaded game has them open (the first try flooded `roadhouse` with one location). Checked offline on `roadhouse`:
    4 separators, 5 locations over its 17 areas, each bathroom its own area. User check passed (2026-11-28, a restroom save loaded,
    `developer 1`): "5 locations rebuilt after the load (4 boundaries)", then area 9 `RoadHouse Mens Bathroom`, area
-   10 `RoadHouse Womens Bathroom`, `default` between them. Offline: of the named effects, all but some `a`/`b` variants (designers'
+   10 `RoadHouse Womens Bathroom`, `default` between them.
+   **ASAN pass** (2026-11-28, `tools/run-asan.sh --prey`): three id bugs fixed in the game repository - the script
+   compiler printed from a freed file name (also fixed in Doom 3's game code), `idPVS::Shutdown` freed `new[]`
+   arrays with `delete`, `idMD5Anim`'s destructor was not virtual while Human Head's `hhMD5Anim` is deleted through
+   it. Warnings found on the way: Prey's `depthsprite.vfp` (the `*_depth` steam, ice and dirt cloud particles)
+   writes `result.depth`, which the ARB-to-GLSL converter refused, so the stage was skipped on GL3 and Vulkan; it
+   now becomes `gl_FragDepth` (`RB_ResultDepth`). Every other Prey program converts except `refraction.vfp` and
+   `membrane.vfp` (`result.color.primary` / `.secondary`), used only in `shaderLevel` stages (P9).
+   `sound/elements/mepowerup01.ogg` is the one of Prey's 2707 OGG files `stb_vorbis` cannot decode (floor 0). Offline: of the named effects, all but some `a`/`b` variants (designers'
    leftovers retail cannot reach either) match a location; `dw_deathwalk` matches the deathwalk maps'
    `dw_DeathWalk`. `developer 1` logs each change: `reverb: area N plays '<effect>'`.
    **First runs 2026-11-26:** `map_roadhouse.script` failed to compile ("bad initialization for 'waterPosLowest'",

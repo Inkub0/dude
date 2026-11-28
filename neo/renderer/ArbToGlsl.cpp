@@ -31,10 +31,11 @@ struct Gen {
 	bool			usesFragCoord;
 	bool			writesPosition;	// vp: explicit result.position writes
 	bool			writesPointSize;
+	bool			writesDepth;	// fp: result.depth (gl_FragDepth from its .z)
 
 	Gen( const Program &p ) : prog( p ), failed( false ),
 		varyingColor( false ), varyingFog( false ),
-		usesFragCoord( false ), writesPosition( false ), writesPointSize( false ) {
+		usesFragCoord( false ), writesPosition( false ), writesPointSize( false ), writesDepth( false ) {
 		for ( int i = 0; i < 8; i++ ) samplerTargets[i] = TT_None;
 	}
 
@@ -114,6 +115,9 @@ struct Gen {
 				break;
 			case RB_ResultPointsize:
 				writesPointSize = true;
+				break;
+			case RB_ResultDepth:
+				writesDepth = true;
 				break;
 			default:
 				break;
@@ -206,6 +210,7 @@ struct Gen {
 			case RB_ResultPosition:		return "r_position";
 			case RB_ResultFogcoord:		return "var_fog";
 			case RB_ResultPointsize:	return "r_pointSize";
+			case RB_ResultDepth:		return "r_depth";
 			default:
 				Fail( "unsupported destination operand" );
 				return "t_bad";
@@ -425,6 +430,8 @@ struct Gen {
 		if ( !isVp )					out << "\tfragColor = vec4( 0.0 );\n";
 		if ( isVp && writesPosition )	out << "\tvec4 r_position = vec4( 0.0 );\n";
 		if ( isVp && writesPointSize )	out << "\tvec4 r_pointSize = vec4( 0.0 );\n";
+		// result.depth: ARB keeps it in .z; an unwritten one stays the fragment's own depth
+		if ( !isVp && writesDepth )		out << "\tvec4 r_depth = vec4( 0.0, 0.0, gl_FragCoord.z, 0.0 );\n";
 		if ( isVp ) {
 			// ARB default texcoord components (0,0,0,1); harmless, more defined
 			for ( std::set<int>::iterator it = varyingsTc.begin(); it != varyingsTc.end(); ++it )
@@ -445,6 +452,8 @@ struct Gen {
 			}
 			if ( writesPointSize )
 				out << "\tgl_PointSize = r_pointSize.x;\n";
+		} else if ( writesDepth ) {
+			out << "\tgl_FragDepth = r_depth.z;\n";
 		}
 		out << "}\n";
 		return out.str();

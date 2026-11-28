@@ -386,6 +386,7 @@ struct Parser {
 		else if ( comp == "texcoord" )	{ r.base = RB_ResultTexcoord; r.index = OptionalIndex( 0 ); }
 		else if ( comp == "fogcoord" )	{ r.base = RB_ResultFogcoord; }
 		else if ( comp == "pointsize" )	{ r.base = RB_ResultPointsize; }
+		else if ( comp == "depth" )		{ r.base = RB_ResultDepth; }
 		else { Fail( "unsupported result binding 'result." + comp + "'" ); }
 		return r;
 	}
@@ -473,6 +474,7 @@ struct Parser {
 			case RB_ResultTexcoord:
 			case RB_ResultFogcoord:
 			case RB_ResultPointsize:
+			case RB_ResultDepth:
 				break;
 			default:
 				Fail( "destination operand must be a TEMP or result.* register" );
