@@ -23,6 +23,7 @@ void main() {
 	vec2  ht   = 0.5 / vec2( textureSize( u_hdrScene, 0 ) );
 	uv = clamp( u_localParam1.xy + uv * u_localParam1.zw, u_localParam1.xy + ht, u_localParam1.xy + u_localParam1.zw - ht );
 	vec3  c    = texture( u_hdrScene, uv ).rgb;
+	c = all( lessThan( abs( c ), vec3( 1e30 ) ) ) ? c : vec3( 0.0 );	// a NaN pixel must not poison the average
 	float luma = dot( c, vec3( 0.2126, 0.7152, 0.0722 ) );
 	// .r = log-luminance (floor keeps log() finite) — box-averaged down the chain to a geometric mean.
 	// .g = LINEAR luminance — MAX'd down the chain to the scene's brightest metered spot, for the
