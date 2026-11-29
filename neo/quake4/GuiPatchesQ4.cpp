@@ -72,6 +72,10 @@ clip their own, as before), and each layer goes on 1000 units past both edges (t
     for nearly all of it), shown and hidden with it, Esc too. Its first column is a grey codec
     artifact: covered (two texels, 2.5 units: the filtering between it and the next) when drawn
     16:9. A 4:3 or stretched screen shows it as vanilla.
+  - the popups' darkening (Exit, Load / Save delete, Settings warnings, Mods...): each popup's
+    pop_*_black covers 0..640 inside panels that slide and so must keep clipping; two windows per
+    popup at the end of p_mainmenu darken the sides instead, shown with the popup (and the panel
+    holding it) and fading with its black's alpha, so the whole screen dims as the 4:3 part does
 The scene pictures (bg_temp..bg_temp4) and the intro videos are kept 4:3, never stretched.
 On a 4:3 screen (or with r_scaleMenusTo43 0) the menu looks as vanilla: everything added lies
 outside 0..640, and every retail layer changed keeps its texture mapping inside 0..640.
@@ -312,6 +316,232 @@ insert p_video {
 		rect	-106.667,0,2.5,479
 		visible	("video_bethsoft::visible" == 1 && "gui::dude_sideBars" == 1)
 		backcolor	0.992,0.992,0.992,1
+	}
+}
+insert p_mainmenu {
+	windowDef dude_popdim_savedel_l
+	{
+		rect	-1000,0,1000,480
+		visible	("p_savegame::visible" == 1 && "pop_p_savedel::visible" == 1)
+		backcolor	0,0,0,("pop_savedel_black::backcolor_w")
+		noevents	1
+	}
+	windowDef dude_popdim_savedel_r
+	{
+		rect	640,0,1000,480
+		visible	("p_savegame::visible" == 1 && "pop_p_savedel::visible" == 1)
+		backcolor	0,0,0,("pop_savedel_black::backcolor_w")
+		noevents	1
+	}
+	windowDef dude_popdim_overwrite_l
+	{
+		rect	-1000,0,1000,480
+		visible	("p_savegame::visible" == 1 && "pop_p_overwrite::visible" == 1)
+		backcolor	0,0,0,("pop_overwrite_black::backcolor_w")
+		noevents	1
+	}
+	windowDef dude_popdim_overwrite_r
+	{
+		rect	640,0,1000,480
+		visible	("p_savegame::visible" == 1 && "pop_p_overwrite::visible" == 1)
+		backcolor	0,0,0,("pop_overwrite_black::backcolor_w")
+		noevents	1
+	}
+	windowDef dude_popdim_loaddel_l
+	{
+		rect	-1000,0,1000,480
+		visible	("p_loadgame::visible" == 1 && "pop_p_loaddel::visible" == 1)
+		backcolor	0,0,0,("pop_loaddel_black::backcolor_w")
+		noevents	1
+	}
+	windowDef dude_popdim_loaddel_r
+	{
+		rect	640,0,1000,480
+		visible	("p_loadgame::visible" == 1 && "pop_p_loaddel::visible" == 1)
+		backcolor	0,0,0,("pop_loaddel_black::backcolor_w")
+		noevents	1
+	}
+	windowDef dude_popdim_find_playerClan_l
+	{
+		rect	-1000,0,1000,480
+		visible	("p_mp_browse::visible" == 1 && "pop_p_find_playerClan::visible" == 1)
+		backcolor	0,0,0,("pop_fpc_black::backcolor_w")
+		noevents	1
+	}
+	windowDef dude_popdim_find_playerClan_r
+	{
+		rect	640,0,1000,480
+		visible	("p_mp_browse::visible" == 1 && "pop_p_find_playerClan::visible" == 1)
+		backcolor	0,0,0,("pop_fpc_black::backcolor_w")
+		noevents	1
+	}
+	windowDef dude_popdim_createAdv_l
+	{
+		rect	-1000,0,1000,480
+		visible	("p_mp_create::visible" == 1 && "pop_p_createAdv::visible" == 1)
+		backcolor	0,0,0,("pop_createAdv_black::backcolor_w")
+		noevents	1
+	}
+	windowDef dude_popdim_createAdv_r
+	{
+		rect	640,0,1000,480
+		visible	("p_mp_create::visible" == 1 && "pop_p_createAdv::visible" == 1)
+		backcolor	0,0,0,("pop_createAdv_black::backcolor_w")
+		noevents	1
+	}
+	windowDef dude_popdim_createAdv_banlist_l
+	{
+		rect	-1000,0,1000,480
+		visible	("p_mp_create::visible" == 1 && "pop_p_createAdv::visible" == 1 && "pop_p_createAdv_banlist::visible" == 1)
+		backcolor	0,0,0,("pop_createAdv_banlist_black::backcolor_w")
+		noevents	1
+	}
+	windowDef dude_popdim_createAdv_banlist_r
+	{
+		rect	640,0,1000,480
+		visible	("p_mp_create::visible" == 1 && "pop_p_createAdv::visible" == 1 && "pop_p_createAdv_banlist::visible" == 1)
+		backcolor	0,0,0,("pop_createAdv_banlist_black::backcolor_w")
+		noevents	1
+	}
+	windowDef dude_popdim_defaults_l
+	{
+		rect	-1000,0,1000,480
+		visible	("p_settings::visible" == 1 && "pop_p_defaults::visible" == 1)
+		backcolor	0,0,0,("pop_defaults_black::backcolor_w")
+		noevents	1
+	}
+	windowDef dude_popdim_defaults_r
+	{
+		rect	640,0,1000,480
+		visible	("p_settings::visible" == 1 && "pop_p_defaults::visible" == 1)
+		backcolor	0,0,0,("pop_defaults_black::backcolor_w")
+		noevents	1
+	}
+	windowDef dude_popdim_setAdv_l
+	{
+		rect	-1000,0,1000,480
+		visible	("p_settings::visible" == 1 && "pop_p_setAdv::visible" == 1)
+		backcolor	0,0,0,("pop_setAdv_black::backcolor_w")
+		noevents	1
+	}
+	windowDef dude_popdim_setAdv_r
+	{
+		rect	640,0,1000,480
+		visible	("p_settings::visible" == 1 && "pop_p_setAdv::visible" == 1)
+		backcolor	0,0,0,("pop_setAdv_black::backcolor_w")
+		noevents	1
+	}
+	windowDef dude_popdim_auto_l
+	{
+		rect	-1000,0,1000,480
+		visible	("p_settings::visible" == 1 && "pop_p_auto::visible" == 1)
+		backcolor	0,0,0,("pop_auto_black::backcolor_w")
+		noevents	1
+	}
+	windowDef dude_popdim_auto_r
+	{
+		rect	640,0,1000,480
+		visible	("p_settings::visible" == 1 && "pop_p_auto::visible" == 1)
+		backcolor	0,0,0,("pop_auto_black::backcolor_w")
+		noevents	1
+	}
+	windowDef dude_popdim_ultrawarn_l
+	{
+		rect	-1000,0,1000,480
+		visible	("p_settings::visible" == 1 && "pop_p_ultrawarn::visible" == 1)
+		backcolor	0,0,0,("pop_ultrawarn_black::backcolor_w")
+		noevents	1
+	}
+	windowDef dude_popdim_ultrawarn_r
+	{
+		rect	640,0,1000,480
+		visible	("p_settings::visible" == 1 && "pop_p_ultrawarn::visible" == 1)
+		backcolor	0,0,0,("pop_ultrawarn_black::backcolor_w")
+		noevents	1
+	}
+	windowDef dude_popdim_set_sndAdv_l
+	{
+		rect	-1000,0,1000,480
+		visible	("p_settings::visible" == 1 && "pop_p_set_sndAdv::visible" == 1)
+		backcolor	0,0,0,("pop_set_sndAdv_black::backcolor_w")
+		noevents	1
+	}
+	windowDef dude_popdim_set_sndAdv_r
+	{
+		rect	640,0,1000,480
+		visible	("p_settings::visible" == 1 && "pop_p_set_sndAdv::visible" == 1)
+		backcolor	0,0,0,("pop_set_sndAdv_black::backcolor_w")
+		noevents	1
+	}
+	windowDef dude_popdim_mods_l
+	{
+		rect	-1000,0,1000,480
+		visible	("pop_p_mods::visible" == 1)
+		backcolor	0,0,0,("pop_mods_black::backcolor_w")
+		noevents	1
+	}
+	windowDef dude_popdim_mods_r
+	{
+		rect	640,0,1000,480
+		visible	("pop_p_mods::visible" == 1)
+		backcolor	0,0,0,("pop_mods_black::backcolor_w")
+		noevents	1
+	}
+	windowDef dude_popdim_exit_l
+	{
+		rect	-1000,0,1000,480
+		visible	("pop_p_exit::visible" == 1)
+		backcolor	0,0,0,("pop_exit_black::backcolor_w")
+		noevents	1
+	}
+	windowDef dude_popdim_exit_r
+	{
+		rect	640,0,1000,480
+		visible	("pop_p_exit::visible" == 1)
+		backcolor	0,0,0,("pop_exit_black::backcolor_w")
+		noevents	1
+	}
+	windowDef dude_popdim_joinIp_l
+	{
+		rect	-1000,0,1000,480
+		visible	("pop_p_joinIp::visible" == 1)
+		backcolor	0,0,0,("pop_joinIp_black::backcolor_w")
+		noevents	1
+	}
+	windowDef dude_popdim_joinIp_r
+	{
+		rect	640,0,1000,480
+		visible	("pop_p_joinIp::visible" == 1)
+		backcolor	0,0,0,("pop_joinIp_black::backcolor_w")
+		noevents	1
+	}
+	windowDef dude_popdim_disc_l
+	{
+		rect	-1000,0,1000,480
+		visible	("pop_p_disc::visible" == 1)
+		backcolor	0,0,0,("pop_disc_black::backcolor_w")
+		noevents	1
+	}
+	windowDef dude_popdim_disc_r
+	{
+		rect	640,0,1000,480
+		visible	("pop_p_disc::visible" == 1)
+		backcolor	0,0,0,("pop_disc_black::backcolor_w")
+		noevents	1
+	}
+	windowDef dude_popdim_vidwarn_l
+	{
+		rect	-1000,0,1000,480
+		visible	("pop_p_vidwarn::visible" == 1)
+		backcolor	0,0,0,("pop_vidwarn_black::backcolor_w")
+		noevents	1
+	}
+	windowDef dude_popdim_vidwarn_r
+	{
+		rect	640,0,1000,480
+		visible	("pop_p_vidwarn::visible" == 1)
+		backcolor	0,0,0,("pop_vidwarn_black::backcolor_w")
+		noevents	1
 	}
 }
 )DUDE";
