@@ -345,6 +345,10 @@ public:
 	void			ListModels( void );
 	// write a collision model file for the map entity
 	bool			WriteCollisionModelForMapEntity( const idMapEntity *mapEnt, const char *filename, const bool testTraceModel = true );
+	// Prey's game library (CollisionModel_load.cpp)
+	const char *	ContentsName( const int contents ) const { return StringFromContents( contents ); }
+	bool			WillUseAlreadyLoadedCollisionMap( const idMapFile *mapFile );
+	void			AppendMap( const idMapFile *mapFile );
 
 private:			// CollisionMap_translate.cpp
 	int				TranslateEdgeThroughEdge( idVec3 &cross, idPluecker &l1, idPluecker &l2, float *fraction );
@@ -504,6 +508,7 @@ private:			// collision map data
 	idStr			mapName;
 	ID_TIME_T			mapFileTime;
 	int				loaded;
+	idStr			appendedMapName;		// DUDE: AppendMap's (Prey's deathwalk); "" = none
 					// DUDE: revision of the Quake 4 .cm being parsed (2 or 3; 0 = Doom 3's "1.00"),
 					// whose polygon and brush rows carry more fields (ParsePolygons, ParseBrushes)
 	int				quake4FileRevision;

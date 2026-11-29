@@ -148,6 +148,10 @@ public:
 	float					GetTimeLength( void ) const;
 	// the Quake 4 game library's form of GetParms (quake4/SoundQ4.h defines it)
 	void					GetParms( struct soundShaderParmsQ4_s *out ) const;
+	// the Prey game library's: its form of GetParms (prey/SoundWorldPrey.h defines it), and the
+	// shader's volume (dB)
+	void					GetParms( struct soundShaderParmsPrey_s *out ) const;
+	float					GetVolume( void ) const				{ return parms.volume; }
 
 private:
 	friend class idSoundWorldLocal;

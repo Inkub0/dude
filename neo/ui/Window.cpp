@@ -67,6 +67,28 @@ static bool Gui_IsPreyTitle( void ) {
 	return GameTitle::Get().title == GAME_TITLE_PREY;
 }
 
+// DUDE: Prey's full-screen weapon overlays, drawn for 4:3 and stretched on a wider screen (retail
+// too): with the 4:3 fixes for widescreen mode (r_scaleMenusTo43) they are fitted to 4:3 like its
+// menus, and a window covering the whole overlay (its backdrop: the rifle's scan lines and turning
+// ring) is drawn over the whole screen with its texture widened, not stretched (the fitted-backdrop branch in DrawBackground)
+extern idCVar r_scaleMenusTo43;
+
+static const char *preyFit43Overlays[] = {
+	"guis/weapons/sniperoverlay.gui",	// the rifle's zoom (weapon_rifle.def gui_zoomOverlay)
+};
+
+static bool Gui_IsPreyFit43Overlay( const idUserInterfaceLocal *gui ) {
+	if ( !Gui_IsPreyTitle() || gui == NULL || !r_scaleMenusTo43.GetBool() ) {
+		return false;
+	}
+	for ( int i = 0; i < (int)( sizeof( preyFit43Overlays ) / sizeof( preyFit43Overlays[0] ) ); i++ ) {
+		if ( !idStr::Icmp( gui->GetSourceFile(), preyFit43Overlays[i] ) ) {
+			return true;
+		}
+	}
+	return false;
+}
+
 // Prey window types drawn as windowDefs until P4 implements them
 static const char *preyStandInWindowTypes[] = {
 	"buttonDef", "superWindowDef", "tabContainerDef", "tabDef", "creditDef", "splineDef", "keyDef", "bindKeyDef"
@@ -1567,6 +1589,28 @@ void idWindow::DrawBackground(const idRectangle &drawRect) {
 			if ( fixWasOn ) {
 				dc->SetMenuScaleFix( true );
 			}
+		} else if ( dc->GetMenuScaleFix() && Gui_IsPreyFit43Overlay( gui )
+				&& fillRect.x <= 0.0f && fillRect.y <= 0.0f && fillRect.w >= SCREEN_WIDTH && fillRect.h >= SCREEN_HEIGHT ) {
+			// DUDE: a fitted Prey overlay's backdrop (Gui_IsPreyFit43Overlay): over the whole screen, its
+			// texture widened to the screen's shape around the centre, so its 4:3 content keeps its shape
+			// and what tiles (the scan lines) reaches the edges
+			float s0 = 0.0f, t0 = 0.0f, s1 = 1.0f, t1 = 1.0f;
+			const float screenW = (float)renderSystem->GetScreenWidth();
+			const float screenH = (float)renderSystem->GetScreenHeight();
+			if ( screenW > 0.0f && screenH > 0.0f ) {
+				const float k = ( screenW / screenH ) / ( 4.0f / 3.0f );
+				if ( k > 1.0f ) {
+					s0 = 0.5f - 0.5f * k;
+					s1 = 0.5f + 0.5f * k;
+				} else {
+					t0 = 0.5f - 0.5f / k;
+					t1 = 0.5f + 0.5f / k;
+				}
+			}
+			dc->SetMenuScaleFix( false );
+			renderSystem->SetColor( matColor );
+			dc->DrawStretchPic( 0.0f, 0.0f, SCREEN_WIDTH, SCREEN_HEIGHT, s0, t0, s1, t1, background, true );
+			dc->SetMenuScaleFix( true );
 		} else {
 			if ( wholeScreen ) {
 				dc->SetMenuScaleFix( false );
@@ -2407,7 +2451,8 @@ void idWindow::Redraw(float x, float y) {
 		// only scale desktop windows (will automatically scale its sub-windows)
 		// that EITHER have the scaleto43 flag set OR are fullscreen menus and r_scaleMenusTo43 is 1
 		if( (flags & WIN_SCALETO43) ||
-			( (flags & WIN_MENUGUI) && r_scaleMenusTo43.GetBool() && !(flags & WIN_NO_SCALETO43) ) )
+			( (flags & WIN_MENUGUI) && r_scaleMenusTo43.GetBool() && !(flags & WIN_NO_SCALETO43) )
+			|| Gui_IsPreyFit43Overlay( gui ) )	// DUDE
 		{
 			fixupFor43 = true;
 			dc->SetMenuScaleFix(true);

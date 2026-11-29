@@ -444,6 +444,11 @@ public:
 	bool				triggered;
 	ALuint				openalSource;
 	ALuint				openalStreamingOffset;
+	// DUDE: the 44kHz time of the sample OpenAL plays first, minus its offset - when the sound's start
+	// was really heard. The source starts at the first mix after StartSound, a block (93 ms) before
+	// trigger44kHzTime, so FindAmplitude measures from this once the source plays (openalPlaying)
+	int					openalStart44kHzTime;
+	bool				openalPlaying;
 	ALuint				openalStreamingBuffer[3];
 	ALuint				lastopenalStreamingBuffer[3];
 	bool				stopped;
@@ -504,6 +509,8 @@ public:
 	void				UnPauseAll( void ); // DG: to resume active OpenAL sources when leaving menu etc
 
 	void				OverrideParms( const soundShaderParms_t *base, const soundShaderParms_t *over, soundShaderParms_t *out );
+	// DUDE: Prey - false while any channel plays a noPortalFlow sound (ResolveOrigin)
+	bool				FlowsThroughPreyGamePortals( void ) const;
 	void				CheckForCompletion( int current44kHzTime );
 	void				Spatialize( idVec3 listenerPos, int listenerArea, idRenderWorld *rw );
 
@@ -896,6 +903,7 @@ public:
 	static idCVar			s_voiceDuckFadeTimeIn;
 	static idCVar			s_lowPassSpirit;
 	static idCVar			s_musicVolume;
+	static idCVar			s_preyVoiceDelay;
 
 	static idCVar			s_scaleDownAndClamp;
 	static idCVar			s_alOutputLimiter;

@@ -57,6 +57,7 @@ idRenderEntityLocal::idRenderEntityLocal() {
 	firstInteraction		= NULL;
 	lastInteraction			= NULL;
 	needsPortalSky			= false;
+	preySpiritVisibility	= 0;
 }
 
 void idRenderEntityLocal::FreeRenderEntity() {

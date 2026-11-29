@@ -482,6 +482,19 @@ public:
 	// values, so it is always empty and has no state to report (non-virtual; vtable unchanged)
 	bool					FPU_StackIsEmpty( void ) { return true; }
 	const char *			FPU_GetState( void ) { return ""; }
+
+	// Prey's Logitech G15 keyboard display (retail Windows only: the health and ammo panel on the
+	// keyboard's LCD). DUDE drives none: never valid, nothing drawn (non-virtual; vtable unchanged)
+	bool					LGLCD_Init( void ) { return false; }
+	void					LGLCD_Shutdown( void ) {}
+	bool					LGLCD_Valid( void ) { return false; }
+	void					LGLCD_UploadImage( unsigned char *pixels, int w, int h, bool highPriority, bool flipColor ) {}
+	bool					LGLCD_ReadSoftButtons( unsigned int *out ) { if ( out != NULL ) { *out = 0; } return false; }
+	void					LGLCD_DrawBegin( void ) {}
+	void					LGLCD_DrawFinish( bool clearBuffer ) {}
+	void					LGLCD_DrawRaw( unsigned char *pixels, int x, int y, int w, int h, int pitch, bool flipColor, bool layered, int rotate ) {}
+	void					LGLCD_DrawText( const char *text, int x, int y, bool layered ) {}
+	void					LGLCD_DrawShape( int shapeType, int x, int y, int sizeX, int sizeY, int parm, bool layered ) {}
 };
 
 extern idSys *				sys;

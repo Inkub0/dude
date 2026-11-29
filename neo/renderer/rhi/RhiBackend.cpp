@@ -3473,6 +3473,19 @@ berserk / hell-time `berserk` display shader, cull, and the tessellate flag.
 Lifted verbatim from RB_RHI_RenderShaderPasses.
 =============
 */
+// DUDE: Prey's glow overlay (RB_RHI_PreyGlowOverlay) is drawing its glow-only view: the shader
+// passes draw only glowStage stages, and leave the scene's depth as it is
+static bool rbPreyGlowView = false;
+
+static bool RB_RHI_MaterialHasPreyGlow( const idMaterial *material ) {
+	for ( int i = 0; material != NULL && i < material->GetNumStages(); i++ ) {
+		if ( material->GetStageExtra( material->GetStage( i ) ).preyGlowStage ) {
+			return true;
+		}
+	}
+	return false;
+}
+
 static void RB_RHI_BuildStagePipeline( rhi::RHI *r, const viewDef_t *viewDef,
         const idMaterial *shader, const shaderStage_t *pStage, const rhi::StageIR &si,
         bool tess, bool isBerserkBlit, bool isHelltimeDraw, bool litHighlight, bool parallax ) {
@@ -3497,6 +3510,11 @@ static void RB_RHI_BuildStagePipeline( rhi::RHI *r, const viewDef_t *viewDef,
 		// videoMap materials play fine in-game.)
 		pd.stateBits = ( pd.stateBits & ~( GLS_DEPTHFUNC_EQUAL | GLS_DEPTHFUNC_ALWAYS ) )
 			| GLS_DEPTHFUNC_ALWAYS | GLS_DEPTHMASK;
+	}
+	// Prey's glow-only view: each stage keeps its own depth test against the scene's depth (retail
+	// draws it after a depth fill), but writes no depth - the scene keeps its own
+	if ( rbPreyGlowView ) {
+		pd.stateBits |= GLS_DEPTHMASK;
 	}
 	// hell-time display: cr_draw's stock blend is gl_dst_alpha, but the trail already folds
 	// the sharp centre + edge zoom-trail, so draw it as an opaque replace of the clean-scene
@@ -3728,6 +3746,9 @@ static void RB_RHI_RenderShaderPasses( rhi::RHI *r, const viewDef_t *viewDef, co
 
 		if ( regs[pStage->conditionRegister] == 0 ) {
 			continue;
+		}
+		if ( rbPreyGlowView && !shader->GetStageExtra( pStage ).preyGlowStage ) {
+			continue;		// Prey's glow-only view draws its glowStage stages alone
 		}
 		// skip ( GL_ZERO, GL_ONE ) stages, used for some alpha masks
 		if ( ( pStage->drawStateBits & ( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS ) ) == ( GLS_SRCBLEND_ZERO | GLS_DSTBLEND_ONE ) ) {
@@ -4134,6 +4155,49 @@ static void RB_RHI_DrawViewOpaqueSplit( rhi::RHI *r, viewDef_t *viewDef ) {
 	RB_RHI_FsrCaptureOpaque( r, viewDef );
 }
 
+/*
+=============
+RB_RHI_PreyGlowOverlay
+
+DUDE: Prey's glow overlay, at the end of a world view's forward stage (after fog and the
+post-process surfaces, before the post chain and the HUD), where retail's RB_STD_GlowOverlay runs.
+The view's glowStage stages are drawn again, alone, over black; RB_RHI_PreyGlowEnd (RhiWorld.cpp)
+shrinks and blurs that and adds it to the scene. Not in subviews (mirrors, portals, cameras), as in
+retail; only when some surface of the view has a glowStage stage - only Prey's materials do.
+Retail's skybox subview drawing its own glow stages first is not done (docs/prey-port.md 6.1).
+=============
+*/
+static void RB_RHI_PreyGlowOverlay( rhi::RHI *r, viewDef_t *viewDef ) {
+	if ( r_skipGlowOverlay.GetBool() || r_glowStrength.GetFloat() <= 0.0f
+	     || !viewDef->viewEntitys || viewDef->isSubview || viewDef->isEditor ) {
+		return;
+	}
+	drawSurf_t **drawSurfs = (drawSurf_t **)&viewDef->drawSurfs[0];
+	int first = 0;
+	while ( first < viewDef->numDrawSurfs && !RB_RHI_MaterialHasPreyGlow( drawSurfs[first]->material ) ) {
+		first++;
+	}
+	if ( first == viewDef->numDrawSurfs ) {
+		return;
+	}
+	r->GpuScopeBegin( "preyglow" );
+	if ( RB_RHI_PreyGlowBegin( r, viewDef ) ) {
+		rbPreyGlowView = true;
+		const viewEntity_t *currentSpace = NULL;
+		float mvp[16];
+		for ( int i = first; i < viewDef->numDrawSurfs; i++ ) {
+			const idMaterial *material = drawSurfs[i]->material;
+			if ( material->SuppressInSubview() || !RB_RHI_MaterialHasPreyGlow( material ) ) {
+				continue;
+			}
+			RB_RHI_RenderShaderPasses( r, viewDef, drawSurfs[i], currentSpace, mvp );
+		}
+		rbPreyGlowView = false;
+		RB_RHI_PreyGlowEnd( r, viewDef );
+	}
+	r->GpuScopeEnd();
+}
+
 // the forward stage: ambient/emissive/decal passes, the opaque split, fog + volumetrics, the post-process-sort
 // surfaces. For a 2D view (no world) this is the GUI/HUD/menu draw.
 static void RB_RHI_DrawViewForward( rhi::RHI *r, viewDef_t *viewDef ) {
@@ -4213,6 +4277,7 @@ static void RB_RHI_DrawViewForward( rhi::RHI *r, viewDef_t *viewDef ) {
 		}
 		r->GpuScopeEnd();	// end fwd.postsurf
 	}
+	RB_RHI_PreyGlowOverlay( r, viewDef );
 	r->GpuScopeEnd();	// end fwdScope
 }
 

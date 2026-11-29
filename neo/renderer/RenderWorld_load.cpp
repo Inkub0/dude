@@ -80,6 +80,9 @@ void idRenderWorldLocal::FreeWorld() {
 	}
 	areaSkies.Clear();
 	portalSkyCameraSet = false;		// DUDE: the game sets it again for the new map
+	portalSkyEntities.Clear();
+	appendedMapName.Clear();
+	FreePreyGamePortals();
 
 	if ( areaNodes ) {
 		R_StaticFree( areaNodes );
@@ -129,6 +132,11 @@ idRenderModel *idRenderWorldLocal::ParseModel( idLexer *src ) {
 
 	// parse the name
 	src->ExpectAnyToken( &token );
+
+	// DUDE: an appended map's areas follow the level's (AppendProcFile)
+	if ( procAreaOffset >= 0 && !token.Icmpn( "_area", 5 ) ) {
+		token = va( "_area%i", procAreaOffset + atoi( token.c_str() + 5 ) );
+	}
 
 	model = renderModelManager->AllocModel();
 	model->InitEmpty( token );
@@ -582,8 +590,9 @@ bool idRenderWorldLocal::InitFromMap( const char *name ) {
 	ID_TIME_T currentTimeStamp;
 	fileSystem->ReadFile( filename, NULL, &currentTimeStamp );
 
+	// DUDE: and with the same map appended (SetAppendedMap)
 	if ( name == mapName ) {
-		if ( currentTimeStamp != FILE_NOT_FOUND_TIMESTAMP && currentTimeStamp == mapTimeStamp ) {
+		if ( currentTimeStamp != FILE_NOT_FOUND_TIMESTAMP && currentTimeStamp == mapTimeStamp && appendMapRequest.Icmp( appendedMapName ) == 0 ) {
 			common->Printf( "idRenderWorldLocal::InitFromMap: retaining existing map\n" );
 			FreeDefs();
 			TouchWorldModels();
@@ -676,6 +685,15 @@ bool idRenderWorldLocal::InitFromMap( const char *name ) {
 
 	delete src;
 
+	// DUDE: Prey's deathwalk - the spirit world's .proc, appended to the level's (SetAppendedMap)
+	if ( appendMapRequest.Length() ) {
+		if ( numPortalAreas > 0 && numAreaNodes > 0 ) {
+			AppendProcFile( appendMapRequest );
+		} else {
+			common->Warning( "%s: no areas to append %s to", filename.c_str(), appendMapRequest.c_str() );
+		}
+	}
+
 	// if it was a trivial map without any areas, create a single area
 	if ( !numPortalAreas ) {
 		ClearWorld();
@@ -688,6 +706,163 @@ bool idRenderWorldLocal::InitFromMap( const char *name ) {
 	ClearPortalStates();
 
 	// done!
+	return true;
+}
+
+/*
+=====================
+idRenderWorldLocal::SetAppendedMap
+
+DUDE: see RenderWorld.h; InitFromMap reads it.
+=====================
+*/
+void idRenderWorldLocal::SetAppendedMap( const char *name ) {
+	appendMapRequest = ( name != NULL ) ? name : "";
+}
+
+/*
+=====================
+idRenderWorldLocal::AppendProcFile
+
+DUDE: Prey's deathwalk. Every level loads the spirit world next to it (DEATHWALK_AUTOLOAD): its
+.proc is one area with no portals and no BSP (maps/game/deathwalk1-3, about 120000 units above the
+levels), its models already named "dw_". Its area becomes the level's last; a new BSP root on an
+axis plane between the two worlds' bounds sends everything on the spirit world's side to that
+area, so PointInArea and every reference push reach it, and no portal joins it to the level.
+Retail's engine source is not public; this follows from what its data and game code need. Called
+from InitFromMap after the level's .proc, before the area entities exist. Anything else (portals,
+nodes, more than one area, bounds overlapping the level's) is refused with a warning and the level
+loads alone; the shipped maps never hit that.
+=====================
+*/
+bool idRenderWorldLocal::AppendProcFile( const char *name ) {
+	idStr filename = name;
+	filename.SetFileExtension( PROC_FILE_EXT );
+
+	idLexer src( filename, LEXFL_NOSTRINGCONCAT | LEXFL_NODOLLARPRECOMPILE );
+	if ( !src.IsLoaded() ) {
+		common->Warning( "appending %s: not found", filename.c_str() );
+		return false;
+	}
+	idToken token;
+	if ( !src.ReadToken( &token ) || token.Icmp( PROC_FILE_ID ) ) {
+		common->Warning( "appending %s: not a %s file", filename.c_str(), PROC_FILE_ID );
+		return false;
+	}
+
+	const int area = numPortalAreas;
+	const int savedVersion = procVersion;
+	procVersion = 3;
+	procAreaOffset = area;
+
+	idList<idRenderModel *> models;
+	idRenderModel *areaModel = NULL;
+	const char *refused = NULL;
+	while ( refused == NULL && src.ReadToken( &token ) ) {
+		if ( token == "model" || token == "shadowModel" ) {
+			idRenderModel *model = ( token == "model" ) ? ParseModel( &src ) : ParseShadowModel( &src );
+			models.Append( model );
+			if ( !idStr::Icmpn( model->Name(), "_area", 5 ) ) {
+				if ( areaModel != NULL || idStr::Icmp( model->Name(), va( "_area%i", area ) ) ) {
+					refused = "more than one area";
+				}
+				areaModel = model;
+			}
+			continue;
+		}
+		refused = ( token == "interAreaPortals" ) ? "it has portals" : ( token == "nodes" ) ? "it has a BSP" : "unknown section";
+	}
+	procAreaOffset = -1;
+	procVersion = savedVersion;
+
+	if ( refused == NULL && areaModel == NULL ) {
+		refused = "no area";
+	}
+
+	// an axis plane between the level's areas and the appended one
+	int axis = -1;
+	bool appendedAbove = false;
+	float split = 0.0f;
+	if ( refused == NULL ) {
+		idBounds levelBounds;
+		levelBounds.Clear();
+		for ( int i = 0; i < localModels.Num(); i++ ) {
+			if ( !idStr::Icmpn( localModels[i]->Name(), "_area", 5 ) ) {
+				levelBounds.AddBounds( localModels[i]->Bounds() );
+			}
+		}
+		// the widest gap (z for every shipped level: harvestera has 4864 units on x, 113000 on z)
+		const idBounds appended = areaModel->Bounds();
+		float widest = 0.0f;
+		for ( int a = 0; a < 3 && !levelBounds.IsCleared(); a++ ) {
+			const float above = appended[0][a] - levelBounds[1][a];
+			const float below = levelBounds[0][a] - appended[1][a];
+			if ( above > widest ) {
+				widest = above;
+				axis = a;
+				appendedAbove = true;
+				split = 0.5f * ( appended[0][a] + levelBounds[1][a] );
+			}
+			if ( below > widest ) {
+				widest = below;
+				axis = a;
+				appendedAbove = false;
+				split = 0.5f * ( appended[1][a] + levelBounds[0][a] );
+			}
+		}
+		if ( axis < 0 ) {
+			refused = "it overlaps the level";
+		}
+	}
+
+	if ( refused != NULL ) {
+		common->Warning( "appending %s: %s; the level loads without it", filename.c_str(), refused );
+		for ( int i = 0; i < models.Num(); i++ ) {
+			delete models[i];
+		}
+		return false;
+	}
+
+	for ( int i = 0; i < models.Num(); i++ ) {
+		renderModelManager->AddModel( models[i] );
+		localModels.Append( models[i] );
+	}
+
+	// one more area; no entity or light references exist yet, so the lists are set up afresh
+	portalArea_t *areas = (portalArea_t *)R_ClearedStaticAlloc( ( area + 1 ) * sizeof( portalAreas[0] ) );
+	idScreenRect *rects = (idScreenRect *)R_ClearedStaticAlloc( ( area + 1 ) * sizeof( idScreenRect ) );
+	memcpy( areas, portalAreas, area * sizeof( portalAreas[0] ) );
+	memcpy( rects, areaScreenRect, area * sizeof( idScreenRect ) );
+	R_StaticFree( portalAreas );
+	R_StaticFree( areaScreenRect );
+	portalAreas = areas;
+	areaScreenRect = rects;
+	numPortalAreas = area + 1;
+	SetupAreaRefs();
+
+	// the new root is node 0 (a child index of 0 means solid, so nothing points at the root); the
+	// level's nodes move up by one
+	areaNode_t *nodes = (areaNode_t *)R_ClearedStaticAlloc( ( numAreaNodes + 1 ) * sizeof( areaNodes[0] ) );
+	for ( int i = 0; i < numAreaNodes; i++ ) {
+		nodes[i + 1] = areaNodes[i];
+		for ( int c = 0; c < 2; c++ ) {
+			if ( nodes[i + 1].children[c] > 0 ) {
+				nodes[i + 1].children[c]++;
+			}
+		}
+	}
+	areaNode_t &root = nodes[0];
+	root.plane.Zero();
+	root.plane[axis] = 1.0f;
+	root.plane[3] = -split;
+	root.children[0] = appendedAbove ? ( -1 - area ) : 1;		// in front (d > 0)
+	root.children[1] = appendedAbove ? 1 : ( -1 - area );
+	R_StaticFree( areaNodes );
+	areaNodes = nodes;
+	numAreaNodes++;
+
+	appendedMapName = name;
+	common->Printf( "appended %s as area %i (%i models, split at %c = %.0f)\n", filename.c_str(), area, models.Num(), "xyz"[axis], split );
 	return true;
 }
 
@@ -785,6 +960,31 @@ DUDE: see RenderWorld.h; R_PortalSkyRender consumes it.
 void idRenderWorldLocal::SetPortalSkyCamera( bool enable, const idVec3 &origin ) {
 	portalSkyCameraSet = enable;
 	portalSkyCameraOrigin = origin;
+}
+
+/*
+=====================
+idRenderWorldLocal::SetPortalSkyEntity
+
+DUDE: a Prey skybox entity and its camera (enable), or its removal; see portalSkyEntities.
+=====================
+*/
+void idRenderWorldLocal::SetPortalSkyEntity( int entityIndex, bool enable, const idVec3 &cameraOrigin ) {
+	for ( int i = 0; i < portalSkyEntities.Num(); i++ ) {
+		if ( portalSkyEntities[i].entityIndex == entityIndex ) {
+			if ( enable ) {
+				portalSkyEntities[i].cameraOrigin = cameraOrigin;
+			} else {
+				portalSkyEntities.RemoveIndex( i );
+			}
+			return;
+		}
+	}
+	if ( enable ) {
+		portalSkyEntity_t &entry = portalSkyEntities.Alloc();
+		entry.entityIndex = entityIndex;
+		entry.cameraOrigin = cameraOrigin;
+	}
 }
 
 /*

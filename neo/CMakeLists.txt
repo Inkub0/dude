@@ -1010,6 +1010,9 @@ set(src_quake4
 	quake4/RenderWorldQ4.cpp
 	quake4/SettingsQ4.cpp
 	quake4/SoundSystemQ4.cpp
+	prey/GamePrey.cpp
+	prey/RenderWorldPrey.cpp
+	prey/SoundWorldPrey.cpp
 )
 
 add_globbed_headers(src_quake4 "quake4")

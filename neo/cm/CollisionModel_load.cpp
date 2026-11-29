@@ -199,6 +199,7 @@ idCollisionModelManagerLocal::Clear
 */
 void idCollisionModelManagerLocal::Clear( void ) {
 	mapName.Clear();
+	appendedMapName.Clear();
 	mapFileTime = 0;
 	loaded = 0;
 	quake4FileRevision = 0;
@@ -3491,6 +3492,76 @@ void idCollisionModelManagerLocal::BuildModels( const idMapFile *mapFile ) {
 	common->Printf( "%u msec to load collision data.\n", timer.Milliseconds() );
 }
 
+
+/*
+==================
+idCollisionModelManagerLocal::WillUseAlreadyLoadedCollisionMap
+
+DUDE: Prey's game library. Whether LoadMap( mapFile ) keeps the collision map it has (that map,
+unchanged on disk) with a map already appended to it: the game then skips its AppendMap. Without
+one it answers false, so a level kept from a load that appended nothing (an old save) still gets
+its append; AppendMap ignores a second request for the map it has.
+==================
+*/
+bool idCollisionModelManagerLocal::WillUseAlreadyLoadedCollisionMap( const idMapFile *mapFile ) {
+	return mapFile != NULL && loaded && mapName.Icmp( mapFile->GetName() ) == 0 && mapFile->GetFileTime() == mapFileTime
+		&& appendedMapName.Length() > 0;
+}
+
+/*
+==================
+idCollisionModelManagerLocal::AppendMap
+
+DUDE: Prey's game library, its deathwalk (DEATHWALK_AUTOLOAD): the spirit world's map appended to
+the level's collision after LoadMap. Its models follow the level's, from its .cm (named "dw_..." by
+HUMANHEAD's tools, world included: the game links "dw_worldMap" as a second world) or, when that is
+missing or stale, built from its .map like BuildModels does, the world renamed "dw_worldMap". The
+render side is idRenderWorldLocal::AppendProcFile.
+==================
+*/
+void idCollisionModelManagerLocal::AppendMap( const idMapFile *mapFile ) {
+	if ( mapFile == NULL || !loaded ) {
+		return;
+	}
+	if ( appendedMapName.Length() ) {
+		if ( appendedMapName.Icmp( mapFile->GetName() ) ) {
+			common->Warning( "collision: %s already has %s appended, not %s", mapName.c_str(), appendedMapName.c_str(), mapFile->GetName() );
+		}
+		return;
+	}
+
+	idTimer timer;
+	timer.Start();
+	const int firstModel = numModels;
+
+	SetupHash();
+	if ( !LoadCollisionModelFile( mapFile->GetName(), mapFile->GetGeometryCRC() ) ) {
+		LoadProcBSP( mapFile->GetName() );
+		for ( int i = 0; i < mapFile->GetNumEntities(); i++ ) {
+			if ( numModels >= MAX_SUBMODELS ) {
+				common->Error( "idCollisionModelManagerLocal::AppendMap: more than %d collision models", MAX_SUBMODELS );
+				break;
+			}
+			models[numModels] = CollisionModelForMapEntity( mapFile->GetEntity( i ) );
+			if ( models[numModels] ) {
+				numModels++;
+			}
+		}
+		Mem_Free( procNodes );
+		procNodes = NULL;
+		for ( int i = firstModel; i < numModels; i++ ) {
+			if ( !models[i]->name.Icmp( "worldMap" ) ) {
+				models[i]->name = "dw_worldMap";
+			}
+		}
+		WriteCollisionModelsToFile( mapFile->GetName(), firstModel, numModels, mapFile->GetGeometryCRC() );
+	}
+	ShutdownHash();
+
+	appendedMapName = mapFile->GetName();
+	timer.Stop();
+	common->Printf( "collision: appended %s, %i models, %u msec\n", appendedMapName.c_str(), numModels - firstModel, timer.Milliseconds() );
+}
 
 /*
 ================

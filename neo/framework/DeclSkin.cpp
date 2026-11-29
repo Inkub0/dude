@@ -154,32 +154,3 @@ const char *idDeclSkin::GetAssociatedModel( int index ) const {
 	return "";
 }
 
-/*
-===============
-RemapShaderBySkin
-===============
-*/
-const idMaterial *idDeclSkin::RemapShaderBySkin( const idMaterial *shader ) const {
-	int		i;
-
-	if ( !shader ) {
-		return NULL;
-	}
-
-	// never remap surfaces that were originally nodraw, like collision hulls
-	if ( !shader->IsDrawn() ) {
-		return shader;
-	}
-
-	for ( i = 0; i < mappings.Num() ; i++ ) {
-		const skinMapping_t	*map = &mappings[i];
-
-		// NULL = wildcard match
-		if ( !map->from || map->from == shader ) {
-			return map->to;
-		}
-	}
-
-	// didn't find a match or wildcard, so stay the same
-	return shader;
-}

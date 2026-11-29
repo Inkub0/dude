@@ -313,6 +313,9 @@ public:
 	static bool			KeyIsBoundTo( int keyNum, const char *binding );
 	static void			WriteBindings( idFile *f );
 	static void			KeyReveal( int keyNum );
+	// DUDE: whether the last key pressed was a controller button (K_FIRST_JOY - K_LAST_JOY), for prompts
+	// that name a key (Prey's HUD tips)
+	static bool			LastKeyWasController( void );
 };
 
 #endif /* !__KEYINPUT_H__ */

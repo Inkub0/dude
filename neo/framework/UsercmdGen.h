@@ -167,6 +167,10 @@ public:
 	// com_interpolate low-latency aim: the not-yet-simulated mouse look delta accumulated since the
 	// last tic (non-consuming read of the mouse buffer). Zero while inhibited/strafing/idle.
 	virtual void		GetPendingViewAngleDelta( float &yaw, float &pitch ) = 0;
+
+	// DUDE (appended): Prey's game slows looking with this factor (the rifle's zoom); mouse and stick
+	// look are multiplied by it. 1 at every new map.
+	virtual void		SetGameSensitivityFactor( float factor ) = 0;
 };
 
 extern idUsercmdGen	*usercmdGen;

@@ -165,6 +165,8 @@ typedef enum {
 	UB_IMPULSE62,
 	UB_IMPULSE63,
 
+	UB_ATTACKALT,		// DUDE: Prey's secondary attack (_attackalt, BUTTON_ATTACK_ALT)
+
 	UB_MAX_BUTTONS
 } usercmdButton_t;
 
@@ -172,6 +174,11 @@ typedef struct {
 	const char *string;
 	usercmdButton_t	button;
 } userCmdString_t;
+
+// DUDE: the mouse look button as the running title numbers it (Prey: bit 5, its alt attack moves it up)
+static int UsercmdMlookButton( void ) {
+	return ( GameTitle::Get().title == GAME_TITLE_PREY ) ? BIT( 5 ) : BUTTON_MLOOK;
+}
 
 userCmdString_t	userCmdStrings[] = {
 	{ "_moveUp",		UB_UP },
@@ -191,6 +198,7 @@ userCmdString_t	userCmdStrings[] = {
 	{ "_zoom",			UB_ZOOM },
 	{ "_showScores",	UB_SHOWSCORES },
 	{ "_mlook",			UB_MLOOK },
+	{ "_attackalt",		UB_ATTACKALT },	// DUDE: Prey
 
 	{ "_button0",		UB_BUTTON0 },
 	{ "_button1",		UB_BUTTON1 },
@@ -345,6 +353,7 @@ public:
 	usercmd_t		GetDirectUsercmd( void );
 
 	void			GetPendingViewAngleDelta( float &yaw, float &pitch );
+	void			SetGameSensitivityFactor( float factor ) { gameSensitivityFactor = factor; }
 
 private:
 	void			MakeCurrent( void );
@@ -404,6 +413,7 @@ private:
 
 	int				pollTime;
 	int				lastPollTime;
+	float			gameSensitivityFactor;				// DUDE: Prey's game look factor (SetGameSensitivityFactor)
 	float			lastLookValuePitch;
 	float			lastLookValueYaw;
 
@@ -491,6 +501,7 @@ idUsercmdGenLocal::idUsercmdGenLocal( void ) {
 
 	lastLookValuePitch = lastLookValueYaw = 0.0f;
 	guiMouseFracX = guiMouseFracY = 0.0f;
+	gameSensitivityFactor = 1.0f;
 
 	ClearAngles();
 	Clear();
@@ -703,8 +714,8 @@ void idUsercmdGenLocal::MouseMove( void ) {
 		//mx = my = 0;
 	}
 
-	mx *= sensitivity.GetFloat();
-	my *= sensitivity.GetFloat();
+	mx *= sensitivity.GetFloat() * gameSensitivityFactor;
+	my *= sensitivity.GetFloat() * gameSensitivityFactor;
 
 	if ( m_showMouseRate.GetBool() ) {
 		Sys_DebugPrintf( "[%3i %3i  = %5.1f %5.1f = %5.1f %5.1f] ", mouseDx, mouseDy, mx, my, strafeMx, strafeMy );
@@ -717,7 +728,7 @@ void idUsercmdGenLocal::MouseMove( void ) {
 		return;
 	}
 
-	if ( ButtonState( UB_STRAFE ) || !( cmd.buttons & BUTTON_MLOOK ) ) {
+	if ( ButtonState( UB_STRAFE ) || !( cmd.buttons & UsercmdMlookButton() ) ) {
 		// add mouse X/Y movement to cmd
 		strafeMx *= m_strafeScale.GetFloat();
 		strafeMy *= m_strafeScale.GetFloat();
@@ -737,7 +748,7 @@ void idUsercmdGenLocal::MouseMove( void ) {
 		cmd.rightmove = idMath::ClampChar( (int)(cmd.rightmove + strafeMx) );
 	}
 
-	if ( !ButtonState( UB_STRAFE ) && ( cmd.buttons & BUTTON_MLOOK ) ) {
+	if ( !ButtonState( UB_STRAFE ) && ( cmd.buttons & UsercmdMlookButton() ) ) {
 		// m_invertLook 1 and 3 invert looking up/down
 		float invPitch = ( m_invertLook.GetInteger() & 1 ) ? -1.0f : 1.0f;
 		viewangles[PITCH] += m_pitch.GetFloat() * my * invPitch;
@@ -878,7 +889,7 @@ void idUsercmdGenLocal::HandleJoystickAxis( int keyNum, float unclampedValue, fl
 			}
 
 			float invertPitch = joy_invertLook.GetBool() ? -1.0f : 1.0f;
-			viewangles[PITCH] -= MS2SEC( pollTime - lastPollTime ) * lookValue * joy_pitchSpeed.GetFloat() * invertPitch;
+			viewangles[PITCH] -= MS2SEC( pollTime - lastPollTime ) * lookValue * joy_pitchSpeed.GetFloat() * gameSensitivityFactor * invertPitch;
 			break;
 		}
 		case UB_LOOKDOWN: {
@@ -888,7 +899,7 @@ void idUsercmdGenLocal::HandleJoystickAxis( int keyNum, float unclampedValue, fl
 			}
 
 			float invertPitch = joy_invertLook.GetBool() ? -1.0f : 1.0f;
-			viewangles[PITCH] += MS2SEC( pollTime - lastPollTime ) * lookValue * joy_pitchSpeed.GetFloat() * invertPitch;
+			viewangles[PITCH] += MS2SEC( pollTime - lastPollTime ) * lookValue * joy_pitchSpeed.GetFloat() * gameSensitivityFactor * invertPitch;
 			break;
 		}
 		case UB_LEFT: {
@@ -896,7 +907,7 @@ void idUsercmdGenLocal::HandleJoystickAxis( int keyNum, float unclampedValue, fl
 				lookValue = Min( lookValue, ( pollTime - lastPollTime ) * joy_deltaPerMSLook.GetFloat() + lastLookValueYaw );
 				lastLookValueYaw = lookValue;
 			}
-			viewangles[YAW] += MS2SEC( pollTime - lastPollTime ) * lookValue * joy_yawSpeed.GetFloat();
+			viewangles[YAW] += MS2SEC( pollTime - lastPollTime ) * lookValue * joy_yawSpeed.GetFloat() * gameSensitivityFactor;
 			break;
 		}
 		case UB_RIGHT: {
@@ -904,7 +915,7 @@ void idUsercmdGenLocal::HandleJoystickAxis( int keyNum, float unclampedValue, fl
 				lookValue = Min( lookValue, ( pollTime - lastPollTime ) * joy_deltaPerMSLook.GetFloat() + lastLookValueYaw );
 				lastLookValueYaw = lookValue;
 			}
-			viewangles[YAW] -= MS2SEC( pollTime - lastPollTime ) * lookValue * joy_yawSpeed.GetFloat();
+			viewangles[YAW] -= MS2SEC( pollTime - lastPollTime ) * lookValue * joy_yawSpeed.GetFloat() * gameSensitivityFactor;
 			break;
 		}
 	}
@@ -1007,14 +1018,21 @@ void idUsercmdGenLocal::CmdButtons( void ) {
 		cmd.buttons |= BUTTON_ZOOM;
 	}
 
+	// DUDE: Prey numbers its buttons from bit 3 differently (its game's UsercmdGen.h): a secondary attack,
+	// then the scoreboard and mouse look a bit higher than Doom 3's
+	const bool prey = GameTitle::Get().title == GAME_TITLE_PREY;
+	if ( prey && ButtonState( UB_ATTACKALT ) ) {
+		cmd.buttons |= BIT( 3 );		// Prey's BUTTON_ATTACK_ALT
+	}
+
 	// check the scoreboard button
 	if ( ButtonState( UB_SHOWSCORES ) || ButtonState( UB_IMPULSE19 ) ) {
 		// the button is toggled in SP mode as well but without effect
-		cmd.buttons |= BUTTON_SCORES;
+		cmd.buttons |= prey ? BIT( 4 ) : BUTTON_SCORES;
 	}
 
 	// mouse look is always on (free look removed)
-	cmd.buttons |= BUTTON_MLOOK;
+	cmd.buttons |= UsercmdMlookButton();
 }
 
 /*
@@ -1029,7 +1047,7 @@ void idUsercmdGenLocal::InitCurrent( void ) {
 	cmd.flags = flags;
 	cmd.impulse = impulse;
 	cmd.buttons |= ( in_alwaysRun.GetBool() && AlwaysRunAllowed() ) ? BUTTON_RUN : 0; // DG: always run in SP
-	cmd.buttons |= BUTTON_MLOOK; // mouse look is always on (free look removed)
+	cmd.buttons |= UsercmdMlookButton(); // mouse look is always on (free look removed)
 }
 
 /*
@@ -1126,6 +1144,7 @@ idUsercmdGenLocal::InitForNewMap
 void idUsercmdGenLocal::InitForNewMap( void ) {
 	flags = 0;
 	impulse = 0;
+	gameSensitivityFactor = 1.0f;
 
 	toggled_crouch.Clear();
 	toggled_run.Clear();
@@ -1485,14 +1504,14 @@ void idUsercmdGenLocal::GetPendingViewAngleDelta( float &yaw, float &pitch ) {
 	// note: this ignores m_smooth's multi-sample averaging (default m_smooth 1 = raw, so no
 	// difference); with m_smooth > 1 the preview can differ slightly from the tic, but it's
 	// transient and self-corrects the moment the tic lands.
-	const float mx = (float)dx * sensitivity.GetFloat();
-	const float my = (float)dy * sensitivity.GetFloat();
+	const float mx = (float)dx * sensitivity.GetFloat() * gameSensitivityFactor;
+	const float my = (float)dy * sensitivity.GetFloat() * gameSensitivityFactor;
 
 	const float invYaw = ( m_invertLook.GetInteger() & 2 ) ? -1.0f : 1.0f;
 	yaw = - m_yaw.GetFloat() * mx * invYaw;
 
 	// pitch only when looking (mouselook), matching MouseMove(); otherwise the mouse Y is movement
-	if ( cmd.buttons & BUTTON_MLOOK ) {
+	if ( cmd.buttons & UsercmdMlookButton() ) {
 		const float invPitch = ( m_invertLook.GetInteger() & 1 ) ? -1.0f : 1.0f;
 		pitch = m_pitch.GetFloat() * my * invPitch;
 	}

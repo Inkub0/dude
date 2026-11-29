@@ -380,6 +380,13 @@ public:
 	// surface (an MD5 model: per mesh) drawn with the named material, for hiding surfaces by
 	// name (renderEntity suppressSurfaceMask); surfaces past the 32nd have no bit
 	virtual int					GetSurfaceMask( const char *surface ) const = 0;
+
+	// Prey game library (appended, as above): a liquid model's ripples where bounds touch it
+	// (displacement deep); other models ignore it
+	virtual void				IntersectBounds( const idBounds &bounds, float displacement ) = 0;
+	// Prey's render-demo flag for models the game builds itself (BrittleFracture, smoke); DUDE records
+	// no such demos (non-virtual)
+	void						SetGameUpdatedModel( bool gum ) {}
 };
 
 #endif /* !__MODEL_H__ */

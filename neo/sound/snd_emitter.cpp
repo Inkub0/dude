@@ -30,6 +30,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "framework/GameTitle.h"
 #include "framework/Session.h"
 #include "renderer/RenderWorld.h"
+#include "renderer/PreyGamePortals.h"
 
 #include "sound/snd_local.h"
 
@@ -191,6 +192,8 @@ void idSoundChannel::Clear( void ) {
 	paused = false;
 	openalSource = 0;
 	openalStreamingOffset = 0;
+	openalStart44kHzTime = 0;
+	openalPlaying = false;
 	openalStreamingBuffer[0] = openalStreamingBuffer[1] = openalStreamingBuffer[2] = 0;
 	lastopenalStreamingBuffer[0] = lastopenalStreamingBuffer[1] = lastopenalStreamingBuffer[2] = 0;
 }
@@ -403,6 +406,22 @@ void idSoundEmitterLocal::Clear( void ) {
 
 /*
 ==================
+SoundStartDelay44kHz
+
+DUDE: how far ahead of now a sound's trigger time is set: a mix block, the original mixer's start.
+Prey's voice and second voice channels take s_preyVoiceDelay instead, for its lip-sync animations
+(they wait for the trigger time, AddChannelContribution).
+==================
+*/
+static int SoundStartDelay44kHz( const s_channelType channel ) {
+	if ( GameTitle::Get().title == GAME_TITLE_PREY && ( channel == SCHANNEL_ONE || channel == SCHANNEL_ONE + 1 ) ) {
+		return idMath::FtoiFast( (float)idSoundSystemLocal::s_preyVoiceDelay.GetInteger() * 44.1f ) & ~7;
+	}
+	return MIXBUFFER_SAMPLES;
+}
+
+/*
+==================
 idSoundEmitterLocal::OverrideParms
 ==================
 */
@@ -560,9 +579,14 @@ void idSoundEmitterLocal::Spatialize( idVec3 listenerPos, int listenerArea, idRe
 	realDistance = len.LengthFast();
 
 	if ( realDistance >= maxDistance ) {
-		// no way to possibly hear it
-		distance = realDistance;
-		return;
+		// no way to possibly hear it - DUDE: unless through one of Prey's game portals, whose ends can be
+		// anywhere: a straight line is no lower bound for such a path (ResolveOrigin)
+		const bool preyPortal = rw != NULL && GameTitle::Get().title == GAME_TITLE_PREY
+			&& R_PreyGamePortalMayCarry( rw, origin, listenerPos * METERS_TO_DOOM, maxDistance * METERS_TO_DOOM );
+		if ( !preyPortal ) {
+			distance = realDistance;
+			return;
+		}
 	}
 
 	//
@@ -597,6 +621,23 @@ void idSoundEmitterLocal::Spatialize( idVec3 listenerPos, int listenerArea, idRe
 		distance = realDistance;
 		spatializedOrigin = origin;			// sound is in our area
 	}
+}
+
+/*
+=====================
+idSoundEmitterLocal::FlowsThroughPreyGamePortals
+
+DUDE: Prey's "noPortalFlow" sounds stay out of the game portals: the emitter carries none through
+them while any of its channels plays one (as openPREY reads retail's emitter).
+=====================
+*/
+bool idSoundEmitterLocal::FlowsThroughPreyGamePortals( void ) const {
+	for ( int i = 0; i < SOUND_MAX_CHANNELS; i++ ) {
+		if ( channels[i].triggerState && ( channels[i].parms.soundShaderFlags & SSF_PREY_NOPORTALFLOW ) ) {
+			return false;
+		}
+	}
+	return true;
 }
 
 /*
@@ -708,9 +749,9 @@ int idSoundEmitterLocal::StartSound( const idSoundShader *shader, const s_channe
 
 	if ( soundWorld->fpa[0] ) {
 		// if we are recording an AVI demo, don't use hardware time
-		start44kHz = soundWorld->lastAVI44kHz + MIXBUFFER_SAMPLES;
+		start44kHz = soundWorld->lastAVI44kHz + SoundStartDelay44kHz( channel );
 	} else {
-		start44kHz = soundSystemLocal.GetCurrent44kHzTime() + MIXBUFFER_SAMPLES;
+		start44kHz = soundSystemLocal.GetCurrent44kHzTime() + SoundStartDelay44kHz( channel );
 	}
 
 	//
@@ -829,7 +870,7 @@ int idSoundEmitterLocal::StartSound( const idSoundShader *shader, const s_channe
 		session->TimeHitch( end - start );
 		// recalculate start44kHz, because loading may have taken a fair amount of time
 		if ( !soundWorld->fpa[0] ) {
-			start44kHz = soundSystemLocal.GetCurrent44kHzTime() + MIXBUFFER_SAMPLES;
+			start44kHz = soundSystemLocal.GetCurrent44kHzTime() + SoundStartDelay44kHz( channel );
 		}
 	}
 
@@ -848,6 +889,7 @@ int idSoundEmitterLocal::StartSound( const idSoundShader *shader, const s_channe
 	// the sound will start mixing in the next async mix block
 	chan->triggered = true;
 	chan->openalStreamingOffset = 0;
+	chan->openalPlaying = false;
 	chan->trigger44kHzTime = start44kHz;
 	chan->parms = chanParms;
 	chan->triggerGame44kHzTime = soundWorld->game44kHz;

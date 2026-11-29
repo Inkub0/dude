@@ -451,6 +451,12 @@ public:
 	// beam after beam, in the entity's space, X toward the target. The entity keeps them until the
 	// next call or FreeEntityDef; its ribbons are rebuilt from them every frame it is seen.
 	virtual void			SetPreyBeamNodes( qhandle_t entityHandle, const idVec3 *nodes, int count ) = 0;
+
+	// DUDE (appended, like SetPortalSkyCamera): a second map whose .proc the next InitFromMap
+	// appends to the level (Prey's deathwalk, the spirit world every level loads next to it:
+	// one area, no portals, away from the level's geometry). NULL or "" = none. The session sets
+	// it before every map load.
+	virtual void			SetAppendedMap( const char *name ) = 0;
 };
 
 #endif /* !__RENDERWORLD_H__ */

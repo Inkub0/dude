@@ -35,6 +35,8 @@ extern idCVar com_interpolate;
 extern bool R_GetModeInfo( int *width, int *height, int mode );
 extern bool R_IsVidModeOnDisplay( int mode );	// DUDE: RenderSystem_init.cpp
 
+extern const char *Com_BuiltInGamepadBindings( void );	// DUDE: Common.cpp, Prey's built-in gamepad layout
+
 namespace {
 
 const char* GetLocalizedString( const char* id, const char* fallback )
@@ -1274,6 +1276,9 @@ static bool IsD3XPBasedGame()
 
 static const char* DefaultGamepadCfgName()
 {
+	if ( Com_BuiltInGamepadBindings() != NULL ) {
+		return "Prey's built-in layout";
+	}
 	return IsD3XPBasedGame() ? "gamepad-d3xp.cfg" : "gamepad.cfg";
 }
 
@@ -1282,10 +1287,12 @@ static int ApplyDefaultGamepadBindings()
 {
 	const char* cfgName = DefaultGamepadCfgName();
 	char* buf = NULL;
-	int len = fileSystem->ReadFile( cfgName, (void**)&buf, NULL );
-	if ( len <= 0 || buf == NULL ) {
+	const char* builtIn = Com_BuiltInGamepadBindings();
+	int len = builtIn != NULL ? idStr::Length( builtIn ) : fileSystem->ReadFile( cfgName, (void**)&buf, NULL );
+	if ( builtIn == NULL && ( len <= 0 || buf == NULL ) ) {
 		return -1;
 	}
+	const char* text = builtIn != NULL ? builtIn : buf;
 
 	// clean slate, so old custom bindings don't linger on buttons the defaults leave free
 	for ( int k = K_FIRST_JOY; k <= K_LAST_JOY; ++k ) {
@@ -1295,7 +1302,7 @@ static int ApplyDefaultGamepadBindings()
 	}
 
 	int numBound = 0;
-	idLexer lex( buf, len, cfgName, LEXFL_NOFATALERRORS | LEXFL_NOSTRINGCONCAT | LEXFL_NOSTRINGESCAPECHARS | LEXFL_ALLOWPATHNAMES );
+	idLexer lex( text, len, cfgName, LEXFL_NOFATALERRORS | LEXFL_NOSTRINGCONCAT | LEXFL_NOSTRINGESCAPECHARS | LEXFL_ALLOWPATHNAMES );
 	idToken tok, key, cmd;
 	while ( lex.ReadToken( &tok ) ) {
 		if ( tok.Icmp( "bind" ) == 0 && lex.ReadTokenOnLine( &key ) && lex.ReadTokenOnLine( &cmd ) ) {
@@ -1307,7 +1314,9 @@ static int ApplyDefaultGamepadBindings()
 		}
 		lex.SkipRestOfLine();
 	}
-	fileSystem->FreeFile( buf );
+	if ( buf != NULL ) {
+		fileSystem->FreeFile( buf );
+	}
 	return numBound;
 }
 
@@ -1327,6 +1336,16 @@ static void DrawResetGamepadBindings()
 		idStr btnSouth = Sys_GetLocalizedJoyKeyName( K_JOY_BTN_SOUTH );
 		idStr btnWest = Sys_GetLocalizedJoyKeyName( K_JOY_BTN_WEST );
 		idStr btnBack = Sys_GetLocalizedJoyKeyName( K_JOY_BTN_BACK );
+		if ( Com_BuiltInGamepadBindings() != NULL ) {
+			idStr btnEast = Sys_GetLocalizedJoyKeyName( K_JOY_BTN_EAST );
+			idStr btnNorth = Sys_GetLocalizedJoyKeyName( K_JOY_BTN_NORTH );
+			AddTooltip( idStr::Format( "Replaces all gamepad bindings with Prey's built-in layout:\n"
+									   "Left Stick: Move (click: Walk/Run)    Right Stick: Look (click: Centre View)\n"
+									   "%s: Jump    %s: Crouch    %s: Lighter    %s: Spirit Walk\n"
+									   "Shoulders and D-Pad Left/Right: Previous/Next Weapon (zoom while zoomed)    D-Pad Up: Crawler Grenade\n"
+									   "Left Trigger: Alt Fire (rifle zoom)    Right Trigger: Fire",
+									   btnSouth.c_str(), btnEast.c_str(), btnWest.c_str(), btnNorth.c_str() ).c_str() );
+		} else
 		AddTooltip( idStr::Format( "Replaces all gamepad bindings with the default layout from %s:\n"
 								   "Left Stick: Move (click: Run)    Right Stick: Look (click: Crouch)\n"
 								   "%s: Jump    %s: Reload    %s: PDA\n"
@@ -2197,7 +2216,7 @@ static CVarOption anisoOptions[] = {
 // (not a burger) near the bottom of the Graphics tab, just above Screenshots.
 static CVarOption guiLayoutOptions[] = {
 	CVarOption( "GUI and Layout" ),
-	CVarOption( "r_scaleMenusTo43", "Scale fullscreen menus to 4:3", OT_BOOL ),
+	CVarOption( "r_scaleMenusTo43", "4:3 fixes for widescreen mode", OT_BOOL ),
 	CVarOption( "gui_hiResFonts", "High-resolution GUI fonts (displays taller than 720p)", OT_BOOL ),
 };
 

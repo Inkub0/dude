@@ -27,6 +27,7 @@ If you have questions concerning this license or the applicable additional terms
 */
 
 #include "sys/platform.h"
+#include "framework/GameTitle.h"
 #include "idlib/math/Math.h"
 
 #include "sound/snd_local.h"
@@ -103,8 +104,11 @@ idEFXFile::FindEffect
 bool idEFXFile::FindEffect( idStr &name, ALuint *effect ) {
 	int i;
 
+	// DUDE: Prey's lookup ignores case (retail idEFXFile::FindEffect): its locations are named
+	// "RoadHouse Womens Bathroom", its effects "roadhouse womens bathroom"
+	const bool anyCase = GameTitle::Get().title == GAME_TITLE_PREY;
 	for ( i = 0; i < effects.Num(); i++ ) {
-		if ( effects[i]->name == name ) {
+		if ( anyCase ? !effects[i]->name.Icmp( name ) : effects[i]->name == name ) {
 			*effect = effects[i]->effect;
 			return true;
 		}

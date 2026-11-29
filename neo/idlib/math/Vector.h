@@ -408,6 +408,16 @@ public:
 	bool			IsZero( void ) const;						// every component is +0 or -0
 					// each component c becomes c + c * range[i] * random.CRandomFloat()
 	idVec3			Random( const idVec3 &range, idRandom &random ) const;
+
+	// helpers Prey's game code uses (Human Head added them to its idlib); not virtual, no data
+					// an axis with this vector as forward and up pointing up: NormalVectors' left and the
+					// negated "down" (vector should be normalized)
+	idMat3			hhToMat3( void ) const;
+					// the axis directions this vector points along, two bits per axis: bit 2i set when
+					// component i is negative, bit 2i+1 when it is positive, neither when it is zero
+	int				DirectionMask( void ) const;
+					// the inverse: each component -1, 1 or 0 (-1 when a mask has both bits of an axis)
+	static idVec3	FromDirectionMask( int directionMask );
 };
 
 extern idVec3 vec3_origin;
@@ -844,6 +854,32 @@ ID_INLINE float idVec3::DistXY( const idVec3 &p ) const {
 
 ID_INLINE float idVec3::Dist2XY( const idVec3 &p ) const {
 	return ( p.x - x ) * ( p.x - x ) + ( p.y - y ) * ( p.y - y );
+}
+
+ID_INLINE int idVec3::DirectionMask( void ) const {
+	int mask = 0;
+	for ( int i = 0; i < 3; i++ ) {
+		if ( ( *this )[i] < 0.0f ) {
+			mask |= 1 << ( i * 2 );
+		} else if ( ( *this )[i] > 0.0f ) {
+			mask |= 1 << ( i * 2 + 1 );
+		}
+	}
+	return mask;
+}
+
+ID_INLINE idVec3 idVec3::FromDirectionMask( int directionMask ) {
+	idVec3 v;
+	for ( int i = 0; i < 3; i++ ) {
+		if ( directionMask & ( 1 << ( i * 2 ) ) ) {
+			v[i] = -1.0f;
+		} else if ( directionMask & ( 1 << ( i * 2 + 1 ) ) ) {
+			v[i] = 1.0f;
+		} else {
+			v[i] = 0.0f;
+		}
+	}
+	return v;
 }
 
 ID_INLINE bool idVec3::IsLeftOf( const idVec3 &start, const idVec3 &end ) const {

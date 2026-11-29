@@ -54,7 +54,26 @@ public:
 	virtual bool			Parse( const char *text, const int textLength );
 	virtual void			FreeData( void );
 
-	const idMaterial *		RemapShaderBySkin( const idMaterial *shader ) const;
+	// DUDE: inline (as idDeclTable::TableLookup for Quake 4): Prey's game library calls it, and a game
+	// library cannot link the engine's functions
+	const idMaterial *		RemapShaderBySkin( const idMaterial *shader ) const {
+								if ( !shader ) {
+									return NULL;
+								}
+								// never remap surfaces that were originally nodraw, like collision hulls
+								if ( !shader->IsDrawn() ) {
+									return shader;
+								}
+								for ( int i = 0; i < mappings.Num(); i++ ) {
+									const skinMapping_t *map = &mappings[i];
+									// NULL = wildcard match
+									if ( !map->from || map->from == shader ) {
+										return map->to;
+									}
+								}
+								// didn't find a match or wildcard, so stay the same
+								return shader;
+							}
 
 							// model associations are just for the preview dialog in the editor
 	const int				GetNumModelAssociations() const;

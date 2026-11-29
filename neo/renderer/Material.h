@@ -252,6 +252,9 @@ typedef struct {
 	// an additive "_add" highlight painted over a darkening decal (r_decalLitHighlights),
 	// classified once at parse (R_DecalClassifyLitHighlightStage); read per draw
 	bool				decalLitHighlight;
+
+	// Prey's glowStage: also drawn into the glow overlay's glow-only view (RB_RHI_PreyGlowOverlay)
+	bool				preyGlowStage;
 } shaderStageExtra_t;
 
 typedef enum {

@@ -131,8 +131,9 @@ static const gameTitleProfile_t titleProfiles[GAME_TITLE_COUNT] = {
 		"guis/assets/loading/loading",
 		// fullGameFiles: the last level and its boss map, from pak000 - the 2006 demo stops long before
 		"maps/game/spherebrain.proc maps/game/keeperfortress.proc",
-		// gameLibrary*: none yet. The game library is built from the Prey SDK under its EULA, in its
-		// own repository (dude-prey, P5); until then Prey runs the null game (run-prey.sh)
+		// gameLibrary*: none published yet. The game library is built from the Prey SDK under its EULA, in
+		// its own repository (dude-prey, P5: tools/prey/build-preygame.sh); without it run-prey.sh starts
+		// the null game
 		NULL, NULL, NULL,
 		false,							// runByDefault: P5 checks retail (default.cfg binds no run key)
 		1.0f,							// defaultBrightness: retail preyconfig.cfg r_brightness "1"
@@ -534,9 +535,10 @@ void GameTitle::GameLibraryMissing( const char *libraryName, bool incompatible )
 			common->FatalError( "'%s' is not a %s game library for this engine", libraryName, title.displayName );
 		}
 		if ( title.title != GAME_TITLE_DOOM3 ) {
-			// Prey until its game library exists (docs/prey-port.md P5): only the null game runs it
-			common->FatalError( "couldn't load game dynamic library '%s': DUDE has no %s game library yet - "
-				"start with +set fs_game %s (run-prey.sh does) to look around %s's maps without gameplay",
+			// Prey while its game library is not published (docs/prey-port.md P5): built from the dude-prey
+			// repository, or the null game
+			common->FatalError( "couldn't load game dynamic library '%s': build %s's game library (tools/prey/build-preygame.sh), "
+				"or start with +set fs_game %s (run-prey.sh does without the library) to look around %s's maps without gameplay",
 				libraryName, title.displayName, GAME_NULL_LIBRARY, title.displayName );
 		}
 		common->FatalError( "couldn't load game dynamic library '%s'", libraryName );

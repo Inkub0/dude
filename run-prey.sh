@@ -15,9 +15,10 @@
 #   4. a few common GOG / manual install locations
 # Extra args are forwarded, e.g.:  ./run-prey.sh +set r_graphicsAPI opengl3
 #
-# Prey has no game library yet (docs/prey-port.md P5, the dude-prey repository), so this
-# starts the null game: a free-flying spectator with no gameplay, for engine-side work.
-# Pass +set fs_game <other> to override it.
+# The game is Prey's game library, prey.so (prey.dll) next to the binary, built from the dude-prey
+# repository (tools/prey/build-preygame.sh, docs/prey-port.md P5). Without it, or with
+# PREY_NULLGAME=1, this starts the null game instead: a free-flying spectator with no gameplay, for
+# engine-side work (the capture and smoke scripts ask for it). +set fs_game <other> overrides both.
 set -e
 DIR="$(cd "$(dirname "$0")" && pwd)"
 
@@ -85,8 +86,13 @@ export __GL_SYNC_TO_VBLANK="${__GL_SYNC_TO_VBLANK:-1}"
 export __GL_GSYNC_ALLOWED="${__GL_GSYNC_ALLOWED:-1}"
 export __GL_VRR_ALLOWED="${__GL_VRR_ALLOWED:-1}"
 
+BINDIR="$(dirname "$BIN")"
+if [ "${PREY_NULLGAME:-0}" = "1" ] || { [ ! -f "$BINDIR/prey.so" ] && [ ! -f "$BINDIR/prey.dll" ]; }; then
+	set -- +set fs_game nullgame "$@"
+	echo "run-prey.sh: the null game (no gameplay)"
+fi
+
 exec "$BIN" \
 	+set com_title prey \
 	+set fs_basepath "$PREY" \
-	+set fs_game nullgame \
 	"$@"

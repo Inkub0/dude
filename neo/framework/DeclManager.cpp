@@ -250,6 +250,10 @@ public:
 	virtual bool						FinishPlayback( idDeclPlayback *playback );
 	virtual idStr						GetNewName( declType_t type, const char *base );
 	virtual idDecl *					AllocateDecl( declType_t type );
+	// Prey game library
+	virtual void						SetInsideLevelLoad( bool inside ) { insideLevelLoad = inside; }
+	virtual bool						GetInsideLevelLoad( void ) { return insideLevelLoad; }
+	virtual const idDeclBeam *			FindBeam( const char *name, bool makeDefault = true );
 
 public:
 	static void					MakeNameCanonical( const char *name, char *result, int maxLength );
@@ -1771,6 +1775,15 @@ idDecl *idDeclManagerLocal::AllocateDecl( declType_t type ) {
 	base->type = type;
 	decl->base = base;
 	return decl;
+}
+
+/*
+===================
+idDeclManagerLocal::FindBeam
+===================
+*/
+const idDeclBeam *idDeclManagerLocal::FindBeam( const char *name, bool makeDefault ) {
+	return static_cast<const idDeclBeam *>( FindType( DECL_BEAM, name, makeDefault ) );
 }
 
 /*

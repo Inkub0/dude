@@ -1474,13 +1474,15 @@ idDeviceContext::DrawWindowText
 */
 void idDeviceContext::DrawWindowText( const char *text, float textScale, int textAlign, const idVec4 &color, const idRectangle &rectDraw, bool wrap, int shadow, int style, float spacing ) {
 	if ( shadow ) {
-		// Doom 3: an opaque black copy, shadow px down and right
+		// Doom 3: an opaque black copy, shadow px down and right. DUDE: Prey's fades with the text (its HUD
+		// subtitles fade out through forecolor's alpha; an opaque copy stayed on screen, black)
 		idStr shadowText = text;
 		shadowText.RemoveColors();
 		idRectangle shadowRect = rectDraw;
 		shadowRect.x += shadow;
 		shadowRect.y += shadow;
-		DrawText( shadowText, textScale, textAlign, colorBlack, shadowRect, wrap, -1, false, NULL, 0, spacing );
+		const idVec4 shadowColor( 0.0f, 0.0f, 0.0f, ( GameTitle::Get().title == GAME_TITLE_PREY ) ? color.w : 1.0f );
+		DrawText( shadowText, textScale, textAlign, shadowColor, shadowRect, wrap, -1, false, NULL, 0, spacing );
 	} else if ( style == 1 || style == 2 ) {
 		// Quake 4: black at the text's alpha - nearly all Quake 4 text fades through
 		// forecolor_w, and an opaque copy would linger after the text has gone

@@ -45,6 +45,7 @@ static const struct {
 	{ "SplineLinearToTarget",	BEAMCMD_SPLINE_LINEAR_TO_TARGET,	0 },
 	{ "SplineArcToTarget",		BEAMCMD_SPLINE_ARC_TO_TARGET,		0 },
 	{ "SplineAdd",				BEAMCMD_SPLINE_ADD,					1 },
+	{ "SplineAddSin",			BEAMCMD_SPLINE_ADD_SIN,				2 },
 	{ "SplineAddSinTime",		BEAMCMD_SPLINE_ADD_SIN_TIME,		2 },
 	{ "SplineAddSinTimeScaled",	BEAMCMD_SPLINE_ADD_SIN_TIME_SCALED,	2 },
 	{ "ConvertSplineToNodes",	BEAMCMD_CONVERT_SPLINE_TO_NODES,	0 },
@@ -158,17 +159,17 @@ bool idDeclBeam::ParseBeam( idLexer &src, beamDef_t &beam ) {
 			}
 			beamCommand_t cmd;
 			cmd.type = beamCommands[c].type;
-			cmd.node = 0;
+			cmd.index = 0;
 			cmd.offset.Zero();
 			cmd.phase.Zero();
 			bool ok = true;
 			switch ( beamCommands[c].args ) {
 				case 1:
-					cmd.node = src.ParseInt();
+					cmd.index = src.ParseInt();
 					ok = Beam_ParseVector( src, cmd.offset );
 					break;
 				case 2:
-					cmd.node = src.ParseInt();
+					cmd.index = src.ParseInt();
 					ok = Beam_ParseVector( src, cmd.offset ) && Beam_ParseVector( src, cmd.phase );
 					break;
 				case 3:

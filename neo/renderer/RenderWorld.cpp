@@ -34,6 +34,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "renderer/tr_local.h"
 #include "renderer/bse/BseEffect.h"
+#include "framework/GameTitle.h"
 
 /*
 ===================
@@ -151,6 +152,9 @@ idRenderWorldLocal::idRenderWorldLocal() {
 	procMapCrc = 0;
 	portalSkyCameraSet = false;
 	portalSkyCameraOrigin.Zero();
+	portalSkyEntities.Clear();
+	procAreaOffset = -1;
+	nextViewSpiritEntities = false;
 
 	interactionTable = 0;
 	interactionTableWidth = 0;
@@ -904,6 +908,7 @@ void idRenderWorldLocal::RenderScene( const renderView_t *renderView ) {
 	//
 	viewDef_t		*parms = (viewDef_t *)R_ClearedFrameAlloc( sizeof( *parms ) );
 	parms->renderView = *renderView;
+	parms->viewSpiritEntities = nextViewSpiritEntities;		// DUDE: Prey
 
 	if ( tr.takingScreenshot ) {
 		parms->renderView.forceUpdate = true;
@@ -1197,8 +1202,21 @@ BoundsInAreas
 ===================
 */
 int idRenderWorldLocal::BoundsInAreas( const idBounds &bounds, int *areas, int maxAreas ) const {
+	const bool huge = !( bounds[1][0] - bounds[0][0] < 1e4f && bounds[1][1] - bounds[0][1] < 1e4f && bounds[1][2] - bounds[0][2] < 1e4f );
+	// DUDE: Prey's levels are far bigger (spindleb is 66000 units tall) and its game asks for such boxes
+	// (the dormancy test of a big entity: feedingtowerd's sky window func_skybox_portal_1 is 12688 x
+	// 12112 x 10312, user 2026-11-28); retail's release build had no such check. Noted for developers
+	// instead; the lookup handles any size.
+	if ( huge && GameTitle::Get().title == GAME_TITLE_PREY ) {
+		static int warned = 0;
+		if ( warned++ < 4 ) {
+			common->DPrintf( "BoundsInAreas: a %.0f x %.0f x %.0f box at (%s) - (%s)\n", bounds[1][0] - bounds[0][0], bounds[1][1] - bounds[0][1],
+				bounds[1][2] - bounds[0][2], bounds[0].ToString( 0 ), bounds[1].ToString( 0 ) );
+		}
+		return BoundsInAreasAnySize( bounds, areas, maxAreas );
+	}
 	// Doom 3's maps have nothing this big: a larger box is a bug
-	assert( bounds[1][0] - bounds[0][0] < 1e4f && bounds[1][1] - bounds[0][1] < 1e4f && bounds[1][2] - bounds[0][2] < 1e4f );
+	assert( !huge );
 	return BoundsInAreasAnySize( bounds, areas, maxAreas );
 }
 
@@ -1241,7 +1259,7 @@ this doesn't do any occlusion testing, simply ignoring non-gui surfaces.
 start / end are in global world coordinates.
 ================
 */
-static guiPoint_t R_GuiTrace( const idList<idRenderEntityLocal*> &entityDefs, qhandle_t entityHandle, const idVec3 &start, const idVec3 &end, bool animatedModels );
+static guiPoint_t R_GuiTrace( const idList<idRenderEntityLocal*> &entityDefs, qhandle_t entityHandle, const idVec3 &start, const idVec3 &end, bool animatedModels, int interactiveMask = -1, float *frac = NULL );
 
 guiPoint_t	idRenderWorldLocal::GuiTrace( qhandle_t entityHandle, const idVec3 start, const idVec3 end ) const {
 	return R_GuiTrace( entityDefs, entityHandle, start, end, false );
@@ -1261,7 +1279,20 @@ guiPoint_t	idRenderWorldLocal::GuiTraceAnyModel( qhandle_t entityHandle, const i
 	return R_GuiTrace( entityDefs, entityHandle, start, end, true );
 }
 
-static guiPoint_t R_GuiTrace( const idList<idRenderEntityLocal*> &entityDefs, qhandle_t entityHandle, const idVec3 &start, const idVec3 &end, bool animatedModels ) {
+/*
+================
+idRenderWorldLocal::GuiTraceMasked
+
+DUDE: Prey's GuiTrace (its game library's render world, prey/RenderWorldPrey.cpp): Doom 3's rule
+(static models), only the GUIs the game marks interactive, and the hit's fraction along the trace.
+================
+*/
+guiPoint_t	idRenderWorldLocal::GuiTraceMasked( qhandle_t entityHandle, const idVec3 start, const idVec3 end, int interactiveMask, float &frac ) const {
+	frac = 1.0f;
+	return R_GuiTrace( entityDefs, entityHandle, start, end, false, interactiveMask, &frac );
+}
+
+static guiPoint_t R_GuiTrace( const idList<idRenderEntityLocal*> &entityDefs, qhandle_t entityHandle, const idVec3 &start, const idVec3 &end, bool animatedModels, int interactiveMask, float *frac ) {
 	localTrace_t	local;
 	idVec3			localStart, localEnd, bestPoint;
 	int				j;
@@ -1315,6 +1346,14 @@ static guiPoint_t R_GuiTrace( const idList<idRenderEntityLocal*> &entityDefs, qh
 		if (!shader->HasGui()) {
 			continue;
 		}
+		// DUDE: Prey - only the GUIs its game marks interactive (interactiveMask -1: all; bit n is the entity's
+		// gui[n], whose material says entityGui n + 1)
+		if ( interactiveMask != -1 ) {
+			const int entityGui = shader->GetEntityGui();
+			if ( entityGui <= 0 || !( interactiveMask & ( 1 << ( entityGui - 1 ) ) ) ) {
+				continue;
+			}
+		}
 
 		local = R_LocalTrace( localStart, localEnd, 0.0f, tri );
 		if ( local.fraction < 1.0 ) {
@@ -1331,6 +1370,9 @@ static guiPoint_t R_GuiTrace( const idList<idRenderEntityLocal*> &entityDefs, qh
 			pt.x = ( cursor * axis[0] ) / ( axisLen[0] * axisLen[0] );
 			pt.y = ( cursor * axis[1] ) / ( axisLen[1] * axisLen[1] );
 			pt.guiId = shader->GetEntityGui();
+			if ( frac != NULL ) {
+				*frac = local.fraction;
+			}
 
 			return pt;
 		}

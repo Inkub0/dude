@@ -2352,6 +2352,8 @@ void idImageManager::Init() {
 	scratchCubeMapImage = ImageFromFunction("_scratchCubeMap", makeNormalizeVectorCubeMap );
 	currentRenderImage = ImageFromFunction("_currentRender", R_RGBA8Image );
 	portalSkyImage = ImageFromFunction( "_portalSky", R_RGBA8Image );	// DUDE: captured by the portal sky subview
+	preyGlowSceneImage = ImageFromFunction( "_preyGlowScene", R_RGBA8Image );	// DUDE: Prey's glow overlay captures
+	preyGlowImage = ImageFromFunction( "_preyGlow", R_RGBA8Image );
 	currentDepthImage = ImageFromFunction( "_currentDepth", R_DepthImage ); // #3877. Allow shaders to access scene depth
 	worldDepthImage = ImageFromFunction( "_worldDepth", R_DepthImage );	// DUDE ReSTIR DI: world-only depth (weapon deferred)
 

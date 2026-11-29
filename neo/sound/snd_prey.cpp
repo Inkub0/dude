@@ -16,6 +16,8 @@ Doom 3 GPL Source Code (see ArbProgram.h for license header)
 
 #include "sound/snd_local.h"
 #include "sound/SoundPrey.h"
+#include "idlib/MapFile.h"
+#include "renderer/RenderWorld.h"
 
 /*
 ===============
@@ -216,4 +218,204 @@ void Snd_PreyVoiceAmplitudeTick( idSoundWorldLocal *world ) {
 	memset( bar, '#', length );
 	bar[length] = '\0';
 	common->Printf( "%5.1f s  %4.2f  %s\n", elapsed * 0.001f, amplitude, bar );
+}
+
+/*
+===============
+Snd_PreyChannelAmplitude, Snd_PreyChannelParms, Snd_PreyModifyChannels
+
+DUDE: Prey's game library's emitter calls (prey/SoundWorldPrey.cpp): one channel's amplitude (its
+lights and jukebox follow a sound), the parms of a playing channel (its entities read their volume),
+and a partial change of them (they set one field, 0 dB included, which ModifySound's overrides skip).
+===============
+*/
+float Snd_PreyChannelAmplitude( idSoundEmitter *emitter, const s_channelType channel ) {
+	idSoundEmitterLocal *local = static_cast<idSoundEmitterLocal *>( emitter );
+	if ( local == NULL || local->removeStatus > REMOVE_STATUS_WAITSAMPLEFINISHED || local->soundWorld == NULL ) {
+		return 0.0f;
+	}
+	if ( idSoundSystemLocal::s_constantAmplitude.GetFloat() >= 0.0f ) {
+		return idSoundSystemLocal::s_constantAmplitude.GetFloat();
+	}
+	return local->soundWorld->FindAmplitude( local, soundSystemLocal.GetCurrent44kHzTime(), NULL, channel, false );
+}
+
+const soundShaderParms_t *Snd_PreyChannelParms( idSoundEmitter *emitter, const idSoundShader *shader, const s_channelType channel ) {
+	idSoundEmitterLocal *local = static_cast<idSoundEmitterLocal *>( emitter );
+	if ( local == NULL ) {
+		return NULL;
+	}
+	for ( int i = 0; i < SOUND_MAX_CHANNELS; i++ ) {
+		const idSoundChannel *chan = &local->channels[i];
+		if ( !chan->triggerState ) {
+			continue;
+		}
+		if ( channel != SCHANNEL_ANY && chan->triggerChannel != channel ) {
+			continue;
+		}
+		if ( shader != NULL && chan->soundShader != shader ) {
+			continue;
+		}
+		return &chan->parms;
+	}
+	return &local->parms;
+}
+
+void Snd_PreyModifyChannels( idSoundEmitter *emitter, const idSoundShader *shader, const s_channelType channel, const soundShaderParms_t &values, int setBits ) {
+	idSoundEmitterLocal *local = static_cast<idSoundEmitterLocal *>( emitter );
+	if ( local == NULL ) {
+		return;
+	}
+	for ( int i = 0; i < SOUND_MAX_CHANNELS; i++ ) {
+		idSoundChannel *chan = &local->channels[i];
+		if ( !chan->triggerState ) {
+			continue;
+		}
+		if ( channel != SCHANNEL_ANY && chan->triggerChannel != channel ) {
+			continue;
+		}
+		if ( shader != NULL && chan->soundShader != shader ) {
+			continue;
+		}
+		if ( setBits & PREY_PARM_MINDISTANCE ) { chan->parms.minDistance = values.minDistance; }
+		if ( setBits & PREY_PARM_MAXDISTANCE ) { chan->parms.maxDistance = values.maxDistance; }
+		if ( setBits & PREY_PARM_VOLUME ) { chan->parms.volume = values.volume; }
+		if ( setBits & PREY_PARM_SHAKES ) { chan->parms.shakes = values.shakes; }
+		if ( setBits & PREY_PARM_FLAGS ) { chan->parms.soundShaderFlags = values.soundShaderFlags; }
+	}
+}
+
+/*
+===============
+Snd_PreySetAreaLocation / Snd_PreyClearAreaLocations / Snd_PreyAreaLocation
+
+DUDE: see SoundPrey.h. Main thread (the game's calls, PlaceListener's reverb choice).
+===============
+*/
+static idStrList preyAreaLocations;
+
+void Snd_PreySetAreaLocation( int area, const char *location ) {
+	if ( area < 0 || location == NULL ) {
+		return;
+	}
+	while ( preyAreaLocations.Num() <= area ) {
+		preyAreaLocations.Append( "" );
+	}
+	preyAreaLocations[area] = location;
+}
+
+void Snd_PreyClearAreaLocations( void ) {
+	preyAreaLocations.Clear();
+}
+
+const char *Snd_PreyAreaLocation( int area ) {
+	if ( area < 0 || area >= preyAreaLocations.Num() || preyAreaLocations[area].Length() == 0 ) {
+		return NULL;
+	}
+	return preyAreaLocations[area].c_str();
+}
+
+/*
+===============
+Snd_PreyRebuildAreaLocations
+
+DUDE: Prey's game registers its locations only when a new map spawns (idGameLocal::
+RegisterLocationsWithSoundWorld after SpreadLocations), so in retail a loaded game played the "default"
+reverb in every room until the next level: a bug that shipped. After a savegame loads, the game adapter
+rebuilds the table as SpreadLocations builds it: each info_location, in spawn order (the level's
+entities, then the appended deathwalk map's), takes the area at its origin unless an earlier one holds
+it, and every area reached from there without crossing a location boundary. The boundaries are the
+portals the map's info_locationSeparator entities close at spawn (idLocationSeparatorEntity: the portal
+a 32 unit box at its origin touches, PS_BLOCK_LOCATION), which a savegame does not restore (the class
+saves nothing), and any portal still blocking PS_BLOCK_LOCATION (vacuum separators restore theirs). The
+location is the entity's name (Human Head left out its location key).
+===============
+*/
+void Snd_PreyRebuildAreaLocations( const idRenderWorld *world, const char *mapName, const char *appendedMapName ) {
+	Snd_PreyClearAreaLocations();
+	if ( world == NULL ) {
+		return;
+	}
+	idRenderWorld *rw = const_cast<idRenderWorld *>( world );
+	const int numAreas = rw->NumAreas();
+	if ( numAreas <= 0 ) {
+		return;
+	}
+
+	idMapFile mapFiles[2];
+	bool parsed[2] = { false, false };
+	const char *files[2] = { mapName, appendedMapName };
+	for ( int f = 0; f < 2; f++ ) {
+		if ( files[f] != NULL && files[f][0] != '\0' ) {
+			idStr path = files[f];
+			path.SetFileExtension( "map" );
+			parsed[f] = mapFiles[f].Parse( path );
+		}
+	}
+
+	// the location boundaries the separators drew at spawn
+	idList<qhandle_t> boundaries;
+	for ( int f = 0; f < 2; f++ ) {
+		for ( int e = 0; parsed[f] && e < mapFiles[f].GetNumEntities(); e++ ) {
+			const idDict &args = mapFiles[f].GetEntity( e )->epairs;
+			if ( !idStr::Icmp( args.GetString( "classname" ), "info_locationSeparator" ) ) {
+				const qhandle_t portal = rw->FindPortal( idBounds( args.GetVector( "origin" ) ).Expand( 16.0f ) );
+				if ( portal != 0 ) {
+					boundaries.AddUnique( portal );
+				}
+			}
+		}
+	}
+
+	idList<int> owner;			// per area: the index into names of its location, -1 none
+	owner.SetNum( numAreas );
+	for ( int i = 0; i < numAreas; i++ ) {
+		owner[i] = -1;
+	}
+	idStrList names;
+	idList<int> queue;
+	idList<bool> seen;
+	seen.SetNum( numAreas );
+	for ( int f = 0; f < 2; f++ ) {
+		for ( int e = 0; parsed[f] && e < mapFiles[f].GetNumEntities(); e++ ) {
+			const idDict &args = mapFiles[f].GetEntity( e )->epairs;
+			if ( idStr::Icmp( args.GetString( "classname" ), "info_location" ) ) {
+				continue;
+			}
+			const int area = rw->PointInArea( args.GetVector( "origin" ) );
+			if ( area < 0 || area >= numAreas || owner[area] >= 0 ) {
+				continue;		// as SpreadLocations: no area, or an earlier location overlaps it
+			}
+			const int index = names.Append( args.GetString( "name" ) );
+			// flood from its area, stopping at the boundaries
+			for ( int i = 0; i < numAreas; i++ ) {
+				seen[i] = false;
+			}
+			queue.SetNum( 0, false );
+			queue.Append( area );
+			seen[area] = true;
+			for ( int q = 0; q < queue.Num(); q++ ) {
+				const int a = queue[q];
+				owner[a] = index;
+				const int numPortals = rw->NumPortalsInArea( a );
+				for ( int p = 0; p < numPortals; p++ ) {
+					const exitPortal_t portal = rw->GetPortal( a, p );
+					if ( ( portal.blockingBits & PS_BLOCK_LOCATION ) || boundaries.FindIndex( portal.portalHandle ) >= 0 ) {
+						continue;
+					}
+					const int next = portal.areas[0] == a ? portal.areas[1] : portal.areas[0];
+					if ( next >= 0 && next < numAreas && !seen[next] ) {
+						seen[next] = true;
+						queue.Append( next );
+					}
+				}
+			}
+		}
+	}
+	for ( int i = 0; i < numAreas; i++ ) {
+		if ( owner[i] >= 0 ) {
+			Snd_PreySetAreaLocation( i, names[owner[i]] );
+		}
+	}
+	common->DPrintf( "reverb: %d locations rebuilt after the load (%d boundaries)\n", names.Num(), boundaries.Num() );
 }

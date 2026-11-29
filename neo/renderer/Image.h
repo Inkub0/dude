@@ -539,6 +539,8 @@ public:
 	idImage *			accumImage;
 	idImage *			currentRenderImage;			// for SS_POST_PROCESS shaders
 	idImage *			portalSkyImage;				// DUDE: the portal sky subview's capture (R_PortalSkyRender)
+	idImage *			preyGlowSceneImage;			// DUDE: Prey's glow overlay: the scene under the glow-only view
+	idImage *			preyGlowImage;				// DUDE: ... and that glow-only view (RB_RHI_PreyGlowOverlay)
 	idImage *			scratchCubeMapImage;
 	idImage *			specularTableImage;			// 1D intensity texture with our specular function
 	idImage *			specular2DTableImage;		// 2D intensity texture with our specular function with variable specularity

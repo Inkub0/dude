@@ -5671,8 +5671,12 @@ static void RB_RHI_ResetRtMovingTrack();		// defined with the moving-light track
 // composite (RB_RHI_ChromaticAberration), so _currentRender stays at the render size all frame
 static rhi::ImageHandle	rhiChromaCompositeCap = 0;
 static int				rhiChromaCapW = 0, rhiChromaCapH = 0;
+// DUDE: Prey's glow overlay (RB_RHI_PreyGlowBegin/End): the reduced 256x256 glow and the blur's ping-pong
+static const int		PREY_GLOW_SIZE = 256;
+static rhi::RenderTargetHandle rhiPreyGlowRT[2] = { 0, 0 };
 
 void RB_RHI_ResetWorldTargets( void ) {
+	rhiPreyGlowRT[0] = rhiPreyGlowRT[1] = 0;							// Prey's glow overlay targets
 	rhiChromaCompositeCap = 0;	rhiChromaCapW = rhiChromaCapH = 0;		// the backend freed the image
 	rhiShadowMap = 0;			rhiShadowMapSize = 0;
 	rhiShadowCube = 0;			rhiShadowCubeSize = 0;	rhiShadowCubeDyn = 0;	rhiShadowCubeDynScale = 1.0f;
@@ -12893,6 +12897,134 @@ void RB_RHI_DepthOfField( rhi::RHI *r, const viewDef_t *viewDef ) {
 	RB_RHI_DrawFullscreen( r, prog, parms, globalImages->currentRenderImage->rhiHandle );
 
 	// direct binds above; forget the tmu cache so later 2D/GUI binds re-issue
+	RB_RHI_ForgetTexBinds();
+}
+
+/*
+===================
+RB_RHI_PreyGlowBegin / RB_RHI_PreyGlowEnd
+
+DUDE: Prey's glow overlay, retail's RB_STD_GlowOverlay: the view's glowStage stages are drawn a
+second time, alone, over black (the stages keep their place in the scene too), and that picture,
+shrunk to 256x256 and blurred once per axis, is added to the scene at r_glowStrength - the yellow
+halo of the rifle scope's glowing monsters, lights and wounds. Retail renders the glow view into a
+256x256 corner of the back buffer; here it is drawn at the view's size, against the scene's own
+depth (its stages test EQUAL, as retail's do after its depth fill), and box-filtered down.
+
+Begin captures the finished scene (end of the forward stage: fog and the post-process surfaces are
+in, the HUD is not) and fills the view with black; RB_RHI_PreyGlowOverlay (RhiBackend.cpp) then
+draws the glow stages; End captures them, puts the scene back and adds the blurred glow. Both
+backends; in an HDR frame the captures are float, and the glow itself is clamped to 1 at each step,
+as retail's 8-bit buffers clamped it.
+===================
+*/
+
+static bool RB_RHI_EnsurePreyGlowTargets( rhi::RHI *r ) {
+	if ( rhiPreyGlowRT[0] && r->GetRenderTargetImage( rhiPreyGlowRT[0] ) == 0 ) {	// lost context (vid_restart)
+		rhiPreyGlowRT[0] = rhiPreyGlowRT[1] = 0;
+	}
+	for ( int i = 0; i < 2; i++ ) {
+		if ( rhiPreyGlowRT[i] == 0 ) {
+			rhiPreyGlowRT[i] = r->CreateRenderTarget( rhi::IF_RGBA8, PREY_GLOW_SIZE, PREY_GLOW_SIZE );
+		}
+		if ( rhiPreyGlowRT[i] == 0 ) {
+			return false;
+		}
+	}
+	return true;
+}
+
+// the capture's NPOT correction (viewport uv -> the POT image), as RB_RHI_DepthOfField computes it
+static void RB_RHI_PreyGlowCaptureCorrection( const idImage *img, int w, int h, rhi::RenderParams &parms ) {
+	parms.screenCorrection[0] = (float)w / ( img->uploadWidth  > 0 ? img->uploadWidth  : w );
+	parms.screenCorrection[1] = (float)h / ( img->uploadHeight > 0 ? img->uploadHeight : h );
+}
+
+bool RB_RHI_PreyGlowBegin( rhi::RHI *r, const viewDef_t *viewDef ) {
+	if ( !RB_RHI_EnsurePreyGlowTargets( r ) ) {
+		return false;
+	}
+	rhi::ShaderHandle prog = r->LoadShader( "preyglow" );
+	if ( !prog ) {
+		return false;
+	}
+	const int w = viewDef->viewport.x2 - viewDef->viewport.x1 + 1;
+	const int h = viewDef->viewport.y2 - viewDef->viewport.y1 + 1;
+	globalImages->preyGlowSceneImage->CopyFramebuffer( viewDef->viewport.x1, viewDef->viewport.y1, w, h, true );
+
+	rhi::RenderParams parms;
+	memset( &parms, 0, sizeof( parms ) );
+	RB_RHI_IdentityMvp( parms.mvpMatrix );
+	parms.localParam0[0] = 0.0f;			// fill
+	RB_RHI_SetViewViewportScissor( r, viewDef, w, h );
+	RB_RHI_BindUnit( 0, globalImages->preyGlowSceneImage );		// unused by the fill; keeps unit 0 valid
+	RB_RHI_DrawFullscreen( r, prog, parms, globalImages->preyGlowSceneImage->rhiHandle );
+	RB_RHI_ForgetTexBinds();
+	return true;
+}
+
+void RB_RHI_PreyGlowEnd( rhi::RHI *r, const viewDef_t *viewDef ) {
+	rhi::ShaderHandle prog = r->LoadShader( "preyglow" );
+	if ( !prog ) {
+		return;
+	}
+	const int w = viewDef->viewport.x2 - viewDef->viewport.x1 + 1;
+	const int h = viewDef->viewport.y2 - viewDef->viewport.y1 + 1;
+	idImage *sceneImg = globalImages->preyGlowSceneImage;
+	idImage *glowImg = globalImages->preyGlowImage;
+
+	// the glow-only view, then the scene back over it
+	glowImg->CopyFramebuffer( viewDef->viewport.x1, viewDef->viewport.y1, w, h, true );
+
+	rhi::RenderParams parms;
+	memset( &parms, 0, sizeof( parms ) );
+	RB_RHI_IdentityMvp( parms.mvpMatrix );
+	parms.localParam0[0] = 1.0f;			// copy
+	RB_RHI_PreyGlowCaptureCorrection( sceneImg, w, h, parms );
+	RB_RHI_SetViewViewportScissor( r, viewDef, w, h );
+	RB_RHI_BindUnit( 0, sceneImg );
+	RB_RHI_DrawFullscreen( r, prog, parms, sceneImg->rhiHandle );
+	RB_RHI_ForgetTexBinds();
+
+	// reduce: the glow view -> 256x256
+	memset( &parms, 0, sizeof( parms ) );
+	RB_RHI_IdentityMvp( parms.mvpMatrix );
+	parms.localParam0[0] = 2.0f;
+	parms.localParam1[0] = (float)w / PREY_GLOW_SIZE;
+	parms.localParam1[1] = (float)h / PREY_GLOW_SIZE;
+	parms.windowCoord[0] = 1.0f / w;
+	parms.windowCoord[1] = 1.0f / h;
+	RB_RHI_PreyGlowCaptureCorrection( glowImg, w, h, parms );
+	r->BeginTargetPass( rhiPreyGlowRT[0], NULL );
+	RB_RHI_BindUnit( 0, glowImg );
+	RB_RHI_DrawFullscreen( r, prog, parms, glowImg->rhiHandle );
+	r->EndPass();
+	RB_RHI_ForgetTexBinds();
+
+	// blur: across [0] -> [1], then down [1] -> [0]
+	const int steps = idMath::ClampInt( 0, 256, r_glowSteps.GetInteger() );
+	for ( int pass = 0; pass < 2; pass++ ) {
+		memset( &parms, 0, sizeof( parms ) );
+		RB_RHI_IdentityMvp( parms.mvpMatrix );
+		parms.localParam0[0] = 3.0f;
+		parms.localParam0[1] = (float)steps;
+		parms.localParam0[2] = idMath::ClampFloat( 0.0f, 4.0f, r_glowAlpha.GetFloat() );
+		parms.localParam0[3] = idMath::ClampFloat( 0.0f, 4.0f, r_glowAlphaChange.GetFloat() );
+		parms.localParam1[0] = pass == 0 ? 1.0f / PREY_GLOW_SIZE : 0.0f;
+		parms.localParam1[1] = pass == 0 ? 0.0f : 1.0f / PREY_GLOW_SIZE;
+		r->BeginTargetPass( rhiPreyGlowRT[1 - pass], NULL );
+		RB_RHI_DrawFullscreen( r, prog, parms, r->GetRenderTargetImage( rhiPreyGlowRT[pass] ) );
+		r->EndPass();
+	}
+
+	// add it to the scene
+	memset( &parms, 0, sizeof( parms ) );
+	RB_RHI_IdentityMvp( parms.mvpMatrix );
+	parms.localParam0[0] = 4.0f;
+	parms.localParam1[2] = idMath::ClampFloat( 0.0f, 4.0f, r_glowStrength.GetFloat() );
+	RB_RHI_SetViewViewportScissor( r, viewDef, w, h );
+	RB_RHI_DrawFullscreen( r, prog, parms, r->GetRenderTargetImage( rhiPreyGlowRT[0] ),
+	                       GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE );
 	RB_RHI_ForgetTexBinds();
 }
 

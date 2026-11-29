@@ -256,7 +256,7 @@ idCVar r_materialOverride( "r_materialOverride", "", CVAR_RENDERER, "overrides a
 idCVar r_debugRenderToTexture( "r_debugRenderToTexture", "0", CVAR_RENDERER | CVAR_INTEGER, "" );
 
 // DG: let users disable the "scale menus to 4:3" hack
-idCVar r_scaleMenusTo43( "r_scaleMenusTo43", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "Scale menus, fullscreen videos and PDA to 4:3 aspect ratio" );
+idCVar r_scaleMenusTo43( "r_scaleMenusTo43", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "4:3 fixes for widescreen mode: menus, fullscreen videos and the PDA keep their 4:3 shape, and so do Prey's weapon overlays (the rifle's zoom) instead of being stretched to the screen" );
 // DG: the fscking patent has finally expired
 idCVar r_useCarmacksReverse( "r_useCarmacksReverse", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "Use Z-Fail (Carmack's Reverse) when rendering shadows" );
 idCVar r_useStencilOpSeparate( "r_useStencilOpSeparate", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "Use glStencilOpSeparate() (if available) when rendering shadows" );
@@ -878,6 +878,12 @@ float R_DecalSheenScale( const idMaterial *material ) {
 // With this on they are scaled by the light already on the wall instead, so they show only where
 // the wall is lit. A fix for an oversight in the material, so it is on by default and on every preset
 // except Potato, the faithful floor; 0 = as authored.
+// DUDE: Prey's glow overlay (RB_RHI_PreyGlowOverlay), retail's cvars, names, defaults and flags
+idCVar r_skipGlowOverlay( "r_skipGlowOverlay", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "Prey (2006): skip the glow overlay, the blurred halo around glowStage stages (glowing monsters in the rifle scope, lights, wounds); retail's own option" );
+idCVar r_glowAlpha( "r_glowAlpha", "0.55", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "Prey (2006) glow overlay: the first blur tap's alpha (a tap adds alpha * alpha of the glow)", 0.0f, 4.0f );
+idCVar r_glowAlphaChange( "r_glowAlphaChange", "0.85", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "Prey (2006) glow overlay: each further blur tap's alpha, times this", 0.0f, 4.0f );
+idCVar r_glowSteps( "r_glowSteps", "8", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "Prey (2006) glow overlay: blur taps per axis, one 256th of the view apart", 0.0f, 256.0f );
+idCVar r_glowStrength( "r_glowStrength", "0.5", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "Prey (2006) glow overlay: how much of the blurred glow is added to the scene", 0.0f, 4.0f );
 idCVar r_preyLitFoliage( "r_preyLitFoliage", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "Prey (2006): its unlit, hand-tinted bushes (models/mapobjects/lota/shrub and the deathwalk twin: one alpha-blended stage, each bush's _color standing in for its light, no shadows) drawn as lit cutouts instead: every light and shadow reaches them, they cast shadows through their blades, and their tint keeps its hue but not the baked darkness. 0 = as authored (retail). Non-vanilla, opengl3/Vulkan; takes effect at once (the two materials are re-parsed and the world's interactions rebuilt)" );
 idCVar r_decalLitHighlights( "r_decalLitHighlights", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "decals' painted-on highlights (an additive \"_add\" texture over a darkening decal, e.g. Quake 4's bullet holes) are scaled by the light on the wall, so they no longer glow in the dark; real glows (embers, sparks, burns, symbols) are untouched (non-vanilla, opengl3/Vulkan only; 0 = as authored, the Potato preset's value)" );
 
@@ -3604,6 +3610,8 @@ idRenderSystemLocal::Clear
 void idRenderSystemLocal::Clear( void ) {
 	registered = false;
 	specialEffects = 0;
+	scopeView = false;
+	shuttleView = false;
 	memset( specialEffectParms, 0, sizeof( specialEffectParms ) );
 	frameCount = 0;
 	viewCount = 0;

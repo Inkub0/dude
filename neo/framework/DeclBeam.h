@@ -41,12 +41,14 @@ typedef enum {
 	BEAMCMD_SPLINE_ADD_SIN_TIME_SCALED,		// SplineAddSinTimeScaled <node> ( offset ) ( phase )
 	BEAMCMD_CONVERT_SPLINE_TO_NODES,		// ConvertSplineToNodes
 	BEAMCMD_NODE_LINEAR_TO_TARGET,			// NodeLinearToTarget
-	BEAMCMD_NODE_ELECTRIC					// NodeElectric ( offset )
+	BEAMCMD_NODE_ELECTRIC,					// NodeElectric ( offset )
+	BEAMCMD_SPLINE_ADD_SIN					// SplineAddSin <node> ( offset ) ( phase ): the sine at a fixed phase
+											// (Prey's game has it; no retail beam uses it)
 } beamCommandType_t;
 
 typedef struct {
 	beamCommandType_t	type;
-	int					node;
+	int					index;			// the spline control or node it acts on
 	idVec3				offset;
 	idVec3				phase;
 } beamCommand_t;

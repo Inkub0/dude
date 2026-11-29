@@ -42,6 +42,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "framework/LoadTiming.h"
 #include "framework/Session_local.h"
 #include "sound/SoundPrey.h"
+#include "prey/GameLoaderPrey.h"
 
 // DUDE: load-phase sub-timers (LoadTiming.h); reset at the top of ExecuteMapChange
 loadTiming_t loadTiming;
@@ -2271,6 +2272,37 @@ void idSessionLocal::ExecuteMapChange( bool noFadeWipe ) {
 	cmdDemoClassicTics = -1;
 	mapClassicTics = Com_LatchGameTicRate( wantClassicTics, idAsyncNetwork::IsActive() );
 
+	// DUDE: Prey's deathwalk (DEATHWALK_AUTOLOAD, docs/prey-port.md 3.10 P5.5). Retail's session put
+	// "shouldappendlevel" and "deathwalkmap" in the server info from the level's mapDef ("deathwalkmap"
+	// "maps/game/deathwalk1", or "none"); the game then appends the spirit world's collision and
+	// entities, and the render world gets its .proc here. Only when its .map and .proc exist: the game
+	// would otherwise find no "dw_worldMap" to link.
+	idStr appendMap;
+	if ( GameTitle::Get().title == GAME_TITLE_PREY ) {
+		idStr defName = mapString;
+		defName.StripFileExtension();
+		const idDeclEntityDef *mapDef = FindMapDef( defName );
+		if ( mapDef != NULL ) {
+			appendMap = mapDef->dict.GetString( "deathwalkmap", "none" );
+			appendMap.StripFileExtension();
+			if ( appendMap.Length() && appendMap.Icmp( "none" ) ) {
+				if ( fileSystem->ReadFile( appendMap + ".map", NULL ) <= 0 || fileSystem->ReadFile( appendMap + "." PROC_FILE_EXT, NULL ) <= 0 ) {
+					common->Warning( "%s: deathwalk map %s not found, the level loads without it", mapString.c_str(), appendMap.c_str() );
+					appendMap.Clear();
+				}
+			} else {
+				appendMap.Clear();
+			}
+		}
+		mapSpawnData.serverInfo.SetBool( "shouldappendlevel", appendMap.Length() > 0 );
+		if ( appendMap.Length() ) {
+			mapSpawnData.serverInfo.Set( "deathwalkmap", appendMap );
+		} else {
+			mapSpawnData.serverInfo.Delete( "deathwalkmap" );
+		}
+	}
+	rw->SetAppendedMap( appendMap );
+
 	// let the renderSystem load all the geometry
 	if ( !rw->InitFromMap( fullMapName ) ) {
 		common->Error( "couldn't load %s", fullMapName.c_str() );
@@ -2672,6 +2704,15 @@ bool idSessionLocal::SaveGame( const char *saveName, bool autosave, const char* 
 	if ( game->GetPersistentPlayerInfo( 0 ).GetInt( "health" ) <= 0 ) {
 		MessageBox( MSG_OK, common->GetLanguageDict()->GetString ( "#str_04311" ), common->GetLanguageDict()->GetString ( "#str_04312" ), true );
 		common->Printf( "You must be alive to save the game\n" );
+		return false;
+	}
+
+	// DUDE: Prey - nor while deathwalking, as retail's session asked the game ("Check if we're
+	// deathwalking for game saves"): the game saves none of the place to return to (hhPlayer's
+	// deathwalkLast*), so a deathwalk save came back with garbage and crashed on return
+	if ( GameTitle::Get().title == GAME_TITLE_PREY && GamePrey_PlayerIsDeathwalking() ) {
+		MessageBox( MSG_OK, common->GetLanguageDict()->GetString ( "#str_04311" ), common->GetLanguageDict()->GetString ( "#str_04312" ), true );
+		common->Printf( "You must be alive to save the game (deathwalking)\n" );
 		return false;
 	}
 

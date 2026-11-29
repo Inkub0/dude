@@ -5,7 +5,8 @@ profile + boot, section 3.1) and P2 (decls and materials, sections 3.2-3.7) done
 commit on local master (`a5028288` P1, with the first decl fixes its map runs needed; P2 on top).
 User checks: Prey on GL3 and Vulkan to the menu and into `roadhouse` under the null game ("all
 good"); Doom 3 and Quake 4 smoke runs after P1; `lintDecls` over Prey with only the listed retail
-quirks left (3.7). Next: P3 (world and renderer).** This document mirrors [quake4-port.md](quake4-port.md): measured facts
+quirks left (3.7). P3 (world and renderer, 3.8) and P4 (GUI and sound, 3.9) done 2026-11-25 and 2026-11-26,
+one squashed commit each (`842ddcda`, `f687be13`). P5 (the game library, 3.10) started 2026-11-26.** This document mirrors [quake4-port.md](quake4-port.md): measured facts
 first, then the architecture, the phases with their gates, and the decisions.
 
 Sources measured:
@@ -251,8 +252,8 @@ over all 5,858 Prey materials with `tools/quake4/q4_material_census.py`. Prey ti
   material pairs level N with fallback N, never two fallback levels; 20 materials have level
   stages only, e.g. `fodder_frozen`, so those extra effects are missing until P9).
   `scopeView`, `shuttleView`, `spiritWalk` stages dropped (views the game library brings, P3/P5);
-  `notScopeView`, `notSpiritWalk` kept. `glowStage` stages draw as ordinary stages (no glow
-  overlay yet). `highres`, `specularExp`, `fragmentParm`, `skipClip`, `lightWholeMesh`,
+  `notScopeView`, `notSpiritWalk` kept. `glowStage` stages draw as ordinary stages and again into the
+  glow overlay (P5.5, `RB_RHI_PreyGlowOverlay`). `highres`, `specularExp`, `fragmentParm`, `skipClip`, `lightWholeMesh`,
   `hunterClip`, `detail`: parsed past, reported once (`skyboxPortal` drawn since P3 step 2,
   `directPortal` since step 7).
 - **Any other unknown keyword, every title**: cvar `decl_skipUnknown` (user, 2026-11-21:
@@ -738,6 +739,26 @@ Prey's defs give it, sets the order:
        the triangles facing away and culls the surface only when none faces the eye, so the view is drawn at steep
        angles as well. Fidelity note (an improvement over the likely retail black, chosen by the user); Doom 3
        mirrors keep their rule.
+     - **Changed 2026-11-27, a portal draws as its opening** (user, P5.5 `feedingtowerb`: from a grazing angle on
+       the opening's side "I start seeing the back of the portal lining, which should NOT act like a portal but
+       simply be 100% transparent and show the geometry behind. The small visible inner lining of the portal
+       however, should keep working as a portal"; from behind and beside, the same lining drew black or as a
+       portal). Both portal meshes are recesses of inward-facing walls behind the opening (the small portals 16
+       units deep, the glow portal's inner warp a 20 unit funnel), so the eye could see the lining's far walls
+       from outside the opening's outline. The view is a screen-space picture, so the lining's shape only decides
+       which pixels show it: `tr_deform.cpp` `R_PreyPortalCapDeform` draws a `directPortal` surface as its opening,
+       a fan across its rim (the vertices at its front, ordered round their centre), facing the front. Exactly
+       the pixels seen through the opening show the view; the lining's back is transparent; from behind the cap
+       faces away and nothing draws. Checked offline: every portal ASE's rim is its 4 front corners over its whole
+       outline (the flat `bio_ring` and `deathWalkPortal` stay the same quad), and the glow portal's inner warp has
+       a 17 vertex rim, flat and over its whole outline, in the bind pose and all 97 frames of `idle`. Three
+       earlier tries that day (hiding the surface behind the gate, beside the ring, behind the opening plane)
+       are reverted. Fidelity note: retail drew the lining (6.1 "Game portals").
+       User check: good, except (1) no ring from behind: retail's ring and mist materials are single-sided (the
+       ring's `twosided` is commented out in `portals.mtr`), so retail most likely showed none either; left as is;
+       (2) a dotted fade where the ring, swirl and mist overlap the opening: they lie on the front plane and the
+       cap sat 0.1 units behind (the inner warp's rim), so they fought it for depth (the funnel had been 20 units
+       deeper). The cap now sits a unit behind the rim, its outline unchanged.
 8. **Beams** (`hhBeamSystem` 47): a beam render model from `idDeclBeam`.
    - **Survey** (2026-11-23, the 25 maps): 342 `hhBeamSystem` entities (the 47 above counted something else), 90 on
      at spawn in 10 maps (`keeperfortress` 28, `spindleb` 11, `shuttleb` 11, `biolabsa` 10, `spindlea` 8, ...; 22
@@ -1301,6 +1322,318 @@ the sound features verified by console tests.
       DUDE's renderer has its own settings (decision 3 keeps the `shaderFallback` stages).
     - `gui_filter_pb` 0 (multiplayer browser: PunkBuster filter), P9.
 
+### 3.10 P5 plan: game library (started 2026-11-26)
+
+P4 closed 2026-11-26 (master `f687be13`). P5 builds Prey's game library from the SDK the way Quake 4's was built
+([quake4-port.md](quake4-port.md) 5.6, its Q5): the pristine SDK in a repository of its own, DUDE's headers only, a
+measured compile-error inventory, then the idlib layer, the engine interfaces, the loader and the first level.
+DUDE side on `feat/prey-p5-game`.
+
+**What differs from Quake 4.** Prey's game is id's Doom 3 game code with Human Head's changes (`src/game`, 137 files)
+plus Human Head's own classes (`src/Prey`, 329 files), written against a pre-1.3 Doom 3 engine (`GAME_API_VERSION`
+7). Most of what it asks of the engine is therefore Doom 3's interface, which DUDE already is; Quake 4 reshaped far
+more (sounds by world id, collision models as objects, effects). Prey's additions are the ones section 1.2 lists, and
+P2-P4 built most of their engine side (deforms, beams, game portals, spirit visibility, sound flags, subtitles,
+ducking, the spirit-walk effect): P5 hands them to the game. The retail data should run on the SDK's game: openPR06's
+script audit (`docs/dev/retail-script-parity.md`) found all 1,028 events and 259 per-class event tables of retail
+`gamex86.dll` in the SDK's game code, by name, argument format and return type.
+
+**Repository** (decision 2): `~/dude-prey-game`, local git (published as `dude-prey` when the user decides):
+- `4a5ecf3` the SDK as released 2006-10-13 (code.idtech.space `b96d945`; the ReadMe's "pure 1.02 code"), line
+  endings normalised and nothing else changed (all 649 files checked against the original with CRs stripped), the
+  EULA and ReadMe byte for byte, `examples/` left out;
+- `bf2178a` Linux include paths: `src/idLib` becomes `src/idlib` (the name 236 sources include it by), 94 includes
+  in 22 files spelled in their file's case, and two includes Visual C++ found through the including file's folder;
+- `3825a6a` CMake (the 231 sources of Human Head's `2005game.vcproj`, its Windows spellings resolved regardless of
+  case; `HUMANHEAD` and `_D3SDK` as its Release build; DUDE's flags and idlib; output `prey.so`, the library the
+  Prey title loads) and `src/idlib/precompiled.h` as an adapter to DUDE's headers (DUDE's idlib, engine interfaces
+  and `framework/Game.h`, then Human Head's profiler macros, compiled out as in retail, and Human Head's idlib
+  additions); the three engine headers game code includes directly forward to DUDE's;
+- `6535d1a` README: licence, layout, building, provenance;
+- `cb8937c` and `10a3254`: P5.2's game-repository half (below).
+
+DUDE: `tools/prey/build-preygame.sh [--inventory]`, Quake 4's script for Prey (`PREYGAME_DIR`, default
+`~/dude-prey-game`; `prey.so` built with `base.so`'s flags; `prey.buildinfo`). The inventory is
+`tools/quake4/q4game_inventory.py`, which knows no title.
+
+**Steps and gates** (Quake 4's, renumbered):
+
+0. **P5.0 dhewm3 ABI.** `tools/check_dhewm3_abi.py`: 0 breaks on 2026-11-26 (P1-P4 only appended: virtuals at the
+   end of `idCommon`, `idDeclManager`, `idRenderWorld`, `idSoundWorld`, `idSoundEmitter` and others). Gate: 0 after
+   every P5 step.
+1. **P5.1 build skeleton** (done 2026-11-26): the repository and the script above. First inventory: 231 of 231
+   sources fail, 1,000 distinct errors (errors early in `Game_local.h` hide the ones after them; Quake 4's count
+   rose before it fell). By work package (each error counted once, in the package it reads as):
+
+   | Work package | Distinct errors | Largest items |
+   |---|---|---|
+   | **Human Head idlib layer** (P5.2) | 393 | `idBitMsg::ReadBool` / `WriteBool` 193, `ReadVec3` / `WriteVec3` 16, `PreyStack` and `prey_interpolate.h` templates that only Visual C++ accepts (two-phase lookup) 59, `TRUE` / `FALSE` / `BOOL` / `DWORD` 84, `idMsgQueue`, `idVec3::hhToMat3` / `DirectionMask`, `MASK_POSX`... |
+   | **Renderer interface** (P5.3) | 171 | render entity fields `beamNodes` / `declBeam` / `onlyVisibleInSpirit` / `onlyInvisibleInSpirit` / `lowSkippable` / `eyeDistance`, `renderLight_t::lowSkippable`, `renderView_t::viewSpiritEntities`; `DEFORMTYPE_*` 36, `SHADERPARM_ANY_DEFORM*` / `SHADERPARM_MISC` 41; `hhBeamNodes_t`, `MAX_BEAM_NODES`, `BEAMCMD_*`; `SetScopeView` / `SetShuttleView` / `IsScopeView`; game portals (`IsGamePortal`, `NumGamePortalsInArea`, `GetSoundPortal`); `GuiTrace` with `guiPoint_t::frac`; `IntersectBounds`; `FindBeam` |
+   | **Game interface** (P5.3) | 114 | the engine-facing half of Prey's `game/Game.h` (`SCRIPT_DEFAULT*`, `GAME_PLAYERDEFNAME*`, `USERCMD_ONE_OVER_HZ`, `BUTTON_ATTACK_ALT`, `idGameEdit::ANIM_GetAnimFromArgs`, `MemInfo_t::animAssetsTotal`) and its cascades (`gameLocal` 40) |
+   | **Content bits and surface types** (P5.3) | 92 | Prey's `CONTENTS_*` from bit 16 (`SHOOTABLE` 25, `FORCEFIELD` 17, `GAME_PORTAL` 8, ...), `SURFTYPE_WALLWALK` / `FORCEFIELD` / `PIPE`, `NUM_SURFACE_TYPES`, `idCollisionModelManager::ContentsName` |
+   | **Common, decls, files, GUIs, sys** (P5.3) | 68 | `idDeclManager::Set/GetInsideLevelLoad`, `idFXSingleAction::useAxis` / `dir` and `fxAxis` (Prey's FX decl fields), `MaterialKeyForBinding`, `FixupKeyTranslations`, `SetGameSensitivityFactor`, `OpenExplicitFileAppend`, `idUserInterface::CallStartup` / `Translate`, the Logitech G15 keyboard display (`idSys::LGLCD_*`, stubs), Human Head's build switches (`GERMAN_VERSION`, `ID_VERSIONTAG`, `CD_BASEDIR`) |
+   | **Visual C++ leniency** (game patches) | 59 | a temporary bound to a non-const reference 30, extra qualification 8, ambiguous conversions 5, protected access, narrowing |
+   | **64-bit casts** (dhewm3's x86_64 fixes) | 44 | pointer to `int` in the event system (`gamesys/Class.h`), `AAS_routing`, `prey_script_thread` |
+   | **Sound interface** (P5.3) | 27 | `soundShaderParms_t` subtitle and profanity fields, `SSF_VOICEAMPLITUDE`, `SOUNDCLASS_NORMAL`, `RegisterLocation` / `ClearAreaLocations`, `GetSoundParms`, `CurrentAmplitude`'s Prey form, `idSoundShader::GetVolume`, `hhSoundShaderParmsModifier` |
+   | **x86 inline assembly** | 6 | `Pvs.cpp`'s stack-overflow trap, compiled only when `GOLD` is 0 (Human Head's development builds); with Human Head's build switches it drops out |
+   | Other / cascades | 26 | incomplete types and parse errors behind the above |
+
+   Three game methods hide DUDE virtuals instead of overriding them (they would compile and never be called): Prey's
+   `ServerClientConnect( int )` (no GUID), `ClientPrediction( int, const usercmd_t * )` (no `lastPredictFrame`) and
+   `GetBestGameType` returning an `idStr`: API 7's signatures, for the Prey game interface to take as they are.
+2. **P5.2 Human Head idlib layer.** Split as Quake 4's Raven layer was: Human Head's methods on id's classes
+   (`idBitMsg` bool and vector calls, `idVec3` helpers, ...) go into DUDE's idlib, non-virtual and without data so
+   the ABI check stays at 0, checked bit-identical against Human Head's own implementations with a scratch harness
+   that is not committed; Human Head's own types (`hhSinOscillator`, `PreyStack`, the interpolators, `CRC8` /
+   `CRC16` / `Honeyman`) and build switches (`licensee.h`: `GOLD`, `GERMAN_VERSION`, ...) stay in the game
+   repository as Human Head wrote them, with the template fixes standard C++ needs. Gate: no idlib error left.
+   **Done 2026-11-26: 1,000 -> 587 distinct errors, none in idlib code; the ABI check at 0 breaks.**
+   - DUDE's idlib, written for DUDE with Human Head's code read for what it does: `idBitMsg::WriteBool` /
+     `ReadBool` (one bit), `WriteVec3` / `ReadVec3` and `WriteMat3` / `ReadMat3` (the floats in order, rows of a
+     matrix; read one statement per float, since argument order is unspecified), `idVec3::hhToMat3` (forward, left
+     and up from `NormalVectors`), `DirectionMask` (two bits per axis, negative then positive) and the static
+     `FromDirectionMask`. Human Head's `idVec3( int directionMask )` constructor is not taken: a constructor from
+     `int` would also accept a float (`idVec3( 1.0f )` would become a mask), so its one caller in the game
+     (`game_shuttle.cpp`, the shuttle's thruster directions) names `FromDirectionMask`. A scratch harness (DUDE's
+     new code against Human Head's, not committed) checked 2,696,667 cases with 0 differences: `DirectionMask` on
+     1,000,000 vectors including zeros, signed zero, infinities and NaN; every mask from -4096 to 4096 through
+     `FromDirectionMask`, and the round trip of the 27 axis directions; `hhToMat3` on 1,000,000 directions,
+     bit for bit; 20,000 random messages of bools, bits, vectors and matrices written byte-identical both ways and
+     read back the same, including a bool read past the end (both true).
+   - Game repository (`cb8937c`): Human Head's retail build switches in `precompiled.h` (`GOLD` 1,
+     `GERMAN_VERSION` 0, game portals pass PVS and sound, the deathwalk map loads with every level, the in-game
+     entity inspector on; `INGAME_PROFILER_ENABLED` 0, the one difference from retail, because the profiler is an
+     object of Prey's engine; it only profiles), Windows' `BOOL`, `DWORD` (32 bits) and `TRUE` / `FALSE`;
+     `hhStack` in standard C++ (`this->`, its top through `operator[]`, since DUDE's `idList` keeps its storage
+     private); `hhSinOscillator::SetMaxValue` wrote a misspelled member, a function nothing calls.
+   - Game repository (`10a3254`): `src/idlib/PreyIdlib.h` / `.cpp` with what Human Head's idlib gave only the
+     game, as Human Head wrote it: the direction-mask macros, `FLOAT_IS_INVALID` (on DUDE's 32-bit-safe
+     `FLOAT_IS_*`), and its copy of id's network message queue `idMsgQueue` with its `WriteToMsg` / `ReadFromMsg`
+     / `GetDirect`; and `AI_pathing.cpp`'s queue offset as `offsetof`, dhewm3's x86_64 fix of the same id code.
+3. **P5.3 Prey game interface.** As Quake 4's `neo/quake4/`: where Prey asks a shared interface for more, appended
+   virtuals and enum values; where Prey reshaped a type, a Prey version under a name of its own in `neo/prey/`
+   (`renderEntityPrey_t`, `renderViewPrey_t`, `soundShaderParmsPrey_t`, `idGamePrey` with API 7's signatures, ...),
+   converted to the engine's structs by the facade, with a header only the game library includes mapping Human
+   Head's names onto them, so a Doom 3 struct handed where a Prey one is expected is a compile error. The content
+   bits and surface types as Prey numbers them (P3 step 9 reads them engine-side already), the deform enum and the
+   `SHADERPARM_*` names Prey's deforms read. 64-bit: dhewm3's x86_64 fixes of the same id event and script code,
+   hunk by hunk as for Quake 4, then openPR06's audit's two checks (each event callback's C++ parameters against its
+   format string, and `LOCALSTACK_SIZE` for 64-bit slots). Gate: `prey.so` compiles and links; Doom 3, RoE and
+   Quake 4 smoke runs by the user; the ABI check at 0.
+   **As built (2026-11-26): every game source compiles against DUDE's headers (inventory 587 -> 0), and `prey.so`
+   links (debug build 47 MB): its undefined symbols are libc, libm and pthread only, `GetGameAPI` its one export.
+   The ABI check at 0 breaks. **Gate passed 2026-11-26**: the user's Doom 3, RoE and Quake 4 smoke runs on this
+   build ("all three fine").** Linking took two more steps: `idDeclSkin::RemapShaderBySkin` inline in its header (the game
+   calls it; a game library cannot link the engine's functions, as Quake 4's `idDeclTable::TableLookup`), and
+   Human Head's `prey_math.cpp` (its `hhMath` helpers) built with the game.
+   - DUDE (`f0a1208f`): `neo/prey/GamePrey.h` (`idGamePrey`, Doom 3's API 7 with Human Head's changes; the
+     engine-facing half of Prey's `Game.h`; `refSoundPrey_t`; Prey's buttons: `BUTTON_ATTACK_ALT` is bit 3, which
+     moves scores and mouse look up a bit; surface types past Doom 3's first eight; the FX orientation names),
+     `RenderWorldPrey.h` (render entity / light / view / GUI point / model trace with Prey's fields and 13 shader
+     parms, `idRenderWorldPrey` with game portals and sound areas, inline conversions to the engine's types for the
+     engine calls the game makes directly), `SoundWorldPrey.h` (sound parms with the subtitle line and profanity
+     mute, the parms modifier, emitters and worlds, Prey's flag numbering and its conversion to the engine's bits
+     17-20), `GameNamesPrey.h` (the game's names for all of it, Prey's content bits onto the engine's
+     `PREY_CONTENTS_*`, and the beam commands onto the engine beam decl's). Prey's `PS_BLOCK_SOUND` is bit 8, the
+     bit the engine already floods for Quake 4's gravity zones. Appended engine calls (implemented): decl manager
+     `Set/GetInsideLevelLoad` (the manager's own flag), `FindBeam`; collision `ContentsName`,
+     `WillUseAlreadyLoadedCollisionMap`, `AppendMap` (the deathwalk append: warns once, not built yet, P5.5); render
+     system scope and shuttle views (recorded; the material stages limited to them come with P5.5) and
+     `LogViewRender` (none); render model `IntersectBounds` (liquids) and `SetGameUpdatedModel` (no-op); common
+     `FixupKeyTranslations`, `MaterialKeyForBinding` (HUD tip key pictures, 6.1), `SetGameSensitivityFactor` (the
+     rifle zoom's look factor, in the user command generator on mouse and stick; 1 unless Prey's game sets it);
+     GUIs `CallStartup`, `Translate` (not drawn yet), `GetMouseState`, `Set/DebuggerInteractive`; file system
+     `OpenExplicitFileAppend`. Non-virtual: the Logitech G15 keyboard display calls on `idSys` (no-ops),
+     `idSoundShader::GetVolume` and Prey's form of `GetParms`. Decl data: `idDeclFX::preyActions` (each action's
+     `useAxis`, by name or number, and its `axis` vector, appended to the engine-allocated decl and listed in the
+     ABI checker's appendable records), `idDeclBeam`'s command field named `index` and the `SplineAddSin` keyword
+     (no retail beam uses it; the game has a case for it).
+   - Game repository (`4c1103c`, `93f23b3`, `e1b6537`): `game/Game.h` split, as Quake 4's; `idEntityPtr`'s
+     definitions below `gameLocal` and `gameError` for the script header (dhewm3's fix); the engine's model and
+     particle calls with the engine's own entity and view; FX orientation and beam commands through the engine
+     decls; dhewm3's eight x86_64 commits of the same id code, hunk by hunk (the ones Human Head's edits moved placed
+     by hand), script slots `intptr_t` and the local stack doubled (openPR06's second check); pointers carried
+     whole through an anim event's argument; the Visual C++ leniencies, each keeping retail's behaviour (const
+     reference parameters, event tables, NULL event arguments as 0, null tests, `Max`). Retail quirks kept as
+     retail built them (6.1): three float assignments to vectors that Human Head's `idVec3( int directionMask )`
+     turned into direction masks, the debris spawner's blood directions, the rocket launcher's broadcast.
+   - Not yet checked: openPR06's first check (each event callback's C++ parameters against its format string) is
+     the P5.4 load's job, where the engine can list them.
+4. **P5.4 load.** `run-prey.sh` starts `prey.so` instead of the null game: `GetGameAPI`, `Init`, the main menu with
+   the game's cvars (the 20 game-library settings of 3.9's gate list resolve), a clean quit. Gate: boot and quit on
+   both backends, no new warnings.
+   **Built and first run 2026-11-26.** First boot: `prey.so` loaded, 1,028 event definitions (retail's count) and
+   366 classes, then the script compile stopped at `map_roadhouse.script` line 1796 (`float waterPosLowest =
+   waterPos_z`): dhewm3's x86_64 fix types a vector's components "vector float", which the compiler's initializer
+   check compared with `float` by pointer; fixed in the game repository (`c9d0a49`; dhewm3's own compiler has the same
+   comparison, never hit by Doom 3's scripts). Second boot (Vulkan): the main menu (user), every script compiled
+   (2,987 functions, 92,650 statements), a clean quit; the 20 game-library settings of 3.9's list resolve, and the
+   11 warnings left are retail's engine options DUDE replaces (3.9). Cosmetic: the compile line prints "-nan ms".
+   GL3: the same (user). **P5.4 gate passed 2026-11-26.**
+   - `neo/prey/GamePrey.cpp`: `GamePrey_Load` hands the library `gameImportPrey_t` (the engine's systems; its sound
+     system is the engine's, the game only mutes it) and installs adapters as the engine's `game` / `gameEdit`:
+     `idGame` onto `idGamePrey` (Prey faces of the session's render and sound worlds; connect without a GUID,
+     prediction without the last-frame flag, the best game type copied out; no main-menu hook or map loading GUI
+     query, which API 7 lacks) and a subclass of `idGameEdit` onto `idGameEditPrey` (the engine defines
+     `idGameEdit`'s own bodies once, for Quake 4). `LoadGameDLL` takes this path for the Prey title unless the null
+     game is asked for; `UnloadGameDLL` frees the faces.
+   - `neo/prey/RenderWorldPrey.cpp`: entities keep the game's own description; the engine gets a converted copy
+     (emitter, beam nodes packed for `SetPreyBeamNodes`), deferred callbacks go through a trampoline that converts
+     the view, lights are kept as the game gave them, traces hand back the game's own entity. GUI traces take the
+     game's interactive mask and report the hit's fraction (`idRenderWorldLocal::GuiTraceMasked`, Doom 3's rule
+     otherwise). Not yet: spirit visibility (an `onlyVisibleInSpirit` entity is drawn in no view, as outside spirit
+     walk), game portals and the sound areas through them (none reported; the ordinary portal graph), lowSkippable,
+     eyeDistance, render demos - P5.5.
+   - `neo/prey/SoundWorldPrey.cpp`: emitter faces per engine emitter index; Prey's flags moved to the engine's
+     bits 17-20; the parms modifier sets the playing channels' fields, 0 dB included (`Snd_PreyModifyChannels`), a
+     channel's parms and amplitude are read from the engine's (`snd_prey.cpp`). Not yet: area locations
+     (RegisterLocation), the local reference sound.
+   - User commands: `_attackalt` (Prey's MOUSE2 binding) is a button; under the Prey title the generator sets Prey's
+     bit layout (alt attack bit 3, scores 4, mouse look 5).
+   - `run-prey.sh` starts `prey.so` when it is next to the binary (`PREY_NULLGAME=1` or no library: the null game;
+     the capture and smoke scripts ask for it); the missing-library message names the build script.
+   - openPR06's first check: `tools/prey/check_event_callbacks.py` reads the game sources and compares each event
+     handler's C++ parameters with its event's format (a float travels in another register than an int on x86-64).
+     1,621 handlers; the three it found are the three openPR06 reported, none used by retail data, fixed in the game
+     repository (`c2035c1`). The same `int framedelay` for an `"ssssdf"` event sits in DUDE's own Doom 3 and RoE game
+     code (`idAnimated::Event_LaunchMissiles`): a latent x86-64 bug of dhewm3's, outside this phase.
+5. **P5.5 roadhouse.** Spawn, HUD, weapons, AI, scripts, wall-walking, portals, deathwalk, save and load, through to
+   `salvage` (section 4's P5 gate); an ASAN pass.
+   **Started 2026-11-26.** Found before the first run: deathwalk is the engine's to start. Retail's session puts
+   `shouldappendlevel` and `deathwalkmap` in the server info, from the level's mapDef ("deathwalkmap"
+   "maps/game/deathwalk1" for the levels, "none" for the deathwalk maps themselves); the game then appends the
+   spirit world's collision (`AppendMap`) and spawns its entities (`hhGameLocal::SpawnAppendedMapEntities`), and the
+   spirit world's geometry has to be in the level's render world too. DUDE sets neither key yet, so levels load
+   without deathwalk (dying ends as Doom 3's does) until the render and collision append exist.
+   **Deathwalk append written 2026-11-27** (not yet tried in game). The session sets both keys from the mapDef
+   (Prey only, and only when the deathwalk `.map` and `.proc` exist). The collision manager's `AppendMap` loads
+   the deathwalk `.cm` after the level's (its models are already named `dw_`, world included: `dw_worldMap`),
+   or builds it from the `.map` when the `.cm` is stale. The render world appends the deathwalk `.proc`
+   (`SetAppendedMap`, appended to `idRenderWorld`'s vtable; `AppendProcFile`). That `.proc` is one area with no
+   portals and no BSP, so its `_area0` becomes the level's last area (`_area<N>`, the name every per-area
+   lookup and the RT world use), and a new BSP root on an axis plane between the two worlds' bounds sends that
+   side to it. The plane goes where the gap is widest: z for all 17 levels with a deathwalk map (gaps 75 000
+   to 117 000 units; the spirit worlds sit at z 118 000 to 123 500). Retail's engine is not public; this is
+   built from what its data and game code need. Render demos record the level alone.
+   First try (user, feedingtowerc): the spirit world loads and the player revives, but no wraiths. They were
+   spawned but never drawn: `monster_deathwraith` is `onlyVisibleInSpirit`, and the facade drew such entities in
+   no view. Reviving without shooting is retail: the deathwalk power fills by itself (10 every 0.1 s to 1000);
+   wraiths only add to it and give health or spirit.
+   **Spirit visibility** (2026-11-27): an `onlyVisibleInSpirit` entity is drawn only in views whose renderView has
+   `viewSpiritEntities` (the player's, while spirit walking or deathwalking), an `onlyInvisibleInSpirit` one only in
+   the others. Doom 3's frozen `renderEntity_t` / `renderView_t` have no room, so the engine's entity
+   (`preySpiritVisibility`, set by the facade's `SyncSpirit`) and view (`viewDef_t::viewSpiritEntities`) carry
+   them; `AddAreaEntityRefs` and the ray scene (`R_RtEntitySuppressedInView`) leave a hidden one out. Mirrors and
+   the portal sky keep their parent view's flag, a remote camera's view has its own (false). Spirit-only things
+   cast no shadow (`noShadow`, as before), so their shadows don't show in views where they are hidden.
+   **Game portals in the game's PVS** (2026-11-27): the engine keeps Prey's game portals
+   (`RegisterPreyGamePortals`, `RenderWorld_portals.cpp`, after openPREY's reading of retail): a link from each
+   portal, sky window, console or portal flow marker's area to its target's. The facade lists them after an area's
+   ordinary portals (`NumPortalsInArea`, `GetPortal`, `NumPortals`), so the game's PVS floods through them and its
+   network sync counts them; their handles follow the ordinary portals', and `SetPortalState` / `GetPortalState`
+   on one set only its own state (no render connectivity changes). `FindGamePortal`, `IsGamePortal`,
+   `GetGamePortalSrc/Dst`, `DrawGamePortals` (`g_showGamePortals`) and the AI's `NumGamePortalsInArea` /
+   `GetSoundPortal` read the same list. The renderer's own flood and area connectivity ignore them. Load line:
+   `N game portals (M dropped: ...)`.
+   **Sound through game portals** (2026-11-27, retail `GAMEPORTAL_SOUND`): DUDE's sound world (`snd_world.cpp`
+   `ResolveOrigin`, Prey only) walks them too, as openPREY reads retail's: sound in the area a portal leads out of
+   goes to its source point, through it as through a closed door (`s_doorDistanceAdd`), and on from its
+   destination point; not for an emitter playing a `noPortalFlow` sound, nor through a portal back into its own
+   area. Any portal closed to sound (Prey's `PS_BLOCK_SOUND`, bit 8: a portal pair until it opens, an artificial
+   portal with its sound off) carries none; Prey's doors close with `PS_BLOCK_VIEW` only, so they still muffle as
+   in Doom 3. Bit 8 is Quake 4's gravity bit, hence Prey only. The sound code reads the list through
+   `renderer/PreyGamePortals.h`. First try (user): nothing came through. Doom 3's emitter drops a sound whose straight-line
+   distance to the listener is past its range before any portal walk (`Spatialize`), right for doorways, but a
+   game portal's ends can be anywhere, so nearly everything it carries was dropped there. A sound past its range
+   now still walks the portals when some open game portal could bring it within range (`R_PreyGamePortalMayCarry`:
+   sound to the portal's source plus its destination to the listener, a lower bound).
+   **Savegames** (2026-11-27): saving and loading already worked (user). A save made while deathwalking loaded
+   fine but crashed on the way back (assertion in `idClip::Rotation` from `hhPhysics_Player::IterativeRotateMove`,
+   a zero player axis): the game saves none of the place to return to (`hhPlayer::deathwalkLast*` are not in its
+   `Save` / `Restore`), and retail never wrote such a save: its session asked the game `PlayerIsDeathwalking`
+   before saving (the interface's comment: "Check if we're deathwalking for game saves"). DUDE's session now
+   refuses a save while deathwalking with the "must be alive" message (`#str_04311` / `#str_04312`), as for a dead
+   player (`GamePrey_PlayerIsDeathwalking`). Deathwalk saves made before this keep crashing on return. A save
+   made before deathwalk existed (7ea64850) stores no deathwalk, so dying in it ends as in Doom 3 until the
+   next level load.
+   User save tests, all passed (2026-11-28): deathwalk (refused), spirit walk (feedingtowerc's training room: the
+   ramp and the railing that opens in spirit form keep their visibility), a portal pair not yet open, a sky level,
+   mid-conversation lip sync, a level change with its start autosave, quicksave and quickload keys.
+   **View-limited material stages** (2026-11-28): Prey tags stages with the views they draw in: `scopeView` (9
+   stages, the rifle zoom's glowing blood and gibs) / `notScopeView` (3), `shuttleView` (61, the cockpit),
+   `spiritWalk` (31) / `notSpiritWalk` (15). DUDE dropped the tagged stages and always drew the `not` ones. Now
+   `ParseStage` keeps them and ANDs the stage's condition with a view register (`EXP_REG_PREY_SCOPE` /
+   `_SHUTTLE` / `_SPIRIT` after `distance`), which `EvaluateRegisters` fills from the game's `SetScopeView` /
+   `SetShuttleView` (render system state) and the view's `viewSpiritEntities`; every backend already skips a stage
+   whose condition is 0. Retail's spirit tag may have followed the player's spirit state rather than the view's
+   (a mirror or a camera seen while spirit walking): 6.1.
+   User check: the rifle zoom's whole-body orange glow on monsters matches retail (screenshots side by side);
+   retail's glow is yellower with a halo (its `glowStage` overlay, then not built in DUDE). Both stretch the 4:3
+   zoom overlay to the screen.
+   **Glow overlay** (2026-11-28, retail's `RB_STD_GlowOverlay` as openPREY reads it): the view's `glowStage` stages
+   (2,034 in 56 `.mtr` files: the scope's glowing monsters, lights, wounds) are drawn a second time, alone, over
+   black; that picture is shrunk to 256 x 256, blurred once across and once down (`r_glowSteps` 8 taps per side,
+   each one 256th of the view apart; a tap adds alpha x alpha of the glow, alpha starting at `r_glowAlpha` 0.55 and
+   multiplied by `r_glowAlphaChange` 0.85 per step; taps off the view add nothing; the sum clamped to 1) and added
+   to the scene at `r_glowStrength` 0.5. `r_skipGlowOverlay` 1 turns it off (retail's option). All five are
+   retail's cvars with its defaults, archived. The stages still draw in the scene too. DUDE runs it at the end of
+   a world view's forward stage (`RB_RHI_DrawViewForward`: after fog and the post-process surfaces, before the
+   post chain, FSR2 and the HUD), not in subviews; `RB_RHI_PreyGlowBegin` captures the scene (`_preyGlowScene`)
+   and blacks the view out, the shader passes draw only the glow stages with their own depth test against the
+   scene's depth and no depth writes, `RB_RHI_PreyGlowEnd` captures them (`_preyGlow`), puts the scene back,
+   box-filters the glow to 256 x 256 and runs the blur and the composite (`preyglow.frag`, two RGBA8 targets).
+   OpenGL 3 and Vulkan. Differences from retail in 6.1.
+   **4:3 fixes for widescreen mode** (2026-11-28, user's choice: the menus' setting, renamed): `r_scaleMenusTo43`
+   ("4:3 fixes for widescreen mode" in Settings > Graphics) now also fits Prey's full-screen weapon overlay
+   (`guis/weapons/sniperoverlay.gui`, the list in `Window.cpp` `preyFit43Overlays`) to 4:3; its backdrop window,
+   which covers the whole overlay (the scan lines and the turning ring, `models/weapons/rifle/scopeview`), is drawn
+   over the whole screen with its texture widened around the centre (`DrawBackground`), so the ring
+   stays round and the scan lines reach the edges. Fidelity note: retail stretches the overlay; the setting stays
+   on by default (user's decision, dhewm3's default for the menus), and 0 gives retail's look back.
+   **Location reverb** (2026-11-28, retail rule as openPREY reads it): an area plays the `.efx` effect named after
+   its number, else after the location the game registered for it (`RegisterLocation`: the `info_location`
+   entity's name, Human Head dropped the `location` key), else `default`; names match ignoring case (the map's
+   `RoadHouse Womens Bathroom` plays `roadhouse womens bathroom`). DUDE used the HUD's location text the game
+   passes to `PlaceListener` and matched case-sensitively, so the 14 levels whose `.efx` names effects by location
+   played `default` nearly everywhere. The locations live in `snd_prey.cpp` (`Snd_PreySetAreaLocation`); the game
+   adapter clears them before every map. Retail's game registers them only when a new map spawns, so a loaded game
+   played `default` in every room until the next level: a retail bug, fixed without a setting (user's decision).
+   After a savegame loads, the adapter rebuilds the table as the game's `SpreadLocations` does
+   (`Snd_PreyRebuildAreaLocations`: each `info_location` of the level's and the appended deathwalk map's `.map`,
+   in spawn order, takes the area at its origin unless an earlier one holds it, and every area reached from there
+   without crossing a location boundary). The boundaries come from the map's `info_locationSeparator` entities, the
+   portal a 32 unit box at each touches (`FindPortal`), as they draw them at spawn: the class saves nothing, so a
+   loaded game has them open (the first try flooded `roadhouse` with one location). Checked offline on `roadhouse`:
+   4 separators, 5 locations over its 17 areas, each bathroom its own area. User check passed (2026-11-28, a restroom save loaded,
+   `developer 1`): "5 locations rebuilt after the load (4 boundaries)", then area 9 `RoadHouse Mens Bathroom`, area
+   10 `RoadHouse Womens Bathroom`, `default` between them. Offline: of the named effects, all but some `a`/`b` variants (designers'
+   leftovers retail cannot reach either) match a location; `dw_deathwalk` matches the deathwalk maps'
+   `dw_DeathWalk`. `developer 1` logs each change: `reverb: area N plays '<effect>'`.
+   **First runs 2026-11-26:** `map_roadhouse.script` failed to compile ("bad initialization for 'waterPosLowest'",
+   game c9d0a49); then the title card stayed up and the mouse looked only sideways (Prey's mlook button is bit 5, not
+   Doom 3's; GUI text shadows kept full alpha while the text faded: 3f7c2ac6). After those, **roadhouse plays to its
+   end** (user, Nightmare Path Tracing). Two notes from that run:
+   - The jaws trailed the voices (user: "maybe 200ms too late"). The engine part: a sound's trigger time is a mix
+     block (4096 samples, 93 ms) ahead of when OpenAL really starts it, and the amplitude was measured from the
+     trigger. Fixed for every title (measured from the source's start; Doom 3's sound-driven lights and
+     shakes trailed the same way). What remains is the render's own latency (game frame to screen).
+     User re-check: no change, and `g_jawflap 0` changes nothing either: only 12 of roadhouse's 212 lines carry
+     `jawFlap` (the def calls it the "fallback jawflapping technique"); the conversations are baked facial
+     animations whose first frame starts the line (`frame 1 sound_voice rh_conv2_dal01`, heads_*.def). The retail
+     mixer played a sound from its trigger time, a block after the game asked; the OpenAL path starts at once,
+     so the voices ran ~93 ms ahead of the faces. Prey's voice and second voice channels now get their trigger
+     time `s_preyVoiceDelay` ms ahead and wait for it (the end-of-line check, amplitude and bleeps follow the
+     trigger time). With 93 (the original mixer's) the user found it "marginally better" and asked for another
+     block: default **186**, which also covers the faces' own way to the screen. Fidelity: 93 is retail; the
+     extra block is a DUDE compensation. A next line started on the same channel at once would cut the
+     previous line's last 186 ms (retail: 93), where lines end in silence.
+   - The mirror: grainy around moving edges = aliasing with anti-aliasing off (user: an AA mode removes it; not
+     FSR, RTX, SSAO or tessellation). Tommy's pupils looked stretched diagonally while moving (other characters'
+     eyes fine): Doom 3's eyeball deform reads its origin triangle at the wrong index (triangle number, not
+     number x 3), on Tommy's eyes three eyelid-weighted card vertices, so the iris projection rolled with the
+     lids; his oval iris (`centerscale 1.10, 0.38`) shows the roll. Fixed for Prey (retail read the right one,
+     as openPREY's deform does); Doom 3 and Quake 4 unchanged.
+
 ## 4. Phases, gates, estimates
 
 | # | Phase | Scope | Gate | Est. (person-weeks) |
@@ -1619,7 +1952,36 @@ here as the port goes on.
   plays a tone there (DUDE: silence, as openPREY reads it); the subtitle text's stand-in (DUDE: `#str_41028`).
 - [ ] **Jaw flapping** (P4 11, P5 to see): DUDE measures Prey's voice amplitude as Doom 3 measures a sound's
   amplitude (raw sample, peak-to-peak over 512 samples, atan; up to ~1.4). Compare the jaws' movement with retail
-  once P5 animates them: if retail used another scale, the jaws open too far or too little.
+  once P5 animates them: if retail used another scale, the jaws open too far or too little. Also their timing
+  against the voice (P5.5: the engine's amplitude trailed the sound by a mix block, fixed).
+- [ ] **Tommy's eyes in the mirror** (P5.5, `roadhouse` intro): the game never aims the player's eyes (only
+  creatures set eye joints), so `deform eyeball` points the irises where his head's animation points them,
+  not at the viewer. Compare turning in front of the mirror with retail. The user also saw the eyes look
+  stretched at times; not tessellation, SSAO, FSR or RTX (user bisect 2026-11-26), and the deform is Doom 3's
+  stock one (openPREY's is the same). While he speaks, the jaw flap also moves his cheeks and drops his brows
+  (`def/player.def`: `jawflapT_MidBrow` "0 0 -0.25" past amplitude 0.5), which narrows the eyes; how far
+  depends on the amplitude scale (the jaw flapping item above).
+- [ ] **Game portals in the game's PVS** (P5.5): which entities link their area to a target, and how, follows
+  openPREY's reading of the retail binary (a spawned entity with `cameraTarget`, a portal monster's `portal_buddy`,
+  an `info_portalflow`'s `portalTarget`; one way and open, a monster pair both ways and closed; an end outside
+  every area drops the link). The winding the PVS clips with is openPREY's guess: a 64 unit square at the source
+  facing away from its front, which for a sky window whose entity has no rotation can face the wrong way.
+  Compare with retail: things seen through a portal or a sky window should move as they do in retail (feedingtowerb's
+  hunter in the sky camera area), and `g_showGamePortals 1` against `g_showPVS`. Sound through game portals
+  follows openPREY's reading of retail (from the area a portal leads out of, one door's `s_doorDistanceAdd`, on
+  from its target): listen next to a portal pair's exit, and near a sky window or portal flow marker. The monsters
+  that shoot through a portal read `GetSoundPortal( area, i ).areas[0]` as its destination; DUDE lists an area's
+  game portals first there, destination first, so that loop finds them. DUDE draws a portal as its opening
+  (`R_PreyPortalCapDeform`), not its recessed lining: compare a grazing look into a glow portal, and the look from
+  behind and beside, with retail.
+- [ ] **Saving while deathwalking** (P5.5): DUDE refuses it, as the game interface's `PlayerIsDeathwalking` says
+  retail's session did ("Check if we're deathwalking for game saves"), with the dead player's message, "You must
+  be alive to save the game." (`#str_04311`, title `#str_04312`). Compare what retail shows when saving (menu and
+  quicksave key) in the spirit world: the same message, another one, or nothing.
+- [ ] **View-limited stages** (P5.5): the rifle's zoom shows `scopeView` stages (blood and gibs glow) and hides
+  `notScopeView` ones; the shuttle cockpit shows `shuttleView` stages; `spiritWalk` / `notSpiritWalk` follow the
+  view's spirit flag (a remote camera seen while spirit walking counts as not spirit). Compare zooming at blood
+  splats and gibs, the shuttle's cockpit, and spirit walk's look with retail.
 - [ ] **Loading screen** (P4 gate): DUDE fills Prey's `loading.gui` as openPREY reads retail. Compare a level load
   (picture, title text and its place) and a save's load (the save's screenshot as the backdrop); a map without
   a mapDef name shows its path in DUDE, retail's text unknown.
@@ -1628,6 +1990,44 @@ here as the port goes on.
   what triggers and scripts start, which the null game does not.
 - [ ] **Play feel** (P5): run or walk by default (Prey binds no run key), the difficulty choice
   (`gui::wicked` / `gui::casino`), FX orientation (`useAxis`).
+- [ ] **Retail quirks kept by the game library** (P5.3, game repository `e1b6537`, `93f23b3`): Human Head's
+  `idVec3( int directionMask )` constructor turned these into direction masks, and DUDE builds them the same way:
+  - gravity zones touching each other (`game_zone.cpp`): the trace that decides which zone wins ends at a direction
+    mask of the distance x 512, mostly the world origin, not 512 units toward the other zone;
+  - the camera's degenerate case (`prey_camerainterpolator.cpp`, view straight along the up vector): the new view
+    vector is (-1 0 0), (0 0 0) or (-1 -1 -1);
+  - the spirit proxy's eye offset (`prey_spiritproxy.cpp`, the body left behind in spirit walk): (1 0 0) for a
+    72-unit body, so its eye height is 0 (where monsters look at it);
+  - the debris spawner's blood splats (`game_debrisspawner.cpp`): directions 0, 0, (-1 -1 -1), 0, 0, from
+    `( 1, 0, 0 )` written as the comma operator.
+  Also: the rocket launcher's blood FX broadcast (it passed `false` where an FX pointer goes). Fixing any of these
+  would be an opt-in, the user's call.
+- [ ] **HUD tip keys** (P5.3, P5.5 `idCommonLocal::MaterialKeyForBinding`): the rules follow openPREY's reading of
+  retail (2026-11-28): mouse buttons, wheel, arrows, enter, backspace, tab, menu and shift have their own picture;
+  any other key the plain key picture with its name, the wide one for Print Screen, Pause, Caps Lock, the Windows
+  keys, Ctrl, Alt, Space, the keypad and names longer than three characters; an unbound binding the wide picture
+  with "<empty>" in lower case. DUDE's own: the key shown is the first bound one of the device last used (a
+  controller button after one was pressed), and a controller button shows the plain key picture with its name
+  without "Pad " ("A"), as retail had no controller. Compare each tip's look with retail.
+- [ ] **Gamepad layout** (P5.5, DUDE's own: retail Prey had no controller support): `Com_BuiltInGamepadBindings`
+  (Common.cpp), loaded at the first start without pad bindings (`in_gamepadAutoBind`) and by Settings' "Reset
+  Gamepad Bindings": sticks move and look, RT fire, LT alt-fire (rifle zoom), A jump, B crouch, X lighter, Y spirit
+  walk, shoulders and D-pad left/right weapons, D-pad up crawler grenade, stick clicks walk/run and centre view.
+  Built in, as a Prey run reads Prey's install, not DUDE's `base/gamepad.cfg`. Nothing to compare: the user tunes it.
+- [ ] **Glow overlay** (P5.5, `RB_RHI_PreyGlowOverlay`): compare the halo's size, colour and strength with retail
+  (the rifle scope on a monster, a light panel, a wound), and these choices:
+  - retail renders the glow view straight into a 256 x 256 corner of the back buffer; DUDE draws it at the view's
+    size and box-filters it down (smoother, no aliasing of small glowing details);
+  - a blur tap adds alpha x alpha of the glow (openPREY's OpenGL reading of retail: `glColor4f( a, a, a, a )` under
+    a `SRC_ALPHA, ONE` blend); openPREY's own Vulkan shader adds alpha x the glow, a larger halo;
+  - retail's glow view drew the sky box subview's glow stages first (openPREY: `game/dmshuttle1`'s light cones
+    tint the sky through the window); DUDE does not;
+  - in an HDR frame the glow is clamped to 1 (as retail's 8-bit buffers held it) but the scene it is added to is
+    not, so a glow over a bright surface adds instead of saturating;
+  - glow stages keep their own depth test against the scene's depth (retail's after its depth fill); a glow stage
+    on a surface that is not in the depth buffer (a decal, a particle) draws wherever it is not hidden.
+- [ ] **FX `axis` vector** (P5.3): DUDE keeps it normalized (as Doom 3 normalizes it for the action's axis); if
+  retail kept it as written, oriented effects with `useAxis customlocal` could differ.
 
 ## 7. Provenance
 

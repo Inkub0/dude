@@ -149,6 +149,15 @@ public:
 	virtual void			ListModels( void ) = 0;
 	// Writes a collision model file for the given map entity.
 	virtual bool			WriteCollisionModelForMapEntity( const idMapEntity *mapEnt, const char *filename, const bool testTraceModel = true ) = 0;
+
+	// DUDE (appended): Prey's game library (prey/GamePrey.h).
+	// The content flags as their names ("solid,playerclip"), Prey's own bits included for Prey.
+	virtual const char *	ContentsName( const int contents ) const = 0;
+	// Prey's deathwalk: a level's collision gets the spirit world's map appended to it. Whether
+	// LoadMap( mapFile ) would keep the collision map it has (same map, same file time), and the
+	// append itself.
+	virtual bool			WillUseAlreadyLoadedCollisionMap( const idMapFile *mapFile ) = 0;
+	virtual void			AppendMap( const idMapFile *mapFile ) = 0;
 };
 
 extern idCollisionModelManager *		collisionModelManager;

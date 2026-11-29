@@ -342,6 +342,16 @@ public:
 								// Raven's editors (none in DUDE): load them, let the model viewer think
 	virtual void				LoadToolsDLL( void ) = 0;
 	virtual void				ModViewThink( void ) = 0;
+
+	// ---- Prey game library (appended; a dhewm3 game library's vtable is unchanged) -----
+								// text with its key references resolved, into dst (dstSize bytes)
+	virtual void				FixupKeyTranslations( const char *src, char *dst, int dstSize ) = 0;
+								// the HUD tip for a binding: the picture of its key (keyMaterial, a material
+								// name), the key's name to print on it (key; empty when the picture shows
+								// it), and whether that picture is the wide one; both buffers 256 bytes
+	virtual void				MaterialKeyForBinding( const char *binding, char *keyMaterial, char *key, bool &isWide ) = 0;
+								// looking is slowed by this factor (the rifle's zoom), 1 = normal
+	virtual void				SetGameSensitivityFactor( float factor ) = 0;
 };
 
 extern idCommon *		common;

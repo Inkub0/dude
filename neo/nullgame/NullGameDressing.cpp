@@ -1509,7 +1509,7 @@ void PreyBeamNodes( preyBeam_t &beam, int gameTime, idVec3 *out, idBounds &bound
 		}
 		for ( int c = 0; c < def.commands.Num(); c++ ) {
 			const beamCommand_t &cmd = def.commands[c];
-			const int k = idMath::ClampInt( 0, BEAM_SPLINE_CONTROLS - 1, cmd.node );
+			const int k = idMath::ClampInt( 0, BEAM_SPLINE_CONTROLS - 1, cmd.index );
 			switch ( cmd.type ) {
 			case BEAMCMD_SPLINE_LINEAR_TO_TARGET:
 			case BEAMCMD_SPLINE_ARC_TO_TARGET:		// the arc bends toward a vector only the game sets: straight here
@@ -1520,6 +1520,12 @@ void PreyBeamNodes( preyBeam_t &beam, int gameTime, idVec3 *out, idBounds &bound
 			case BEAMCMD_SPLINE_ADD:
 				spline[k] += cmd.offset;
 				break;
+			case BEAMCMD_SPLINE_ADD_SIN: {				// the game's SplineAddSin: the sine at the phase itself
+				const idVec3 wave( cmd.offset.x * idMath::Sin( cmd.phase.x ), cmd.offset.y * idMath::Sin( cmd.phase.y ),
+								   cmd.offset.z * idMath::Sin( cmd.phase.z ) );
+				spline[k] += wave * beam.axis;
+				break;
+			}
 			case BEAMCMD_SPLINE_ADD_SIN_TIME:
 			case BEAMCMD_SPLINE_ADD_SIN_TIME_SCALED: {
 				const idVec3 wave( cmd.offset.x * idMath::Sin( cmd.phase.x * t ), cmd.offset.y * idMath::Sin( cmd.phase.y * t ),

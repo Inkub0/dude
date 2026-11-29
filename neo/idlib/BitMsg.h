@@ -147,6 +147,15 @@ public:
 	int				GetRemainingData( void ) const { return GetRemaingData(); }
 	const byte *	GetReadData( void ) const { return readData + readCount; }
 
+	// what Prey's game code calls (Human Head's idlib): a bool as one bit, vectors and matrices as
+	// their floats in order (rows of a matrix)
+	void			WriteBool( bool b ) { WriteBits( b ? 1 : 0, 1 ); }
+	void			WriteVec3( const idVec3 &v ) { WriteFloat( v[0] ); WriteFloat( v[1] ); WriteFloat( v[2] ); }
+	void			WriteMat3( const idMat3 &m ) { WriteVec3( m[0] ); WriteVec3( m[1] ); WriteVec3( m[2] ); }
+	bool			ReadBool( void ) const { return ReadBits( 1 ) != 0; }
+	idVec3			ReadVec3( void ) const;
+	idMat3			ReadMat3( void ) const;
+
 private:
 	byte *			writeData;			// pointer to data for writing
 	const byte *	readData;			// pointer to data for reading
@@ -411,6 +420,23 @@ ID_INLINE float idBitMsg::ReadAngle16( void ) const {
 
 ID_INLINE idVec3 idBitMsg::ReadDir( int numBits ) const {
 	return BitsToDir( ReadBits( numBits ), numBits );
+}
+
+// one statement per component: the floats must be read in order
+ID_INLINE idVec3 idBitMsg::ReadVec3( void ) const {
+	idVec3 v;
+	v[0] = ReadFloat();
+	v[1] = ReadFloat();
+	v[2] = ReadFloat();
+	return v;
+}
+
+ID_INLINE idMat3 idBitMsg::ReadMat3( void ) const {
+	idMat3 m;
+	m[0] = ReadVec3();
+	m[1] = ReadVec3();
+	m[2] = ReadVec3();
+	return m;
 }
 
 ID_INLINE int idBitMsg::ReadDeltaChar( int oldValue ) const {

@@ -218,6 +218,21 @@ idMat3 idVec3::ToMat3( void ) const {
 
 /*
 =============
+idVec3::hhToMat3
+
+Prey's (Human Head's idlib): this vector as forward, NormalVectors' left as left, and up as the
+negated "down" NormalVectors returns, so the axis keeps z up. Vector should be normalized.
+=============
+*/
+idMat3 idVec3::hhToMat3( void ) const {
+	idVec3 left, down;
+
+	NormalVectors( left, down );
+	return idMat3( *this, left, -down );
+}
+
+/*
+=============
 idVec3::ToMat3
 
 ToMat3() with the axes renamed: this vector is row 'axis', the next row is perpendicular to it

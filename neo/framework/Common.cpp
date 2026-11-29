@@ -68,6 +68,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "GameCallbacks_local.h"
 #include "Session_local.h" // DG: For FT_IsDemo/isDemo() hack
 #include "quake4/GameLoaderQ4.h"
+#include "prey/GameLoaderPrey.h"
 #include "quake4/SettingsQ4.h"
 #include <atomic>
 
@@ -281,6 +282,9 @@ public:
 	virtual void				RunAlwaysThinkGUIs( int time );
 	virtual void				LoadToolsDLL( void ) {}
 	virtual void				ModViewThink( void ) {}
+	virtual void				FixupKeyTranslations( const char *src, char *dst, int dstSize );
+	virtual void				MaterialKeyForBinding( const char *binding, char *keyMaterial, char *key, bool &isWide );
+	virtual void				SetGameSensitivityFactor( float factor );
 
 	void						InitGame( void );
 	void						ShutdownGame( bool reloading );
@@ -329,6 +333,7 @@ private:
 
 	uintptr_t					gameDLL;
 	bool						gameIsQuake4;		// DUDE: game / gameEdit are the Quake 4 library's adapters
+	bool						gameIsPrey;			// DUDE: game / gameEdit are the Prey library's adapters
 
 	idLangDict					languageDict;
 
@@ -549,6 +554,135 @@ void idCommonLocal::RunAlwaysThinkGUIs( int time ) {
 
 /*
 ==================
+idCommonLocal::FixupKeyTranslations
+
+Prey: its console's testtext command prints text through this. DUDE's GUIs resolve their own key
+references, so the text comes back as it is.
+==================
+*/
+void idCommonLocal::FixupKeyTranslations( const char *src, char *dst, int dstSize ) {
+	if ( dst == NULL || dstSize <= 0 ) {
+		return;
+	}
+	idStr::Copynz( dst, src != NULL ? src : "", dstSize );
+}
+
+/*
+==================
+idCommonLocal::MaterialKeyForBinding
+
+Prey's HUD tips ("press E to use"): a key picture from Prey's textures/interface/tips/ materials, and
+the text the GUI prints on it, for a key bound to the binding. The rules follow openPREY's reading of
+retail (its idCommonLocal::MaterialKeyForBinding): mouse buttons, the wheel, the arrows, enter,
+backspace, tab, menu and shift have pictures of their own; any other key is the plain key picture with
+its name printed on it, the wide one for Print Screen, Pause, Caps Lock, the Windows keys, Ctrl, Alt,
+Space, the keypad and any name longer than three characters; an unbound binding shows the wide picture
+with Prey's "<empty>" (#str_07133) in lower case. DUDE's own, as retail had no controller: the key is
+the first bound one of the device last used (a controller button when the last key pressed was one,
+else a keyboard or mouse key), else the first of the other; a controller button shows the plain key
+picture with its name without the "Pad " prefix (docs/prey-port.md 6.1).
+==================
+*/
+static const int PREY_TIP_BUFFER = 256;		// what the game passes (hhGameLocal::GetTip)
+
+static int Com_PreyTipKey( const char *binding, bool controller ) {
+	for ( int i = 0; i < K_LAST_KEY; i++ ) {
+		const bool isController = i >= K_FIRST_JOY && i <= K_LAST_JOY;
+		if ( isController != controller ) {
+			continue;
+		}
+		const char *bound = idKeyInput::GetBinding( i );
+		if ( bound != NULL && bound[0] != '\0' && idStr::Icmp( bound, binding ) == 0 ) {
+			return i;
+		}
+	}
+	return -1;
+}
+
+void idCommonLocal::MaterialKeyForBinding( const char *binding, char *keyMaterial, char *key, bool &isWide ) {
+	static const struct {
+		const char *	keyName;		// idKeyInput's (unlocalized) name
+		const char *	material;
+		bool			wide;
+	} pictures[] = {
+		{ "mouse1",		"textures/interface/tips/mouse1",		false },
+		{ "mouse2",		"textures/interface/tips/mouse2",		false },
+		{ "mouse3",		"textures/interface/tips/mouse3",		false },
+		{ "mwheelup",	"textures/interface/tips/mouseup",		false },
+		{ "mwheeldown",	"textures/interface/tips/mousedn",		false },
+		{ "uparrow",	"textures/interface/tips/uparrow",		false },
+		{ "downarrow",	"textures/interface/tips/downarrow",	false },
+		{ "leftarrow",	"textures/interface/tips/leftarrow",	false },
+		{ "rightarrow",	"textures/interface/tips/rightarrow",	false },
+		{ "enter",		"textures/interface/tips/enter",		true },
+		{ "backspace",	"textures/interface/tips/backspace",	true },
+		{ "tab",		"textures/interface/tips/tab",			true },
+		{ "menu",		"textures/interface/tips/menu",			false },
+		{ "shift",		"textures/interface/tips/shift",		true },
+	};
+	static const char *wideKeys[] = { "printscreen", "pause", "capslock", "lwin", "rwin", "ctrl", "alt", "space" };
+
+	isWide = false;
+	if ( keyMaterial == NULL || key == NULL ) {
+		return;
+	}
+	keyMaterial[0] = '\0';
+	key[0] = '\0';
+	if ( binding == NULL || binding[0] == '\0' ) {
+		return;
+	}
+
+	const bool controller = idKeyInput::LastKeyWasController();
+	int keyNum = Com_PreyTipKey( binding, controller );
+	if ( keyNum < 0 ) {
+		keyNum = Com_PreyTipKey( binding, !controller );
+	}
+	if ( keyNum < 0 ) {
+		idStr empty = languageDict.GetString( "#str_07133" );
+		empty.ToLower();
+		idStr::Copynz( keyMaterial, "textures/interface/tips/keywide", PREY_TIP_BUFFER );
+		idStr::Copynz( key, empty, PREY_TIP_BUFFER );
+		isWide = true;
+		return;
+	}
+
+	idStr label = idKeyInput::KeyNumToString( keyNum, true );
+	if ( keyNum >= K_FIRST_JOY && keyNum <= K_LAST_JOY ) {
+		if ( !label.Icmpn( "Pad ", 4 ) ) {
+			label = label.Right( label.Length() - 4 );
+		}
+		isWide = label.Length() > 3;
+	} else {
+		const char *name = idKeyInput::KeyNumToString( keyNum, false );
+		for ( int i = 0; i < (int)( sizeof( pictures ) / sizeof( pictures[0] ) ); i++ ) {
+			if ( !idStr::Icmp( name, pictures[i].keyName ) ) {
+				idStr::Copynz( keyMaterial, pictures[i].material, PREY_TIP_BUFFER );
+				isWide = pictures[i].wide;
+				return;
+			}
+		}
+		isWide = label.Length() > 3 || !idStr::Icmpn( name, "kp_", 3 );
+		for ( int i = 0; i < (int)( sizeof( wideKeys ) / sizeof( wideKeys[0] ) ) && !isWide; i++ ) {
+			isWide = !idStr::Icmp( name, wideKeys[i] );
+		}
+	}
+	idStr::Copynz( keyMaterial, isWide ? "textures/interface/tips/keywide" : "textures/interface/tips/key", PREY_TIP_BUFFER );
+	idStr::Copynz( key, label, PREY_TIP_BUFFER );
+}
+
+/*
+==================
+idCommonLocal::SetGameSensitivityFactor
+==================
+*/
+void idCommonLocal::SetGameSensitivityFactor( float factor ) {
+	if ( usercmdGen != NULL ) {
+		usercmdGen->SetGameSensitivityFactor( factor );
+	}
+}
+
+/*
+==================
 idCommonLocal::idCommonLocal
 ==================
 */
@@ -566,6 +700,7 @@ idCommonLocal::idCommonLocal( void ) {
 
 	gameDLL = 0;
 	gameIsQuake4 = false;
+	gameIsPrey = false;
 
 #ifdef ID_WRITE_VERSION
 	config_compressor = NULL;
@@ -1482,17 +1617,51 @@ void idCommonLocal::WriteConfigToFile( const char *filename ) {
 static idCVar in_gamepadAutoBind( "in_gamepadAutoBind", "1", CVAR_BOOL | CVAR_ARCHIVE | CVAR_SYSTEM,
 	"1 = at startup, load the default gamepad layout (gamepad.cfg / gamepad-d3xp.cfg) if no gamepad button is bound; turns itself off afterwards" );
 
+// DUDE: Prey's Xbox-style gamepad layout, built in (a Prey run reads Prey's install, not DUDE's base/
+// where gamepad.cfg lives). Retail Prey had no controller support; DUDE's layout, after Doom 3's:
+// sticks move and look, triggers fire and alt-fire (the rifle's zoom), A jump, B crouch, X lighter,
+// Y spirit walk, shoulders and D-pad left/right weapons (zoom in/out while zoomed), D-pad up crawler
+// grenade, left stick click walk/run, right stick click centre view. NULL for other titles.
+const char *Com_BuiltInGamepadBindings( void ) {
+	if ( GameTitle::Get().title != GAME_TITLE_PREY ) {
+		return NULL;
+	}
+	return
+		"bind \"JOY_STICK1_UP\" \"_forward\"\n"
+		"bind \"JOY_STICK1_DOWN\" \"_back\"\n"
+		"bind \"JOY_STICK1_LEFT\" \"_moveLeft\"\n"
+		"bind \"JOY_STICK1_RIGHT\" \"_moveRight\"\n"
+		"bind \"JOY_STICK2_UP\" \"_lookUp\"\n"
+		"bind \"JOY_STICK2_DOWN\" \"_lookDown\"\n"
+		"bind \"JOY_STICK2_LEFT\" \"_left\"\n"
+		"bind \"JOY_STICK2_RIGHT\" \"_right\"\n"
+		"bind \"JOY_TRIGGER2\" \"_attack\"\n"
+		"bind \"JOY_TRIGGER1\" \"_attackalt\"\n"
+		"bind \"JOY_BTN_SOUTH\" \"_moveUp\"\n"
+		"bind \"JOY_BTN_EAST\" \"_moveDown\"\n"
+		"bind \"JOY_BTN_WEST\" \"_impulse16\"\n"
+		"bind \"JOY_BTN_NORTH\" \"_impulse54\"\n"
+		"bind \"JOY_BTN_LSHOULDER\" \"_impulse15\"\n"
+		"bind \"JOY_BTN_RSHOULDER\" \"_impulse14\"\n"
+		"bind \"JOY_DPAD_LEFT\" \"_impulse15\"\n"
+		"bind \"JOY_DPAD_RIGHT\" \"_impulse14\"\n"
+		"bind \"JOY_DPAD_UP\" \"_impulse25\"\n"
+		"bind \"JOY_BTN_LSTICK\" \"_speed\"\n"
+		"bind \"JOY_BTN_RSTICK\" \"_impulse18\"\n";
+}
+
 static void Com_AutoBindGamepad( void ) {
-	if ( !in_gamepadAutoBind.GetBool() || GameTitle::Get().title != GAME_TITLE_DOOM3 ) {
-		return;		// Quake 4's and Prey's impulses differ and no default layout ships for them
+	const char *builtIn = Com_BuiltInGamepadBindings();
+	if ( !in_gamepadAutoBind.GetBool() || ( GameTitle::Get().title != GAME_TITLE_DOOM3 && builtIn == NULL ) ) {
+		return;		// Quake 4's impulses differ and no default layout ships for it
 	}
 	// Resurrection of Evil, the Lost Mission and mods built on them number their weapons differently
 	const char *game = cvarSystem->GetCVarString( "fs_game" );
 	const char *gameBase = cvarSystem->GetCVarString( "fs_game_base" );
 	const bool d3xp = idStr::Icmp( game, "d3xp" ) == 0 || idStr::Icmp( game, "d3le" ) == 0
 					  || idStr::Icmp( gameBase, "d3xp" ) == 0 || idStr::Icmp( gameBase, "d3le" ) == 0;
-	const char *cfg = d3xp ? "gamepad-d3xp.cfg" : "gamepad.cfg";
-	if ( fileSystem->ReadFile( cfg, NULL, NULL ) <= 0 ) {
+	const char *cfg = builtIn != NULL ? "Prey's built-in layout" : d3xp ? "gamepad-d3xp.cfg" : "gamepad.cfg";
+	if ( builtIn == NULL && fileSystem->ReadFile( cfg, NULL, NULL ) <= 0 ) {
 		return;
 	}
 	in_gamepadAutoBind.SetBool( false );
@@ -1503,7 +1672,26 @@ static void Com_AutoBindGamepad( void ) {
 		}
 	}
 	common->Printf( "No gamepad bindings: loading the default layout from %s\n", cfg );
-	cmdSystem->BufferCommandText( CMD_EXEC_NOW, va( "exec %s\n", cfg ) );
+	if ( builtIn != NULL ) {
+		// one line at a time: CMD_EXEC_NOW runs its text as a single command line, so the whole
+		// layout went to the first bind as its command
+		idStr line;
+		for ( const char *c = builtIn; *c != '\0'; c++ ) {
+			if ( *c == '\n' ) {
+				if ( line.Length() ) {
+					cmdSystem->BufferCommandText( CMD_EXEC_NOW, line.c_str() );
+				}
+				line.Clear();
+			} else {
+				line += *c;
+			}
+		}
+		if ( line.Length() ) {
+			cmdSystem->BufferCommandText( CMD_EXEC_NOW, line.c_str() );
+		}
+	} else {
+		cmdSystem->BufferCommandText( CMD_EXEC_NOW, va( "exec %s\n", cfg ) );
+	}
 }
 
 // a config value still on a cvar's OLD default moves to the new one; a deliberate other value stays
@@ -3788,7 +3976,17 @@ void idCommonLocal::LoadGameDLL( void ) {
 		return;
 	}
 
-	if ( title.title == GAME_TITLE_QUAKE4 && !nullGame ) {
+	if ( title.title == GAME_TITLE_PREY && !nullGame ) {
+		// DUDE: Prey's library speaks Prey's interface (prey/GameLoaderPrey.h, docs/prey-port.md 3.10)
+		if ( !GamePrey_Load( (void *)GetGameAPI, &game, &gameEdit ) ) {
+			Sys_DLL_Unload( gameDLL );
+			gameDLL = 0;
+			common->Printf( "'%s' is not a Prey game library for this engine\n", s.c_str() );
+			GameTitle::GameLibraryMissing( dll, true );
+			return;
+		}
+		gameIsPrey = true;
+	} else if ( title.title == GAME_TITLE_QUAKE4 && !nullGame ) {
 		if ( !GameQ4_Load( (void *)GetGameAPI, &game, &gameEdit ) ) {
 			Sys_DLL_Unload( gameDLL );
 			gameDLL = 0;
@@ -3853,6 +4051,10 @@ void idCommonLocal::UnloadGameDLL( void ) {
 	if ( gameIsQuake4 ) {
 		GameQ4_Unload();
 		gameIsQuake4 = false;
+	}
+	if ( gameIsPrey ) {
+		GamePrey_Unload();
+		gameIsPrey = false;
 	}
 	if ( gameDLL ) {
 		Sys_DLL_Unload( gameDLL );

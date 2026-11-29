@@ -243,6 +243,10 @@ void RB_RHI_RtgiCacheDebugOverlay( rhi::RHI *r, const viewDef_s *viewDef );	// r
 void RB_RHI_LightGridDebugOverlay( rhi::RHI *r, const viewDef_s *viewDef );	// r_rtLightGridDebug: the RT light grid's cascades / candidate counts / dominant light over the view
 void RB_RHI_RtEmissiveDebugOverlay( rhi::RHI *r, const viewDef_s *viewDef );	// r_rtEmissiveTableDebug: the RT emissive triangle table drawn over the view (docs/rtx-emissive-triangles.md E1d)
 void RB_RHI_DepthOfField( rhi::RHI *r, const viewDef_s *viewDef );
+// DUDE: Prey's glow overlay (RB_RHI_PreyGlowOverlay): capture the scene and black the view out for the
+// glow-only stages; then capture those, put the scene back and add them shrunk and blurred
+bool RB_RHI_PreyGlowBegin( rhi::RHI *r, const viewDef_s *viewDef );
+void RB_RHI_PreyGlowEnd( rhi::RHI *r, const viewDef_s *viewDef );
 // DUDE volumetric lighting (docs/volumetric-lighting.md): light shafts marched into the HDR scene, after fog
 void RB_RHI_VolumetricLighting( rhi::RHI *r, const viewDef_s *viewDef );
 // Chromatic aberration (r_postChromaticAberration): scene-only fullscreen pass at the

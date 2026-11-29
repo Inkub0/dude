@@ -142,6 +142,7 @@ bool		idRenderWorldLocal::ProcessDemoCommand( idDemoFile *readDemo, renderView_t
 		if ( r_showDemo.GetBool() ) {
 			common->Printf( "DC_LOADMAP: %s\n", header.mapname );
 		}
+		SetAppendedMap( NULL );		// DUDE: a demo records the level alone (no Prey deathwalk)
 		InitFromMap( header.mapname );
 
 		// DG: must be set after InitFromMap(), because that sets it to false as a default

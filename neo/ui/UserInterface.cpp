@@ -30,6 +30,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "framework/FileSystem.h"
 #include "framework/DemoFile.h"
 #include "framework/KeyInput.h"
+#include "framework/UsercmdGen.h"	// usercmdGen (GetMouseState)
 #include "ui/ListGUILocal.h"
 #include "ui/DeviceContext.h"
 #include "ui/Window.h"
@@ -47,6 +48,17 @@ idUserInterfaceManagerLocal	uiManagerLocal;
 idUserInterfaceManager *	uiManager = &uiManagerLocal;
 
 /*
+===============
+idUserInterfaceManagerLocal::GetMouseState
+
+DUDE: Prey's game library (its in-game debugger): the full-screen GUI cursor and mouse button.
+===============
+*/
+void idUserInterfaceManagerLocal::GetMouseState( int *x, int *y, int *button, bool *down ) {
+	usercmdGen->MouseState( x, y, button, down );
+}
+
+/*
 ===============================================================================
 
 	idUserInterfaceManagerLocal
@@ -55,6 +67,7 @@ idUserInterfaceManager *	uiManager = &uiManagerLocal;
 */
 
 void idUserInterfaceManagerLocal::Init() {
+	debuggerInteractive = false;
 	screenRect = idRectangle(0, 0, 640, 480);
 	dc.Init();
 }

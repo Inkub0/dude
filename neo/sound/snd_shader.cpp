@@ -433,7 +433,7 @@ bool idSoundShader::ParseShader( idLexer &src ) {
 			}
 		}
 		// DUDE: Prey (2006) flags (its SDK's SSF_*, at DUDE's bits: sound.h). The mixer acts on noReverb and
-		// omniWhenClose; noPortalFlow keeps a sound out of the game portals, which carry no sound in DUDE yet;
+		// omniWhenClose; noPortalFlow keeps a sound out of the game portals (ResolveOrigin);
 		// jawFlap's voice amplitude is the game library's to read (P5)
 		else if ( Snd_IsPrey() && !token.Icmp( "noReverb" ) ) {
 			parms.soundShaderFlags |= SSF_PREY_NOREVERB;

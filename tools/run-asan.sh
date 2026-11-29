@@ -6,11 +6,13 @@
 # build/CMakeCache.txt) plus -DASAN=ON. It is rebuilt incrementally before every run, so it never
 # lags behind the source - build/ stays the one build everything else uses.
 #
-# Usage:  tools/run-asan.sh [--d3 | --q4] [game arguments...]
+# Usage:  tools/run-asan.sh [--d3 | --q4 | --prey] [game arguments...]
 #         --d3   Doom 3 (run.sh) - the default
 #         --q4   Quake 4 (run-q4.sh, also rebuilds q4base.so against build-asan/)
+#         --prey Prey (run-prey.sh, also rebuilds prey.so against build-asan/)
 #         e.g.   tools/run-asan.sh +map game/mars_city1
 #                tools/run-asan.sh --q4 +map game/airdefense1
+#                tools/run-asan.sh --prey +map game/roadhouse
 # Reports: ~/.local/share/dude/asan.<pid> (ASAN_OPTIONS overrides), failed asserts included (with
 # their stack). Slower than build/ by ~2-3x.
 set -euo pipefail
@@ -18,8 +20,12 @@ DUDE="$(cd "$(dirname "$0")/.." && pwd)"
 ASAN_BUILD="$DUDE/build-asan"
 
 QUAKE4=0
+PREY=0
 if [ "${1:-}" = "--q4" ]; then
 	QUAKE4=1
+	shift
+elif [ "${1:-}" = "--prey" ]; then
+	PREY=1
 	shift
 elif [ "${1:-}" = "--d3" ]; then
 	shift
@@ -29,7 +35,7 @@ fi
 # never lists)
 case "${1:-}" in
 --*)
-	echo "run-asan.sh: unknown option '$1' (--d3 or --q4 first; game arguments are +commands)" >&2
+	echo "run-asan.sh: unknown option '$1' (--d3, --q4 or --prey first; game arguments are +commands)" >&2
 	exit 1
 	;;
 esac
@@ -50,6 +56,10 @@ if [ "$QUAKE4" = 1 ]; then
 	[ -x "$DUDE/tools/quake4/build-q4game.sh" ] || { echo "run-asan.sh: --q4 needs the Quake 4 game library build (tools/quake4/build-q4game.sh, docs/quake4-port.md 5.6)" >&2; exit 1; }
 	DUDE_BUILD=build-asan "$DUDE/tools/quake4/build-q4game.sh"
 fi
+if [ "$PREY" = 1 ]; then
+	[ -x "$DUDE/tools/prey/build-preygame.sh" ] || { echo "run-asan.sh: --prey needs the Prey game library build (tools/prey/build-preygame.sh, docs/prey-port.md P5)" >&2; exit 1; }
+	DUDE_BUILD=build-asan "$DUDE/tools/prey/build-preygame.sh"
+fi
 
 # leak reports at exit are noise for a game (id's allocators keep memory until shutdown); a failed
 # assert() raises SIGTRAP: handle_sigtrap=2 makes ASAN report it with a symbolized stack (and keeps
@@ -58,5 +68,8 @@ export ASAN_OPTIONS="${ASAN_OPTIONS:-detect_leaks=0:handle_sigtrap=2:log_path=${
 export DUDE_BIN="$ASAN_BUILD/dude"
 if [ "$QUAKE4" = 1 ]; then
 	exec "$DUDE/run-q4.sh" "$@"
+fi
+if [ "$PREY" = 1 ]; then
+	exec "$DUDE/run-prey.sh" "$@"
 fi
 exec "$DUDE/run.sh" "$@"

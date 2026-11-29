@@ -294,6 +294,22 @@ surface's scissor, as a mirror's is. Behaviour as openPREY reads it from the ret
   draw), and the flood starts at the exit.
 ========================
 */
+/*
+========================
+R_PreyPortalEyeBehind
+
+DUDE: the facing gate of R_PreyPortalViewBySurface: whether this view's eye is behind a Prey portal
+entity (the plane through its origin along its axis 0, 16 units back for a top-level view, 4 units
+forward inside a subview).
+========================
+*/
+bool R_PreyPortalEyeBehind( const renderEntity_t &portal ) {
+	const idVec3 &eye = tr.viewDef->renderView.vieworg;
+	const idVec3 planePoint = tr.viewDef->isSubview ? portal.origin + portal.axis[0] * 4.0f
+	                                                : portal.origin - portal.axis[0] * 16.0f;
+	return ( eye - planePoint ) * portal.axis[0] <= 0.0f;
+}
+
 static viewDef_t *R_PreyPortalViewBySurface( drawSurf_t *drawSurf ) {
 	const idRenderEntityLocal *def = drawSurf->space->entityDef;
 	if ( def == NULL || def->parms.remoteRenderView == NULL || drawSurf->shaderRegisters == NULL ) {
@@ -307,9 +323,7 @@ static viewDef_t *R_PreyPortalViewBySurface( drawSurf_t *drawSurf ) {
 	if ( maxDistance < 0 || ( maxDistance > 0 && ( eye - portal.origin ).LengthSqr() > Square( (float)maxDistance ) ) ) {
 		return NULL;
 	}
-	const idVec3 planePoint = tr.viewDef->isSubview ? portal.origin + portal.axis[0] * 4.0f
-	                                                : portal.origin - portal.axis[0] * 16.0f;
-	if ( ( eye - planePoint ) * portal.axis[0] <= 0.0f ) {
+	if ( R_PreyPortalEyeBehind( portal ) ) {
 		return NULL;
 	}
 
@@ -397,6 +411,7 @@ static void R_RemoteRender( drawSurf_t *surf, textureStage_t *stage ) {
 
 	parms->renderView = *surf->space->entityDef->parms.remoteRenderView;
 	parms->renderView.viewID = 0;	// clear to allow player bodies to show up, and suppress view weapons
+	parms->viewSpiritEntities = false;	// DUDE: Prey - the camera's own view, not the player's
 	parms->initialViewAreaOrigin = parms->renderView.vieworg;
 
 	tr.CropRenderSize( stage->width, stage->height, true );
@@ -659,6 +674,45 @@ bool	R_GenerateSurfaceSubview( drawSurf_t *drawSurf ) {
 
 /*
 ================
+R_PortalSkyCameraForView
+
+DUDE: the sky camera for this view. Prey's skyboxes are sky windows, each looking through its own
+camera (portalSkyEntities); of the ones this view draws, the camera of the nearest. The renderer
+draws one sky per view, so where two windows with different cameras are on screen together the
+farther one shows the nearer one's sky. Otherwise (one camera, other titles) the world's camera.
+================
+*/
+static idVec3 R_PortalSkyCameraForView( const viewDef_t *view, const idRenderWorldLocal *world ) {
+	idVec3 origin = world->portalSkyCameraOrigin;
+	if ( world->portalSkyEntities.Num() < 2 ) {
+		return origin;
+	}
+	float bestDistance = idMath::INFINITY;
+	for ( int i = 0; i < view->numDrawSurfs; i++ ) {
+		const drawSurf_t *surf = view->drawSurfs[i];
+		if ( surf->material == NULL || surf->material->GetSort() != SS_PORTAL_SKY || surf->space == NULL || surf->space->entityDef == NULL ) {
+			continue;
+		}
+		const idRenderEntityLocal *def = surf->space->entityDef;
+		for ( int e = 0; e < world->portalSkyEntities.Num(); e++ ) {
+			if ( world->portalSkyEntities[e].entityIndex != def->index ) {
+				continue;
+			}
+			idBounds bounds;
+			bounds.FromTransformedBounds( def->referenceBounds, def->parms.origin, def->parms.axis );
+			const float distance = bounds.ShortestDistance( view->renderView.vieworg );
+			if ( distance < bestDistance ) {
+				bestDistance = distance;
+				origin = world->portalSkyEntities[e].cameraOrigin;
+			}
+			break;
+		}
+	}
+	return origin;
+}
+
+/*
+================
 R_PortalSkyRender
 
 DUDE: the portal sky as a subview of the primary view. A game that sets a sky camera
@@ -696,11 +750,13 @@ bool R_PortalSkyRender( void ) {
 		return false;		// recorded during the view's portal flood (AddAreaRefs)
 	}
 
+	const idVec3 skyOrigin = R_PortalSkyCameraForView( parent, world );
+
 	viewDef_t *parms = (viewDef_t *)R_FrameAlloc( sizeof( *parms ) );
 	*parms = *parent;
 	parms->renderView.viewID = 0;		// like every subview: no view weapons, no per-player emissive sets
-	parms->renderView.vieworg = world->portalSkyCameraOrigin;
-	parms->initialViewAreaOrigin = world->portalSkyCameraOrigin;
+	parms->renderView.vieworg = skyOrigin;
+	parms->initialViewAreaOrigin = skyOrigin;
 	parms->isSubview = true;
 	parms->isXraySubview = false;
 	parms->isPortalSkyView = true;

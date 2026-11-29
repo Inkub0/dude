@@ -31,8 +31,10 @@ If you have questions concerning this license or the applicable additional terms
 #include "framework/Session.h"
 #include "framework/GameTitle.h"
 #include "renderer/RenderWorld.h"
+#include "renderer/PreyGamePortals.h"
 
 #include "sound/snd_local.h"
+#include "sound/SoundPrey.h"
 #include "quake4/SettingsQ4.h"
 
 /*
@@ -571,8 +573,18 @@ void idSoundWorldLocal::MixLoop( int current44kHz, int numSpeakers, float *final
 			found = soundSystemLocal.EFXDatabase.FindEffect(s, &effect);
 		}
 		if (!found) {
-			s = listenerAreaName;
-			found = soundSystemLocal.EFXDatabase.FindEffect(s, &effect);
+			// DUDE: Prey - the location the game registered for the listener's area (retail), not the
+			// HUD's location text the game passes to PlaceListener
+			if ( GameTitle::Get().title == GAME_TITLE_PREY ) {
+				const char *location = Snd_PreyAreaLocation( listenerArea );
+				if ( location != NULL ) {
+					s = location;
+					found = soundSystemLocal.EFXDatabase.FindEffect(s, &effect);
+				}
+			} else {
+				s = listenerAreaName;
+				found = soundSystemLocal.EFXDatabase.FindEffect(s, &effect);
+			}
 		}
 		if (!found) {
 			s = "default";
@@ -587,6 +599,7 @@ void idSoundWorldLocal::MixLoop( int current44kHz, int numSpeakers, float *final
 		// only update if change in settings
 		if (found && listenerEffect != effect) {
 			EFXprintf("Switching to EFX '%s' (#%u)\n", s.c_str(), effect);
+			common->DPrintf( "reverb: area %d plays '%s'\n", listenerArea, s.c_str() );	// DUDE: developer 1
 			listenerEffect = effect;
 			soundSystemLocal.alAuxiliaryEffectSloti(listenerSlot, AL_EFFECTSLOT_EFFECT, effect);
 		}
@@ -860,9 +873,18 @@ void idSoundWorldLocal::ResolveOrigin( const int stackDepth, const soundPortalTr
 	newStack.portalArea = soundArea;
 	newStack.prevStack = prevStack;
 
+	// DUDE: Prey - a portal closed to sound (its PS_BLOCK_SOUND, bit 8: a game portal pair until it
+	// opens, an artificial portal with its sound off) carries none; Prey's doors close with
+	// PS_BLOCK_VIEW only, so they still muffle. The same bit is Quake 4's gravity bit: Prey only.
+	const bool prey = GameTitle::Get().title == GAME_TITLE_PREY;
+	const int preyBlockSound = 8;
+
 	int numPortals = rw->NumPortalsInArea( soundArea );
 	for( int p = 0; p < numPortals; p++ ) {
 		exitPortal_t re = rw->GetPortal( soundArea, p );
+		if ( prey && ( re.blockingBits & preyBlockSound ) ) {
+			continue;
+		}
 
 		float	occlusionDistance = 0;
 
@@ -981,6 +1003,35 @@ void idSoundWorldLocal::ResolveOrigin( const int stackDepth, const soundPortalTr
 		float tlenLength = tlen.LengthFast();
 
 		ResolveOrigin( stackDepth+1, &newStack, otherArea, dist+tlenLength+occlusionDistance, source, def );
+	}
+
+	// DUDE: Prey's game portals (GAMEPORTAL_SOUND): sound in the area a portal leads out of goes to its
+	// source point, through it as through a closed door (s_doorDistanceAdd), and on from its
+	// destination point, unless the emitter plays a noPortalFlow sound. A portal back into its own area
+	// only lengthens paths the area already has. Behaviour as openPREY reads retail's ResolveOrigin.
+	if ( prey && def->FlowsThroughPreyGamePortals() ) {
+		preyGamePortalFlow_t flows[64];
+		const int numFlows = R_PreyGamePortalsFromArea( rw, soundArea, flows, 64 );
+		for ( int p = 0; p < numFlows; p++ ) {
+			const preyGamePortalFlow_t &flow = flows[p];
+			if ( ( flow.blockingBits & preyBlockSound ) || flow.toArea == soundArea || flow.toArea < 0 ) {
+				continue;
+			}
+			const soundPortalTrace_t *prev;
+			for ( prev = prevStack ; prev ; prev = prev->prevStack ) {
+				if ( prev->portalArea == flow.toArea ) {
+					break;
+				}
+			}
+			if ( prev ) {
+				continue;
+			}
+			float occlusionDistance = idSoundSystemLocal::s_doorDistanceAdd.GetFloat();
+			if ( flow.blockingBits & ( PS_BLOCK_VIEW | PS_BLOCK_AIR ) ) {
+				occlusionDistance += idSoundSystemLocal::s_doorDistanceAdd.GetFloat();
+			}
+			ResolveOrigin( stackDepth+1, &newStack, flow.toArea, dist + ( flow.src - soundOrigin ).LengthFast() + occlusionDistance, flow.dst, def );
+		}
 	}
 }
 
@@ -1423,6 +1474,7 @@ void idSoundWorldLocal::ReadFromSaveGame( idFile *savefile ) {
 
 			// make sure we start up the hardware voice if needed
 			chan->triggered = chan->triggerState;
+			chan->openalPlaying = false;
 			chan->openalStreamingOffset = currentSoundTime - chan->trigger44kHzTime;
 			// DG: round up openalStreamingOffset to multiple of 8, so it still has an even number
 			//  if we calculate "how many 11kHz stereo samples do we need to decode" and don't
@@ -1894,6 +1946,13 @@ void idSoundWorldLocal::AddChannelContribution( idSoundEmitterLocal *sound, idSo
 		volume = 0.0f;
 	}
 
+	// DUDE: Prey's voices (its voice and second voice channels) wait for their trigger time, set
+	// s_preyVoiceDelay ahead for its lip-sync animations (idSoundEmitterLocal::StartSound)
+	if ( prey && chan->triggered && current44kHz < chan->trigger44kHzTime
+	     && ( chan->triggerChannel == SCHANNEL_ONE || chan->triggerChannel == SCHANNEL_ONE + 1 ) ) {
+		return;
+	}
+
 	//
 	// fetch the sound from the cache as 44kHz, 16 bit samples
 	//
@@ -1963,6 +2022,7 @@ void idSoundWorldLocal::AddChannelContribution( idSoundEmitterLocal *sound, idSo
 				//     just use streaming code for that) - see https://github.com/dhewm/dhewm3/issues/291
 				if ( chan->triggered ) {
 					alSourcei( chan->openalSource, AL_BUFFER, looping ? chan->soundShader->entries[0]->openalBuffer : chan->leadinSample->openalBuffer );
+					chan->openalStart44kHzTime = current44kHz;		// DUDE: the whole sample, from its start
 				}
 			} else {
 				ALint finishedbuffers;
@@ -1980,6 +2040,8 @@ void idSoundWorldLocal::AddChannelContribution( idSoundEmitterLocal *sound, idSo
 					buffers[1] = chan->openalStreamingBuffer[1];
 					buffers[2] = chan->openalStreamingBuffer[2];
 					finishedbuffers = 3;
+					// DUDE: the stream goes on from where it stands (0 on a new trigger)
+					chan->openalStart44kHzTime = current44kHz - (int)chan->openalStreamingOffset;
 				} else {
 					alGetSourcei( chan->openalSource, AL_BUFFERS_PROCESSED, &finishedbuffers );
 					alSourceUnqueueBuffers( chan->openalSource, finishedbuffers, &buffers[0] );
@@ -2011,6 +2073,7 @@ void idSoundWorldLocal::AddChannelContribution( idSoundEmitterLocal *sound, idSo
 			if ( chan->triggered ) {
 				alSourcePlay( chan->openalSource );
 				chan->triggered = false;
+				chan->openalPlaying = true;
 			}
 		}
 	}
@@ -2177,7 +2240,10 @@ float idSoundWorldLocal::FindAmplitude( idSoundEmitterLocal *sound, const int lo
 
 		parms = &chan->parms;
 
-		int	localTriggerTimes = chan->trigger44kHzTime;
+		// DUDE: measured from when OpenAL started the sound, which is what is heard; the trigger time
+		// is a mix block later (the software mixer's start), so the amplitude trailed the sound by
+		// ~93 ms (Prey's jaws, Doom 3's sound-driven lights, screen shakes)
+		int	localTriggerTimes = chan->openalPlaying ? chan->openalStart44kHzTime : chan->trigger44kHzTime;
 
 		bool looping = ( parms->soundShaderFlags & SSF_LOOPING ) != 0;
 

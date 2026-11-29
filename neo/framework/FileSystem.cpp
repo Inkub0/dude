@@ -396,6 +396,7 @@ public:
 	virtual void			FindMapScreenshot( const char *path, char *buf, int len );
 	virtual bool			FilenameCompare( const char *s1, const char *s2 ) const;
 	virtual idFile *		GetNewFileMemory( void ) { return new idFile_Memory(); }	// Quake 4
+	virtual idFile *		OpenExplicitFileAppend( const char *OSPath, bool sync = false );	// Prey
 
 	static void				Dir_f( const idCmdArgs &args );
 	static void				DirTree_f( const idCmdArgs &args );
@@ -3964,6 +3965,41 @@ idFile *idFileSystemLocal::OpenExplicitFileRead( const char *OSPath ) {
 	f->fullPath = OSPath;
 	f->mode = ( 1 << FS_READ );
 	f->handleSync = false;
+	f->fileSize = DirectFileLength( f->o );
+
+	return f;
+}
+
+/*
+===========
+idFileSystemLocal::OpenExplicitFileAppend
+
+DUDE: Prey's game library (its console log commands): a full OS path, appended to.
+===========
+*/
+idFile *idFileSystemLocal::OpenExplicitFileAppend( const char *OSPath, bool sync ) {
+	idFile_Permanent *f;
+
+	if ( !searchPaths ) {
+		common->FatalError( "Filesystem call made without initialization\n" );
+	}
+
+	if ( fs_debug.GetInteger() ) {
+		common->Printf( "idFileSystem::OpenExplicitFileAppend: %s\n", OSPath );
+	}
+
+	CreateOSPath( OSPath );
+
+	f = new idFile_Permanent();
+	f->o = OpenOSFile( OSPath, "ab" );
+	if ( !f->o ) {
+		delete f;
+		return NULL;
+	}
+	f->name = OSPath;
+	f->fullPath = OSPath;
+	f->mode = ( 1 << FS_WRITE ) + ( 1 << FS_APPEND );
+	f->handleSync = sync;
 	f->fileSize = DirectFileLength( f->o );
 
 	return f;

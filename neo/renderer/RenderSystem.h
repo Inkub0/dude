@@ -351,6 +351,17 @@ public:
 	virtual void			SetSpecialEffect( ESpecialEffectType which, bool enabled ) = 0;
 	virtual void			SetSpecialEffectParm( ESpecialEffectType which, int parm, float value ) = 0;
 	virtual void			ShutdownSpecialEffects( void ) = 0;
+
+	// ---- Prey game library (appended; a dhewm3 game library's vtable is unchanged) -----
+							// the views a material's stages can be limited to (scopeView / notScopeView,
+							// shuttleView): the rifle's zoom and the shuttle's cockpit
+	virtual bool			IsScopeView( void ) = 0;
+	virtual void			SetScopeView( bool view ) = 0;
+	virtual bool			IsShuttleView( void ) = 0;
+	virtual void			SetShuttleView( bool view ) = 0;
+							// a view the game renders, for render demos (retail: a render-demo workaround);
+							// DUDE records none
+	virtual void			LogViewRender( const struct renderViewPrey_s *view ) = 0;
 };
 
 extern idRenderSystem *			renderSystem;

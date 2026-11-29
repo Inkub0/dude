@@ -773,8 +773,17 @@ Tracks global key up/down state
 Called by the system for both key up and key down events
 ===================
 */
+static bool lastKeyWasController = false;	// DUDE: LastKeyWasController
+
+bool idKeyInput::LastKeyWasController( void ) {
+	return lastKeyWasController;
+}
+
 void idKeyInput::PreliminaryKeyEvent( int keynum, bool down ) {
 	keys[keynum].down = down;
+	if ( down ) {
+		lastKeyWasController = keynum >= K_FIRST_JOY && keynum <= K_LAST_JOY;
+	}
 
 	if( down && in_namePressed.GetBool() ) {
 		KeyReveal( keynum );

@@ -322,6 +322,12 @@ public:
 	// the ribbons from; empty for every other entity
 	idList<idVec3>			preyBeamNodes;
 
+	// DUDE: Prey's spirit visibility, set by its render world facade from the game's renderEntity:
+	// 0 = every view, 1 = only views that see spirit entities (onlyVisibleInSpirit: death wraiths,
+	// spirit bridges), 2 = only views that don't (onlyInvisibleInSpirit). viewDef_t::viewSpiritEntities
+	// says which a view is; AddAreaEntityRefs leaves the entity out of the others.
+	int						preySpiritVisibility;
+
 	// DUDE: Prey's moving deform on a static model (R_EntityMovingDeform: 4 ripple, 14 ripple centre,
 	// 16 pod; 0 = none), set by UpdateEntityDef; R_EntityDefDynamicModel draws it through a copy of
 	// the model moved every frame (tr_preydeform.cpp)
@@ -453,6 +459,10 @@ typedef struct viewDef_s {
 	bool				isSubview;				// true if this view is not the main view
 	bool				isMirror;				// the portal is a mirror, invert the face culling
 	bool				isXraySubview;
+	// DUDE: Prey's renderView viewSpiritEntities (the player's view while spirit walking or
+	// deathwalking): see idRenderEntityLocal::preySpiritVisibility. Mirrors and the portal sky keep
+	// their parent's; a remote camera's view is its own (false, as the game sets it only for the player).
+	bool				viewSpiritEntities;
 	// DUDE portal sky (R_PortalSkyRender): the sky camera's view rendered as a subview of the
 	// primary view, so the temporal / RT passes never see it. It captures into _portalSky and
 	// clears the frame colour; the view that drew it composites _portalSky behind its world.
@@ -824,6 +834,17 @@ public:
 	virtual void			SetSpecialEffect( ESpecialEffectType which, bool enabled );
 	virtual void			SetSpecialEffectParm( ESpecialEffectType which, int parm, float value );
 	virtual void			ShutdownSpecialEffects( void );
+	virtual bool			IsScopeView( void ) { return scopeView; }
+	virtual void			SetScopeView( bool view ) { scopeView = view; }
+	virtual bool			IsShuttleView( void ) { return shuttleView; }
+	virtual void			SetShuttleView( bool view ) { shuttleView = view; }
+	virtual void			LogViewRender( const struct renderViewPrey_s *view ) {}
+
+public:
+	// Prey's view filters as its game sets them (SetScopeView / SetShuttleView), for the material
+	// stages limited to them
+	bool					scopeView;
+	bool					shuttleView;
 
 public:
 	// Quake 4's full-screen effects as its scripts set them (SetSpecialEffect); recorded here,
@@ -1452,6 +1473,11 @@ extern idCVar r_decalMatte;				// translucent non-blood decals lose specular + c
 // sheen multiplier for a material's specular interaction and texgen-reflect stage (1 = not a decal)
 float R_DecalSheenScale( const idMaterial *material );
 extern idCVar r_decalLitHighlights;		// decals' painted-on "_add" highlights scaled by the wall's light (0 = as authored)
+extern idCVar r_skipGlowOverlay;		// Prey's glow overlay (RB_RHI_PreyGlowOverlay): off, and its retail tuning
+extern idCVar r_glowAlpha;
+extern idCVar r_glowAlphaChange;
+extern idCVar r_glowSteps;
+extern idCVar r_glowStrength;
 extern idCVar r_preyLitFoliage;			// Prey: its unlit hand-tinted bushes drawn as lit, shadow-casting cutouts (0 = as authored)
 bool R_PreyFoliageCandidate( const idMaterial *material );	// one of Prey's bush materials, lit or not (Material.cpp)
 bool R_PreyFoliageLit( const idMaterial *material );		// ... drawn lit: its surfaces take the ground's normal
@@ -2292,6 +2318,7 @@ SUBVIEW
 bool	R_PreciseCullSurface( const drawSurf_t *drawSurf, idBounds &ndcBounds );
 bool	R_GenerateSubViews( void );
 bool	R_PortalSkyRender( void );		// DUDE: the primary view's portal sky subview
+bool	R_PreyPortalEyeBehind( const renderEntity_t &portal );	// DUDE: behind a Prey portal's facing gate
 void				R_AddPortalFadeSurfaces( void );	// DUDE: Quake 4 portal fades, after R_AddModelSurfaces
 
 /*

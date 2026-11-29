@@ -31,6 +31,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "renderer/VertexCache.h"
 
 #include "renderer/tr_local.h"
+#include "framework/GameTitle.h"
 #include "renderer/rhi/RHI.h"	// DUDE: backend check for the tessellated-face iris lift
 
 
@@ -993,9 +994,18 @@ static void R_EyeballDeform( drawSurf_t *surf ) {
 		idVec3	dir = focus - origin;
 		dir.Normalize();
 
-		const idVec3 &p1 = tri->verts[tri->indexes[islands[originIsland].tris[0]+0]].xyz;
-		const idVec3 &p2 = tri->verts[tri->indexes[islands[originIsland].tris[0]+1]].xyz;
-		const idVec3 &p3 = tri->verts[tri->indexes[islands[originIsland].tris[0]+2]].xyz;
+		// DUDE: islands store triangle NUMBERS (AddTriangleToIsland_r), so the origin triangle's
+		// corners are at indexes[ tri * 3 + 0..2 ]. Doom 3's code reads indexes[ tri + 0..2 ]: three
+		// vertices of whatever triangles sit there, often the eye card's own, which follow the eyelid
+		// joints. Their normal sets the iris projection's roll, so the iris turned with the lids and
+		// the head. A round iris hides a roll; Prey's Tommy has an oval one (`centerscale 1.10, 0.38`,
+		// player.mtr) and it showed as a diagonally stretched pupil. Retail Prey's engine read the
+		// right triangle (openPREY's deform does), so Prey gets it; Doom 3 and Quake 4 keep their
+		// source math, unchanged (their irises are round).
+		const int originFirstIndex = ( GameTitle::Get().title == GAME_TITLE_PREY ) ? islands[originIsland].tris[0] * 3 : islands[originIsland].tris[0];
+		const idVec3 &p1 = tri->verts[tri->indexes[originFirstIndex+0]].xyz;
+		const idVec3 &p2 = tri->verts[tri->indexes[originFirstIndex+1]].xyz;
+		const idVec3 &p3 = tri->verts[tri->indexes[originFirstIndex+2]].xyz;
 
 		idVec3	v1 = p2 - p1;
 		v1.Normalize();
@@ -1445,8 +1455,122 @@ static void R_BeamDeform( drawSurf_t *surf ) {
 	R_FinishDeform( surf, newTri, ac );
 }
 
+/*
+=====================
+R_PreyPortalCapDeform
+
+DUDE: a Prey game portal (a "directPortal" material, docs/prey-port.md 3.8 step 7) is a window: its
+view should show only where the eye looks through the opening. Its meshes are not flat: the small
+portal is a 16 unit recess, the glow portal's inner warp a 20 unit funnel, both of inward-facing
+walls behind the opening. Drawn as they are, from a grazing angle the eye saw the lining from outside
+the opening's outline, through its back, and that drew as portal too (or black, where no view could
+be made); from behind, the far walls' insides did the same (user, 2026-11-27: the back of the lining
+should be fully transparent, the lining seen through the opening keeps working as a portal). The
+view is a screen-space picture, so the lining's shape only decides which pixels show it: the surface
+is drawn as its opening instead, a fan across the rim (the vertices at the lining's front, its
+greatest X, ordered round their centre), facing +X, the portal's front. From the front exactly the
+pixels seen through the opening show the view; from behind the cap faces away and nothing draws.
+The cap sits a unit behind the rim, so what is drawn on the opening (the glow portal's ring, swirl
+and mist) stays in front of it.
+The posed vertices are read every frame (an MD5's CPU skin always runs); the cap keeps its vertices
+on the CPU because R_PreciseCullSurface reads them. Fidelity note: retail drew the lining itself
+(6.1 "Game portals").
+=====================
+*/
+static void R_PreyPortalCapDeform( drawSurf_t *surf ) {
+	const srfTriangles_t *tri = surf->geo;
+	if ( tri == NULL || tri->verts == NULL || tri->numVerts < 3 ) {
+		return;
+	}
+	float front = -idMath::INFINITY;
+	for ( int i = 0; i < tri->numVerts; i++ ) {
+		front = Max( front, tri->verts[i].xyz.x );
+	}
+
+	// the rim: the vertices within a unit of the front
+	int *rim = (int *)_alloca( tri->numVerts * sizeof( int ) );
+	float *angle = (float *)_alloca( tri->numVerts * sizeof( float ) );
+	int numRim = 0;
+	float centreY = 0.0f, centreZ = 0.0f;
+	for ( int i = 0; i < tri->numVerts; i++ ) {
+		if ( tri->verts[i].xyz.x >= front - 1.0f ) {
+			rim[numRim++] = i;
+			centreY += tri->verts[i].xyz.y;
+			centreZ += tri->verts[i].xyz.z;
+		}
+	}
+	if ( numRim < 3 ) {
+		return;
+	}
+	centreY /= numRim;
+	centreZ /= numRim;
+
+	// ordered round the centre (insertion sort: a rim has a few dozen vertices)
+	for ( int i = 0; i < numRim; i++ ) {
+		const int index = rim[i];
+		const float a = idMath::ATan( tri->verts[index].xyz.z - centreZ, tri->verts[index].xyz.y - centreY );
+		int j = i;
+		for ( ; j > 0 && angle[j - 1] > a; j-- ) {
+			angle[j] = angle[j - 1];
+			rim[j] = rim[j - 1];
+		}
+		angle[j] = a;
+		rim[j] = index;
+	}
+
+	// a fan from the centre, every vertex a unit behind the front: the glow portal's ring, swirl and
+	// mist lie on the front plane and draw over the cap, and 0.1 units apart (the inner warp's rim)
+	// they fought it for depth, a dotted fade where they overlap (user, 2026-11-27)
+	const float capX = front - 1.0f;
+	srfTriangles_t *newTri = (srfTriangles_t *)R_ClearedFrameAlloc( sizeof( *newTri ) );
+	newTri->numVerts = numRim + 1;
+	newTri->numIndexes = numRim * 3;
+	idDrawVert *verts = (idDrawVert *)R_ClearedFrameAlloc( newTri->numVerts * sizeof( idDrawVert ) );
+	glIndex_t *indexes = (glIndex_t *)R_FrameAlloc( newTri->numIndexes * sizeof( glIndex_t ) );
+	verts[0] = tri->verts[rim[0]];
+	verts[0].xyz.Set( capX, centreY, centreZ );
+	verts[0].st.Set( 0.5f, 0.5f );
+	for ( int k = 0; k < numRim; k++ ) {
+		verts[k + 1] = tri->verts[rim[k]];
+		verts[k + 1].xyz.x = capX;
+	}
+	// facing +X as the engine sees a front face (normal = ( c - a ) x ( b - a ))
+	float facing = 0.0f;
+	for ( int k = 0; k < numRim; k++ ) {
+		const idVec3 &a = verts[0].xyz;
+		const idVec3 &b = verts[k + 1].xyz;
+		const idVec3 &c = verts[( k + 1 ) % numRim + 1].xyz;
+		facing += ( c - a ).Cross( b - a ).x;
+	}
+	const bool flip = facing < 0.0f;
+	for ( int k = 0; k < numRim; k++ ) {
+		indexes[k * 3 + 0] = 0;
+		indexes[k * 3 + 1] = flip ? ( k + 1 ) % numRim + 1 : k + 1;
+		indexes[k * 3 + 2] = flip ? k + 1 : ( k + 1 ) % numRim + 1;
+	}
+	for ( int k = 0; k < newTri->numVerts; k++ ) {
+		verts[k].normal.Set( 1.0f, 0.0f, 0.0f );
+	}
+	newTri->verts = verts;
+	newTri->indexes = indexes;
+	newTri->bounds.Clear();
+	for ( int k = 0; k < newTri->numVerts; k++ ) {
+		newTri->bounds.AddPoint( verts[k].xyz );
+	}
+	newTri->ambientCache = vertexCache.AllocFrameTemp( verts, newTri->numVerts * sizeof( idDrawVert ) );
+	if ( newTri->ambientCache ) {
+		surf->geo = newTri;
+	}
+}
+
 void R_DeformDrawSurf( drawSurf_t *drawSurf ) {
 	if ( !drawSurf->material ) {
+		return;
+	}
+
+	// DUDE: a Prey game portal is drawn as its opening (not a deform keyword; never skipped)
+	if ( drawSurf->material->GetPreyDirectPortal() >= 0 ) {
+		R_PreyPortalCapDeform( drawSurf );
 		return;
 	}
 

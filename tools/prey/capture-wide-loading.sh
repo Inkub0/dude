@@ -68,7 +68,7 @@ for set in "${SETS[@]}"; do
 	rm -f "$SAVE/nullgame/$file"
 	log="$OUT/$set.log"
 	start=$(date +%s.%N)
-	SDL_VIDEODRIVER="$VIDEODRIVER" timeout -k 10 "$TIMEOUT" "$ROOT/run-prey.sh" \
+	PREY_NULLGAME=1 SDL_VIDEODRIVER="$VIDEODRIVER" timeout -k 10 "$TIMEOUT" "$ROOT/run-prey.sh" \
 		+set fs_configpath "$CONFIG" \
 		+set r_graphicsAPI vulkan \
 		+set r_fullscreen 0 +set r_mode -1 +set r_customWidth "$W" +set r_customHeight "$H" \

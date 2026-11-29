@@ -112,6 +112,7 @@ public:
 	virtual bool			CheckAreaForPortalSky( int areaNum );
 	virtual void			SetPortalSkyCamera( bool enable, const idVec3 &origin );	// DUDE
 	virtual void			SetPreyBeamNodes( qhandle_t entityHandle, const idVec3 *nodes, int count );	// DUDE
+	virtual void			SetAppendedMap( const char *name );	// DUDE
 
 	virtual	void			GenerateAllInteractions();
 	virtual void			RegenerateWorld();
@@ -135,6 +136,9 @@ public:
 	virtual	guiPoint_t		GuiTrace( qhandle_t entityHandle, const idVec3 start, const idVec3 end ) const;
 							// DUDE: Quake 4's GuiTrace, which also hits GUI surfaces on animated (md5) models
 	guiPoint_t				GuiTraceAnyModel( qhandle_t entityHandle, const idVec3 start, const idVec3 end ) const;
+	// DUDE: Prey's GuiTrace: only the GUIs whose bit is in interactiveMask (bit n = gui n), and how far along
+	// the trace the hit is (frac, 1 for none)
+	guiPoint_t				GuiTraceMasked( qhandle_t entityHandle, const idVec3 start, const idVec3 end, int interactiveMask, float &frac ) const;
 	virtual bool			ModelTrace( modelTrace_t &trace, qhandle_t entityHandle, const idVec3 &start, const idVec3 &end, const float radius ) const;
 	virtual bool			Trace( modelTrace_t &trace, const idVec3 &start, const idVec3 &end, const float radius, bool skipDynamic = true, bool skipPlayer = false ) const;
 	virtual bool			TraceExt( modelTrace_t &trace, const idVec3 &start, const idVec3 &end, const float radius, bool skipDynamic, bool skipPlayer, bool skipDecals ) const;
@@ -187,6 +191,52 @@ public:
 	// DUDE: SetPortalSkyCamera
 	bool					portalSkyCameraSet;
 	idVec3					portalSkyCameraOrigin;
+
+	// DUDE: Prey's skyboxes, each a sky window looking through its own camera (feedingtowerb,
+	// harvestera and harvesterb have two); R_PortalSkyRender picks per view among the ones it draws.
+	// Filled by the Prey game library's facade (prey/RenderWorldPrey.cpp); empty for other titles.
+	struct portalSkyEntity_t {
+		int					entityIndex;
+		idVec3				cameraOrigin;
+	};
+	idList<portalSkyEntity_t>	portalSkyEntities;
+	void					SetPortalSkyEntity( int entityIndex, bool enable, const idVec3 &cameraOrigin );
+
+	// DUDE: SetAppendedMap - the map the next InitFromMap appends (Prey's deathwalk), and the one the
+	// loaded level has appended (AppendProcFile: its area follows the level's, a new BSP root splits
+	// the two worlds). procAreaOffset >= 0 while ParseModel reads it: its "_area0" becomes
+	// "_area<offset>", the name every per-area lookup uses.
+	idStr					appendMapRequest;
+	idStr					appendedMapName;
+	int						procAreaOffset;
+	bool					AppendProcFile( const char *name );
+
+	// DUDE: Prey's game portals (RenderWorld_portals.cpp RegisterPreyGamePortals): links the game's PVS
+	// floods through, from a map entity's area to its target's (a portal to its exit, a sky window to
+	// its camera, an info_portalflow to its portalTarget). They live only in the game's portal list
+	// (the Prey facade's NumPortalsInArea / GetPortal) and the sound world's (R_PreyGamePortalsFromArea):
+	// the renderer's own flood and area connectivity don't use them. Handles follow the ordinary portals' (numInterAreaPortals + 1 + index), so
+	// SetPortalState / GetPortalState take them.
+	struct preyGamePortal_t {
+		int					areas[2];		// from, to
+		int					blockingBits;
+		idWinding			winding;		// a 64 unit square at the source, facing away from its area
+		idVec3				src;
+		idVec3				dst;
+		idStr				name;			// the source entity's, for FindGamePortal
+	};
+	idList<preyGamePortal_t *>	preyGamePortals;
+	void					RegisterPreyGamePortals( const class idMapFile *mapFile );
+	void					FreePreyGamePortals( void );
+	qhandle_t				FindPreyGamePortal( const char *name ) const;
+	preyGamePortal_t *		PreyGamePortal( qhandle_t handle ) const;
+	int						NumPreyGamePortalsInArea( int areaNum ) const;
+	qhandle_t				PreyGamePortalInArea( int areaNum, int index ) const;	// 0 = none
+	void					DrawPreyGamePortals( int mode, const idMat3 &viewAxis );
+
+	// DUDE: the next RenderScene's viewDef_t::viewSpiritEntities; the Prey facade sets it around its
+	// RenderScene call (Doom 3's renderView_t has no room for it)
+	bool					nextViewSpiritEntities;
 
 	idList<idRenderModel *>	localModels;
 

@@ -1274,6 +1274,10 @@ static bool R_RtEntitySuppressedInView( const idRenderEntityLocal *def ) {
 		return false;
 	}
 	const int viewID = tr.viewDef->renderView.viewID;
+	// DUDE: and a Prey entity this view's spirit visibility hides (AddAreaEntityRefs)
+	if ( def->preySpiritVisibility != 0 && ( def->preySpiritVisibility == 1 ) != tr.viewDef->viewSpiritEntities ) {
+		return true;
+	}
 	return ( def->parms.suppressSurfaceInViewID != 0 && def->parms.suppressSurfaceInViewID == viewID )
 	    || ( def->parms.suppressShadowInViewID  != 0 && def->parms.suppressShadowInViewID  == viewID );
 }

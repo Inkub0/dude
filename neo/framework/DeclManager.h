@@ -268,6 +268,7 @@ class idDeclMaterialType;
 class idDeclLipSync;
 class idDeclPlayback;
 class idDeclEffect;
+class idDeclBeam;
 class idPlaybackData;
 
 class idDeclManager {
@@ -373,6 +374,14 @@ public:
 									// a decl of the type with a base of its own, outside the manager's lists;
 									// the caller deletes both (Quake 4's decl validation)
 	virtual idDecl *					AllocateDecl( declType_t type ) = 0;
+
+									// DUDE (appended): Prey's game library (prey/GamePrey.h). Whether decls
+									// load as part of a level (a decl first parsed outside one is reported);
+									// its console spawn commands load theirs as if inside one
+	virtual void						SetInsideLevelLoad( bool inside ) = 0;
+	virtual bool						GetInsideLevelLoad( void ) = 0;
+									// a beam decl (framework/DeclBeam.h)
+	virtual const idDeclBeam *			FindBeam( const char *name, bool makeDefault = true ) = 0;
 };
 
 extern idDeclManager *		declManager;

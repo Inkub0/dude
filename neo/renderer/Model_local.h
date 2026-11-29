@@ -89,6 +89,7 @@ public:
 	virtual void				ReadFromDemoFile( class idDemoFile *f );
 	virtual void				WriteToDemoFile( class idDemoFile *f );
 	virtual int					GetSurfaceMask( const char *surface ) const;
+	virtual void				IntersectBounds( const idBounds &bounds, float displacement ) {}	// liquids ripple (idRenderModelLiquid)
 	virtual float				DepthHack() const;
 
 	void						MakeDefaultModel();

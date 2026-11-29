@@ -65,7 +65,8 @@ public:
 	virtual bool				WriteToSaveGame( idFile *savefile ) const;
 	virtual bool				ReadFromSaveGame( idFile *savefile );
 	virtual void				SetKeyBindingNames( void );
-	void						CallStartup( void );	// DUDE: Prey's (its game calls it once a GUI's parms are set)
+	virtual void				CallStartup( void );	// DUDE: Prey's (its game calls it once a GUI's parms are set)
+	virtual void				Translate( const char *fontname ) {}	// DUDE: Prey's translation effect, not drawn yet (docs/prey-port.md 3.10)
 	virtual bool				IsUniqued() const { return uniqued; };
 	virtual void				SetUniqued( bool b ) { uniqued = b; };
 	virtual void				SetCursor( float x, float y );
@@ -176,6 +177,9 @@ public:
 	virtual	idListGUI *			AllocListGUI( void ) const;
 	virtual void				FreeListGUI( idListGUI *listgui );
 	virtual void				RegisterIcon( const char *code, const char *shader, int x, int y, int w, int h );
+	virtual void				GetMouseState( int *x, int *y, int *button, bool *down );
+	virtual void				SetDebuggerInteractive( bool interactive ) { debuggerInteractive = interactive; }
+	virtual bool				DebuggerInteractive( void ) { return debuggerInteractive; }
 
 								// Quake 4: a "^i<code>" icon, NULL when none is registered
 	struct guiIcon_t {
@@ -192,5 +196,6 @@ private:
 
 	idList<idUserInterfaceLocal*> guis;
 	idList<idUserInterfaceLocal*> demoGuis;
+	bool						debuggerInteractive;	// Prey: SetDebuggerInteractive
 
 };

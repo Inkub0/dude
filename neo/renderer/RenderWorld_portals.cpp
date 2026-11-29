@@ -34,6 +34,9 @@ If you have questions concerning this license or the applicable additional terms
 #include "renderer/VertexCache.h"
 
 #include "renderer/tr_local.h"
+#include "idlib/MapFile.h"
+#include "renderer/PreyGamePortals.h"
+#include "framework/DeclEntityDef.h"
 
 /*
 
@@ -718,6 +721,11 @@ void idRenderWorldLocal::AddAreaEntityRefs( int areaNum, const portalStack_t *ps
 					&& entity->parms.allowSurfaceInViewID != tr.viewDef->renderView.viewID ) {
 				continue;
 			}
+			// DUDE: Prey's spirit visibility
+			if ( entity->preySpiritVisibility != 0
+					&& ( entity->preySpiritVisibility == 1 ) != tr.viewDef->viewSpiritEntities ) {
+				continue;
+			}
 		}
 
 		// cull reference bounds
@@ -1096,6 +1104,12 @@ void		idRenderWorldLocal::SetPortalState( qhandle_t portal, int blockTypes ) {
 		return;
 	}
 
+	// DUDE: a Prey game portal gates only the game's PVS (RegisterPreyGamePortals)
+	if ( preyGamePortal_t *gamePortal = PreyGamePortal( portal ) ) {
+		gamePortal->blockingBits = blockTypes;
+		return;
+	}
+
 	if ( portal < 1 || portal > numInterAreaPortals ) {
 		common->Error( "SetPortalState: bad portal number %i", portal );
 	}
@@ -1130,6 +1144,10 @@ GetPortalState
 int		idRenderWorldLocal::GetPortalState( qhandle_t portal ) {
 	if ( portal == 0 ) {
 		return 0;
+	}
+
+	if ( const preyGamePortal_t *gamePortal = PreyGamePortal( portal ) ) {	// DUDE
+		return gamePortal->blockingBits;
 	}
 
 	if ( portal < 1 || portal > numInterAreaPortals ) {
@@ -1180,4 +1198,261 @@ void idRenderWorldLocal::ShowPortals() {
 			im.End();
 		}
 	}
+}
+
+/*
+==============================================================================
+
+DUDE: Prey's game portals
+
+Retail's engine kept, next to the .proc's portals, a link per map entity that
+shows or leads to another place, and the game's PVS (Pvs.cpp, GAMEPORTAL_PVS)
+flooded through them: whatever stands where a portal, a sky window or a portal
+flow marker leads is in the player's PVS, so it thinks and draws (feedingtowerb's
+sky camera area holds a hunter). The rules follow openPREY's reading of the
+retail binary (src/renderer/RenderWorld_portals.cpp, retail sub_4d2650 /
+sub_4d4a90), written again here; docs/prey-port.md 6.1 lists what rests on it.
+
+==============================================================================
+*/
+
+/*
+==============
+R_PreyGamePortalDict
+
+A map entity's keys over its entityDef's, as the game spawns it.
+==============
+*/
+static void R_PreyGamePortalDict( const idMapEntity *mapEnt, idDict &dict ) {
+	dict.Clear();
+	const char *classname = mapEnt->epairs.GetString( "classname" );
+	if ( classname[0] != '\0' ) {
+		const idDecl *decl = declManager->FindType( DECL_ENTITYDEF, classname, false );
+		if ( decl != NULL && decl->GetState() != DS_DEFAULTED ) {
+			dict = static_cast<const idDeclEntityDef *>( decl )->dict;
+		}
+	}
+	dict.Copy( mapEnt->epairs );
+}
+
+/*
+==============
+R_PreyGamePortalAxis
+==============
+*/
+static idMat3 R_PreyGamePortalAxis( const idDict &dict ) {
+	if ( dict.FindKey( "rotation" ) != NULL ) {
+		return dict.GetMatrix( "rotation", "1 0 0 0 1 0 0 0 1" );
+	}
+	return idAngles( dict.GetFloat( "pitch" ), dict.GetFloat( "angle" ), dict.GetFloat( "roll" ) ).ToMat3();
+}
+
+/*
+==============
+R_PreyGamePortalTarget
+
+The entity a map entity links its area to, or NULL: a spawned entity (it has a
+spawnclass) not opted out with "noportal", naming a "cameraTarget" (portals, sky
+windows, consoles), a portal monster's "portal_buddy", or an info_portalflow's
+"portalTarget", that is in the map.
+==============
+*/
+static const char *R_PreyGamePortalTarget( const idDict &dict, const idMapFile *mapFile ) {
+	if ( dict.GetInt( "noportal" ) != 0 || dict.GetString( "spawnclass" )[0] == '\0' ) {
+		return NULL;
+	}
+	const char *target = dict.GetString( "cameraTarget" );
+	if ( dict.GetInt( "portal" ) != 0 && dict.FindKey( "portal_buddy" ) != NULL ) {
+		target = dict.GetString( "portal_buddy" );
+	}
+	if ( dict.FindKey( "portalTarget" ) != NULL ) {
+		target = dict.GetString( "portalTarget" );
+	}
+	if ( target[0] == '\0' || const_cast<idMapFile *>( mapFile )->FindEntity( target ) == NULL ) {
+		return NULL;
+	}
+	return target;
+}
+
+/*
+==============
+idRenderWorldLocal::RegisterPreyGamePortals
+
+The game calls it (RegisterGamePortals) once the level's world is loaded, before
+it builds its PVS. A link starts open; a portal monster's pair (the target is its
+"portal_buddy") starts closed, both ways unless "portal_noTeleport", its source
+raised by "offset_portal". An end outside every area drops the link, as in retail.
+==============
+*/
+void idRenderWorldLocal::RegisterPreyGamePortals( const idMapFile *mapFile ) {
+	FreePreyGamePortals();
+	if ( mapFile == NULL || numPortalAreas <= 0 ) {
+		return;
+	}
+
+	idDict dict, targetDict;
+	int dropped = 0;
+	for ( int i = 0; i < mapFile->GetNumEntities(); i++ ) {
+		R_PreyGamePortalDict( const_cast<idMapFile *>( mapFile )->GetEntity( i ), dict );
+		const char *targetName = R_PreyGamePortalTarget( dict, mapFile );
+		if ( targetName == NULL ) {
+			continue;
+		}
+		const idStr target = targetName;
+		R_PreyGamePortalDict( const_cast<idMapFile *>( mapFile )->FindEntity( target ), targetDict );
+
+		idVec3 src = dict.GetVector( "origin" );
+		const idVec3 dst = targetDict.GetVector( "origin" );
+		const idMat3 srcAxis = R_PreyGamePortalAxis( dict );
+		const idMat3 dstAxis = R_PreyGamePortalAxis( targetDict );
+		const bool pair = target.Icmp( dict.GetString( "portal_buddy" ) ) == 0;
+		if ( pair ) {
+			src += srcAxis[2] * dict.GetFloat( "offset_portal" );
+		}
+		const int srcArea = PointInArea( src );
+		const int dstArea = PointInArea( dst );
+		if ( srcArea < 0 || dstArea < 0 ) {
+			common->DPrintf( "game portal '%s' -> '%s': %s outside every area, no link\n", dict.GetString( "name" ), target.c_str(), srcArea < 0 ? "source" : "target" );
+			dropped++;
+			continue;
+		}
+
+		const int directions = ( pair && dict.GetInt( "portal_noTeleport" ) == 0 ) ? 2 : 1;
+		for ( int d = 0; d < directions; d++ ) {
+			preyGamePortal_t *portal = new preyGamePortal_t;
+			portal->src = d == 0 ? src : dst;
+			portal->dst = d == 0 ? dst : src;
+			portal->areas[0] = d == 0 ? srcArea : dstArea;
+			portal->areas[1] = d == 0 ? dstArea : srcArea;
+			portal->blockingBits = pair ? PS_BLOCK_ALL : PS_BLOCK_NONE;
+			portal->name = d == 0 ? dict.GetString( "name" ) : targetDict.GetString( "name" );
+			// counter-clockwise seen from its area, as the .proc's portals: the game takes the plane's
+			// reverse as pointing out of the area, here into the portal (against axis 0, its front)
+			const idMat3 &axis = d == 0 ? srcAxis : dstAxis;
+			const idVec3 right = axis[1] * 32.0f;
+			const idVec3 up = axis[2] * 32.0f;
+			portal->winding.SetNumPoints( 4 );
+			portal->winding[0] = idVec5( portal->src + right + up, idVec2( 0.0f, 0.0f ) );
+			portal->winding[1] = idVec5( portal->src + right - up, idVec2( 0.0f, 0.0f ) );
+			portal->winding[2] = idVec5( portal->src - right - up, idVec2( 0.0f, 0.0f ) );
+			portal->winding[3] = idVec5( portal->src - right + up, idVec2( 0.0f, 0.0f ) );
+			preyGamePortals.Append( portal );
+		}
+	}
+	common->Printf( "%i game portals (%i dropped: an end outside every area)\n", preyGamePortals.Num(), dropped );
+}
+
+void idRenderWorldLocal::FreePreyGamePortals( void ) {
+	preyGamePortals.DeleteContents( true );
+}
+
+qhandle_t idRenderWorldLocal::FindPreyGamePortal( const char *name ) const {
+	for ( int i = 0; name != NULL && i < preyGamePortals.Num(); i++ ) {
+		if ( !preyGamePortals[i]->name.Icmp( name ) ) {
+			return numInterAreaPortals + 1 + i;
+		}
+	}
+	return 0;
+}
+
+idRenderWorldLocal::preyGamePortal_t *idRenderWorldLocal::PreyGamePortal( qhandle_t handle ) const {
+	const int index = handle - numInterAreaPortals - 1;
+	return ( index >= 0 && index < preyGamePortals.Num() ) ? preyGamePortals[index] : NULL;
+}
+
+int idRenderWorldLocal::NumPreyGamePortalsInArea( int areaNum ) const {
+	int count = 0;
+	for ( int i = 0; i < preyGamePortals.Num(); i++ ) {
+		if ( preyGamePortals[i]->areas[0] == areaNum ) {
+			count++;
+		}
+	}
+	return count;
+}
+
+qhandle_t idRenderWorldLocal::PreyGamePortalInArea( int areaNum, int index ) const {
+	for ( int i = 0; i < preyGamePortals.Num(); i++ ) {
+		if ( preyGamePortals[i]->areas[0] == areaNum && index-- == 0 ) {
+			return numInterAreaPortals + 1 + i;
+		}
+	}
+	return 0;
+}
+
+/*
+==============
+idRenderWorldLocal::DrawPreyGamePortals
+
+g_showGamePortals: each link's source square, an arrow to its target while open
+(green; closed red), and its areas; every link, whatever the mode.
+==============
+*/
+void idRenderWorldLocal::DrawPreyGamePortals( int mode, const idMat3 &viewAxis ) {
+	for ( int i = 0; i < preyGamePortals.Num(); i++ ) {
+		const preyGamePortal_t *portal = preyGamePortals[i];
+		const bool open = ( portal->blockingBits & PS_BLOCK_VIEW ) == 0;
+		const idVec4 &color = open ? colorGreen : colorRed;
+		DebugWinding( color, portal->winding, vec3_origin, mat3_identity );
+		if ( open ) {
+			DebugArrow( color, portal->src, portal->dst, 16 );
+		}
+		DrawText( va( "%i -> %i %s", portal->areas[0], portal->areas[1], portal->name.c_str() ), portal->src + viewAxis[2] * 40.0f, 0.25f, color, viewAxis );
+	}
+}
+
+/*
+==============
+R_PreyGamePortalsFromArea
+
+DUDE: see PreyGamePortals.h; the sound world's ResolveOrigin.
+==============
+*/
+int R_PreyGamePortalsFromArea( const idRenderWorld *world, int areaNum, preyGamePortalFlow_t *out, int max ) {
+	const idRenderWorldLocal *local = static_cast<const idRenderWorldLocal *>( world );
+	int count = 0;
+	for ( int i = 0; local != NULL && i < local->preyGamePortals.Num() && count < max; i++ ) {
+		const idRenderWorldLocal::preyGamePortal_t *portal = local->preyGamePortals[i];
+		if ( portal->areas[0] != areaNum ) {
+			continue;
+		}
+		out[count].toArea = portal->areas[1];
+		out[count].blockingBits = portal->blockingBits;
+		out[count].src = portal->src;
+		out[count].dst = portal->dst;
+		count++;
+	}
+	return count;
+}
+
+/*
+==============
+R_PreyGamePortalMayCarry
+
+DUDE: see PreyGamePortals.h; idSoundEmitterLocal::Spatialize.
+==============
+*/
+bool R_PreyGamePortalMayCarry( const idRenderWorld *world, const idVec3 &from, const idVec3 &to, float maxDistance ) {
+	const idRenderWorldLocal *local = static_cast<const idRenderWorldLocal *>( world );
+	for ( int i = 0; local != NULL && i < local->preyGamePortals.Num(); i++ ) {
+		const idRenderWorldLocal::preyGamePortal_t *portal = local->preyGamePortals[i];
+		if ( portal->blockingBits & 8 ) {		// Prey's PS_BLOCK_SOUND
+			continue;
+		}
+		if ( ( portal->src - from ).LengthFast() + ( to - portal->dst ).LengthFast() < maxDistance ) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/*
+==============
+R_PreyAppendedMapName
+
+DUDE: see PreyGamePortals.h.
+==============
+*/
+const char *R_PreyAppendedMapName( const idRenderWorld *world ) {
+	const idRenderWorldLocal *local = static_cast<const idRenderWorldLocal *>( world );
+	return local != NULL ? local->appendedMapName.c_str() : "";
 }

@@ -117,8 +117,11 @@ void idDeclFX::List( void ) const {
 idDeclFX::ParseSingleFXAction
 ================
 */
-void idDeclFX::ParseSingleFXAction( idLexer &src, idFXSingleAction& FXAction ) {
+void idDeclFX::ParseSingleFXAction( idLexer &src, idFXSingleAction& FXAction, fxActionPrey_t &prey ) {
 	idToken token;
+
+	prey.useAxis = FXAXIS_PREY_CURRENT;
+	prey.dir.Zero();
 
 	FXAction.type = -1;
 	FXAction.sibling = -1;
@@ -262,6 +265,7 @@ void idDeclFX::ParseSingleFXAction( idLexer &src, idFXSingleAction& FXAction ) {
 			v.Normalize();
 			FXAction.axis = v.ToMat3();
 			FXAction.explicitAxis = true;
+			prey.dir = v;		// DUDE: Prey's game orients by the vector itself (preyActions)
 			continue;
 		}
 
@@ -417,11 +421,28 @@ void idDeclFX::ParseSingleFXAction( idLexer &src, idFXSingleAction& FXAction ) {
 			continue;
 		}
 
-		// DUDE: Prey's FX keywords: useAxis <normal|bounce|current|customlocal|incoming> (how the
-		// effect is oriented) is game data Doom 3's idFXSingleAction has no field for; its game
-		// library will need it (docs/prey-port.md P5), so it is read and not kept yet
+		// DUDE: Prey's FX keyword useAxis <current|normal|bounce|incoming|customlocal> (how the
+		// effect is oriented; retail also writes a number, "useAxis 1"), game data Doom 3's
+		// idFXSingleAction has no field for: kept in preyActions for Prey's game library
 		if ( GameTitle::Get().title == GAME_TITLE_PREY && !token.Icmp( "useAxis" ) ) {
-			Fx_PreyReportOnce( token, GetName() );
+			static const char *axisNames[] = { "current", "normal", "bounce", "incoming", "customlocal" };
+			idToken value;
+			if ( src.ReadTokenOnLine( &value ) ) {
+				if ( value.type == TT_NUMBER ) {
+					prey.useAxis = idMath::ClampInt( FXAXIS_PREY_CURRENT, FXAXIS_PREY_CUSTOMLOCAL, value.GetIntValue() );
+				} else {
+					int i;
+					for ( i = 0; i < (int)( sizeof( axisNames ) / sizeof( axisNames[0] ) ); i++ ) {
+						if ( !value.Icmp( axisNames[i] ) ) {
+							prey.useAxis = i;
+							break;
+						}
+					}
+					if ( i == (int)( sizeof( axisNames ) / sizeof( axisNames[0] ) ) ) {
+						src.Warning( "unknown useAxis '%s' in '%s': the current axis", value.c_str(), GetName() );
+					}
+				}
+			}
 			Decl_SkipValuesOnLine( src );
 			continue;
 		}
@@ -471,8 +492,12 @@ bool idDeclFX::Parse( const char *text, const int textLength ) {
 
 		if ( !token.Icmp( "{" ) ) {
 			idFXSingleAction action;
-			ParseSingleFXAction( src, action );
+			fxActionPrey_t prey;
+			ParseSingleFXAction( src, action, prey );
 			events.Append( action );
+			if ( GameTitle::Get().title == GAME_TITLE_PREY ) {
+				preyActions.Append( prey );		// DUDE: Prey's orientation, in step with events
+			}
 			continue;
 		}
 
@@ -520,4 +545,5 @@ idDeclFX::FreeData
 */
 void idDeclFX::FreeData( void ) {
 	events.Clear();
+	preyActions.Clear();
 }

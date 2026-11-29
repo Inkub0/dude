@@ -64,7 +64,7 @@ mkdir -p "$CONFIG/nullgame"
 echo "smoke-guis.sh: $API, ${#GUIS[@]} GUIs, log in $OUT"
 log="$OUT/run.log"
 start=$(date +%s.%N)
-timeout -k 10 "$TIMEOUT" "$ROOT/run-prey.sh" \
+PREY_NULLGAME=1 timeout -k 10 "$TIMEOUT" "$ROOT/run-prey.sh" \
 	+set fs_configpath "$CONFIG" \
 	+set r_graphicsAPI "$API" \
 	+set r_vkCrashLogging 1 \

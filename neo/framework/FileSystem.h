@@ -295,6 +295,11 @@ public:
 	virtual idFile *		GetNewFileMemory( void ) = 0;
 							// Raven warned about files loaded while this was off (not precached); DUDE does not
 	void					SetIsFileLoadingAllowed( bool mode ) {}
+
+	// ---- Prey game library (appended, as above) -----
+							// a file at a full OS path opened for appending (created when missing);
+							// sync flushes every write
+	virtual idFile *		OpenExplicitFileAppend( const char *OSPath, bool sync = false ) = 0;
 };
 
 extern idFileSystem *		fileSystem;

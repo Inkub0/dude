@@ -86,6 +86,13 @@ idCVar idSoundSystemLocal::s_voiceDuckVolume( "s_voiceDuckVolume", "-4.5", CVAR_
 idCVar idSoundSystemLocal::s_voiceDuckFadeTimeOut( "s_voiceDuckFadeTimeOut", "0.2", CVAR_SOUND | CVAR_FLOAT, "Prey: seconds the voice duck takes to lower them" );
 idCVar idSoundSystemLocal::s_voiceDuckFadeTimeIn( "s_voiceDuckFadeTimeIn", "0.5", CVAR_SOUND | CVAR_FLOAT, "Prey: seconds they take to come back" );
 // DUDE: Prey's music volume (Options > Audio's music slider); retail's default and flags
+// DUDE: Prey's lip sync. Its talking heads' animations start a line with "frame 1 sound_voice"; the
+// retail mixer first played a sound at its trigger time, a mix block (4096 samples, 93 ms) after the
+// game asked, and the faces were timed to that. The OpenAL path starts a source at the next mix, and
+// the faces reach the screen a few frames after the game poses them. The voice and second voice
+// channels' trigger time is set this far ahead (idSoundEmitterLocal::StartSound) and they wait for
+// it. 186 = two mix blocks, the user's match on roadhouse (2026-11-27); 93 = the original mixer's.
+idCVar idSoundSystemLocal::s_preyVoiceDelay( "s_preyVoiceDelay", "186", CVAR_SOUND | CVAR_ARCHIVE | CVAR_INTEGER, "Prey: milliseconds a voice line waits after the game starts it, so the talking heads' lip sync matches (93 = the original mixer's own delay, 0 = at once)", 0, 500 );
 idCVar idSoundSystemLocal::s_musicVolume( "s_musicVolume_dB", "0", CVAR_SOUND | CVAR_ARCHIVE | CVAR_FLOAT, "Prey: music volume in dB (its music class takes it in place of s_volume_dB)" );
 idCVar idSoundSystemLocal::s_lowPassSpirit( "s_lowPassSpirit", "-3000", CVAR_SOUND | CVAR_FLOAT, "Prey: EAX occlusion (mB, -10000..0) of normal-class sounds in the spirit world, read as it is entered", -10000.0f, 0.0f );
 

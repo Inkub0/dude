@@ -43,9 +43,15 @@ If you have questions concerning this license or the applicable additional terms
 // out of expRegister_t so every value in it is dhewm3's (tools/check_dhewm3_abi.py: a 1.5.5 game
 // library sees the same enum), and the material code below starts its constants and temporaries at
 // EXP_REG_NUM_RESERVED, not EXP_REG_NUM_PREDEFINED. Same register layout as when the distance term sat
-// inside the enum: it is still register 21, the first constant still 22.
+// inside the enum: it is still register 21 (the Prey view filters follow it).
 static const int EXP_REG_DISTANCE		= EXP_REG_NUM_PREDEFINED;		// Prey's "distance" term (eye to entity / light origin)
-static const int EXP_REG_NUM_RESERVED	= EXP_REG_NUM_PREDEFINED + 1;
+// Prey's view filters (a stage's scopeView / notScopeView, shuttleView, spiritWalk / notSpiritWalk tag,
+// ANDed into its condition by ParseStage): 1 while the view is the rifle's zoom, the shuttle's cockpit
+// (the game's SetScopeView / SetShuttleView), one that sees spirit entities (viewDef_t::viewSpiritEntities)
+static const int EXP_REG_PREY_SCOPE		= EXP_REG_NUM_PREDEFINED + 1;
+static const int EXP_REG_PREY_SHUTTLE	= EXP_REG_NUM_PREDEFINED + 2;
+static const int EXP_REG_PREY_SPIRIT	= EXP_REG_NUM_PREDEFINED + 3;
+static const int EXP_REG_NUM_RESERVED	= EXP_REG_NUM_PREDEFINED + 4;
 
 /*
 
@@ -1558,6 +1564,10 @@ void idMaterial::ParseStage( idLexer &src, const textureRepeat_t trpDefault ) {
 	int					matrix[2][3];
 	newShaderStage_t	newStage;
 	bool				glslStage = false;	// DUDE: Quake 4 glslProgram stage, dropped after parsing
+	// DUDE: Prey's view tags on this stage (see the Prey keywords below)
+	enum { VIEW_SCOPE = 1, VIEW_NOT_SCOPE = 2, VIEW_SHUTTLE = 4, VIEW_NOT_SHUTTLE = 8, VIEW_SPIRIT = 16, VIEW_NOT_SPIRIT = 32 };
+	int					preyViewTags = 0;
+	bool				preyGlowStage = false;
 
 	if ( numStages >= MAX_SHADER_STAGES ) {
 		SetMaterialFlag( MF_DEFAULTED );
@@ -2043,23 +2053,29 @@ void idMaterial::ParseStage( idLexer &src, const textureRepeat_t trpDefault ) {
 		// DUDE: Prey (2006) stage keywords (see Mtr_IsPrey)
 		if ( Mtr_IsPrey() ) {
 			// Stages DUDE does not keep: Prey's shader levels 1-3 draw with its own ARB programs
-			// (P9, opt-in; every one comes with a shaderFallback twin, or is an extra effect),
-			// and the rifle-scope, shuttle and spirit-walk views are not there until the game
-			// library has them (P3/P5). The rest of the stage is skipped unparsed: a shader-level
-			// tag leads its stage (its "blend shader" and program lines are never read), a view
-			// tag ends one made of ordinary keywords.
-			if ( !token.Icmpn( "shaderLevel", 11 ) || !token.Icmp( "scopeView" ) || !token.Icmp( "shuttleView" )
-				 || !token.Icmp( "spiritWalk" ) ) {
+			// (P9, opt-in; every one comes with a shaderFallback twin, or is an extra effect). The
+			// rest of the stage is skipped unparsed: the tag leads its stage (its "blend shader" and
+			// program lines are never read).
+			if ( !token.Icmpn( "shaderLevel", 11 ) ) {
 				src.SkipBracedSection( false );
 				return;		// the slot is reused, as for a Quake 4 GLSL stage
 			}
-			// stages for the normal view: shaderFallback (decision 3: the default), not-scope,
-			// not-spirit-walk
-			if ( !token.Icmpn( "shaderFallback", 14 ) || !token.Icmp( "notScopeView" ) || !token.Icmp( "notSpiritWalk" ) ) {
+			// shaderFallback: the default (decision 3)
+			if ( !token.Icmpn( "shaderFallback", 14 ) ) {
 				continue;
 			}
+			// the views a stage is limited to, anywhere in the stage: the rifle's zoom (9 stages, the
+			// scope's glowing blood and gibs; 3 hidden there), the shuttle's cockpit (61), spirit walk
+			// (31; 15 hidden there). Applied to the stage's condition once it is parsed.
+			if ( !token.Icmp( "scopeView" ) ) { preyViewTags |= VIEW_SCOPE; continue; }
+			if ( !token.Icmp( "notScopeView" ) ) { preyViewTags |= VIEW_NOT_SCOPE; continue; }
+			if ( !token.Icmp( "shuttleView" ) ) { preyViewTags |= VIEW_SHUTTLE; continue; }
+			if ( !token.Icmp( "notShuttleView" ) ) { preyViewTags |= VIEW_NOT_SHUTTLE; continue; }
+			if ( !token.Icmp( "spiritWalk" ) ) { preyViewTags |= VIEW_SPIRIT; continue; }
+			if ( !token.Icmp( "notSpiritWalk" ) ) { preyViewTags |= VIEW_NOT_SPIRIT; continue; }
+			// a stage that also draws into the glow overlay (RB_RHI_PreyGlowOverlay); the scene draws it too
 			if ( !token.Icmp( "glowStage" ) ) {
-				Mtr_PreyReportOnce( token, GetName(), "drawn as an ordinary stage (no glow overlay yet)" );
+				preyGlowStage = true;
 				continue;
 			}
 			if ( !token.Icmp( "highres" ) || !token.Icmp( "specularExp" ) || !token.Icmp( "fragmentParm" ) ) {
@@ -2080,6 +2096,27 @@ void idMaterial::ParseStage( idLexer &src, const textureRepeat_t trpDefault ) {
 	// DUDE: a Quake 4 GLSL stage is not kept (see glslProgram above); its slot is reused
 	if ( glslStage ) {
 		return;
+	}
+
+	// DUDE: Prey's view tags - the stage draws only while its condition holds and the view is (or is
+	// not) the one the tag names: its condition ANDed with that view register (EvaluateRegisters)
+	if ( preyViewTags != 0 ) {
+		const struct { int tag; int reg; bool want; } filters[] = {
+			{ VIEW_SCOPE, EXP_REG_PREY_SCOPE, true }, { VIEW_NOT_SCOPE, EXP_REG_PREY_SCOPE, false },
+			{ VIEW_SHUTTLE, EXP_REG_PREY_SHUTTLE, true }, { VIEW_NOT_SHUTTLE, EXP_REG_PREY_SHUTTLE, false },
+			{ VIEW_SPIRIT, EXP_REG_PREY_SPIRIT, true }, { VIEW_NOT_SPIRIT, EXP_REG_PREY_SPIRIT, false },
+		};
+		for ( int i = 0; i < (int)( sizeof( filters ) / sizeof( filters[0] ) ); i++ ) {
+			if ( preyViewTags & filters[i].tag ) {
+				const int test = filters[i].want ? filters[i].reg : EmitOp( filters[i].reg, GetExpressionConstant( 0 ), OP_TYPE_EQ );
+				ss->conditionRegister = EmitOp( ss->conditionRegister, test, OP_TYPE_AND );
+			}
+		}
+		pd->registersAreConstant = false;
+	}
+
+	if ( preyGlowStage ) {
+		pd->parseStageExtras[ ss - pd->parseStages ].preyGlowStage = true;
 	}
 
 	// if we are using newStage, allocate a copy of it
@@ -3274,6 +3311,10 @@ void idMaterial::EvaluateRegisters( float *registers, const float shaderParms[MA
 	registers[EXP_REG_GLOBAL7] = view->renderView.shaderParms[7];
 	// DUDE: Prey's distance term (only Prey materials read it)
 	registers[EXP_REG_DISTANCE] = ( distanceOrigin != NULL ) ? ( view->renderView.vieworg - *distanceOrigin ).Length() : 0.0f;
+	// DUDE: Prey's view filters (ParseStage)
+	registers[EXP_REG_PREY_SCOPE] = tr.scopeView ? 1.0f : 0.0f;
+	registers[EXP_REG_PREY_SHUTTLE] = tr.shuttleView ? 1.0f : 0.0f;
+	registers[EXP_REG_PREY_SPIRIT] = view->viewSpiritEntities ? 1.0f : 0.0f;
 
 	op = ops;
 	for ( i = 0 ; i < numOps ; i++, op++ ) {

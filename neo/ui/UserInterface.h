@@ -140,6 +140,12 @@ public:
 								// drawn, after any 4:3 fitting or anchoring: the third-person crosshair
 								// follows the aim point this way. Persists until set again; 0, 0 is the default
 	virtual void				SetDrawOffset( float x, float y ) = 0;
+
+	// ---- Prey game library (appended, as above) -----
+								// runs the desktop's onStartup once the game has set the GUI's parms
+	virtual void				CallStartup( void ) = 0;
+								// Prey's text translation effect (its consoles' alien script), named font
+	virtual void				Translate( const char *fontname ) = 0;
 };
 
 
@@ -188,6 +194,13 @@ public:
 	// ---- Quake 4 game library (appended) -------------------------------------------------
 								// the icon a "^i<code>" text escape draws: a material, optionally a part of it
 	virtual void				RegisterIcon( const char *code, const char *shader, int x = -1, int y = -1, int w = -1, int h = -1 ) = 0;
+
+	// ---- Prey game library (appended) -----
+								// the full-screen GUI cursor and mouse button, for the game's in-game debugger
+	virtual void				GetMouseState( int *x, int *y, int *button, bool *down ) = 0;
+								// while set, that debugger's GUI takes the mouse
+	virtual void				SetDebuggerInteractive( bool interactive ) = 0;
+	virtual bool				DebuggerInteractive( void ) = 0;
 };
 
 extern idUserInterfaceManager *	uiManager;

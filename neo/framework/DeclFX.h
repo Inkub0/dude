@@ -99,6 +99,22 @@ typedef struct {
 //
 // grouped fx structures
 //
+// DUDE: Prey's per-action orientation (its game library reads it as its fxAxis, prey/GamePrey.h):
+// "useAxis" names which axis the action's effect takes - the entity's, the hit surface's normal,
+// the bounce, the incoming direction, or the action's own "axis" vector as given (customlocal)
+enum {
+	FXAXIS_PREY_CURRENT = 0,
+	FXAXIS_PREY_NORMAL,
+	FXAXIS_PREY_BOUNCE,
+	FXAXIS_PREY_INCOMING,
+	FXAXIS_PREY_CUSTOMLOCAL
+};
+
+typedef struct {
+	int						useAxis;			// FXAXIS_PREY_*
+	idVec3					dir;				// the action's "axis" vector, normalized (zero without one)
+} fxActionPrey_t;
+
 class idDeclFX : public idDecl {
 public:
 	virtual size_t			Size( void ) const;
@@ -111,8 +127,18 @@ public:
 	idList<idFXSingleAction>events;
 	idStr					joint;
 
+	// DUDE (appended: the decl manager allocates decls, so what a dhewm3 game library reads keeps its
+	// place): Prey's orientation of each event, events[i]'s in preyActions[i]; empty for other titles
+	idList<fxActionPrey_t>	preyActions;
+							// an event's, found by its place in events (the current axis for none)
+	const fxActionPrey_t &	PreyActionFor( const idFXSingleAction &action ) const {
+								static const fxActionPrey_t none = { FXAXIS_PREY_CURRENT, idVec3( 0.0f, 0.0f, 0.0f ) };
+								const int i = (int)( &action - events.Ptr() );
+								return ( events.Num() > 0 && i >= 0 && i < preyActions.Num() ) ? preyActions[i] : none;
+							}
+
 private:
-	void					ParseSingleFXAction( idLexer &src, idFXSingleAction& FXAction );
+	void					ParseSingleFXAction( idLexer &src, idFXSingleAction& FXAction, fxActionPrey_t &prey );
 };
 
 #endif /* !__DECLFX_H__ */
