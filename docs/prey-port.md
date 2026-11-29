@@ -1245,8 +1245,11 @@ the sound features verified by console tests.
      - Null game: `viewShot <delayMsec> <file> <x y z pitch yaw roll> [command]` (holds the camera, ignoring
        input, takes the screenshot after the delay in game time, then runs the command), and `setviewpos` takes
        a roll (two multiplayer cameras are rolled: `dmescher` 86 degrees, `dmtunnelrat_8` 180).
-     - `com_preyWideLoading` (archived, default **0**: retail's 4:3 pictures): with 1, a level whose wide picture
-       is installed loads over it; a save's own screenshot still comes first, as retail. The picture fills the
+     - `com_preyWideLoading` (archived, default **1** since 2026-11-29, user: "active by default but only if your monitor
+       is wider than 4:3"; was 0): on a screen wider than 4:3 (aspect above 1.4, where menus fit to 4:3, as Quake 4's
+       widescreen loading screen) a level whose wide picture is installed loads over it, the same view whose 4:3
+       middle is retail's; a 4:3 screen keeps retail's picture, and 0 keeps it everywhere. Fidelity: the widened
+       picture is DUDE's; retail stretched its 4:3 one. A save's own screenshot still comes first, as retail. The picture fills the
        whole screen (`idWindow::DrawBackground`, as the menu's still of the game does), cut to the screen's shape
        rather than stretched: a 16:9 screen shows its middle 16:9, a 32:9 screen its middle band. The title bar
        and the progress bar stay where the 4:3 layout puts them.

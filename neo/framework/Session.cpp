@@ -66,10 +66,13 @@ idCVar	idSessionLocal::com_fixedTic( "com_fixedTic", "0", CVAR_SYSTEM | CVAR_INT
 extern idCVar com_interpolate; // declared in Common.cpp; when set, don't block waiting for the next game tic
 // DUDE: Prey's subtitles setting (the Options menu's Subtitles choice writes it); retail's default, off
 idCVar g_subtitles( "g_subtitles", "0", CVAR_SYSTEM | CVAR_BOOL | CVAR_ARCHIVE, "Prey: display subtitles" );
-// DUDE: Prey's loading screens with DUDE's 21:9 recaptures of retail's loading pictures (opt-in; retail's are 4:3)
-idCVar com_preyWideLoading( "com_preyWideLoading", "0", CVAR_SYSTEM | CVAR_BOOL | CVAR_ARCHIVE,
-	"Prey: a level loads over DUDE's 21:9 recapture of its loading picture, filling the screen, where one is installed "
-	"(guis/assets/loading/wide/<map>, made by tools/prey/capture-wide-loading.sh); 0 = retail's 4:3 pictures" );
+// DUDE: Prey's loading screens with DUDE's 21:9 recaptures of retail's loading pictures (user, 2026-11-29: on by
+// default, on a screen wider than 4:3 only; retail's are 4:3)
+idCVar com_preyWideLoading( "com_preyWideLoading", "1", CVAR_SYSTEM | CVAR_BOOL | CVAR_ARCHIVE,
+	"Prey: on a screen wider than 4:3, a level loads over DUDE's 21:9 recapture of its loading picture, where one is "
+	"installed (guis/assets/loading/wide/<map>, made by tools/prey/capture-wide-loading.sh): the same view, its 4:3 "
+	"middle as retail's, widened to the screen's shape. A 4:3 screen keeps retail's picture. 0 = retail's 4:3 pictures "
+	"everywhere" );
 extern idCVar r_scaleMenusTo43;
 
 // DUDE benchmark (docs/benchmark.md). Doom 3's timedemo consumed one 30 Hz demo frame per
@@ -2071,7 +2074,11 @@ void idSessionLocal::LoadLoadingGui( const char *mapName ) {
 			}
 		}
 		// DUDE (opt-in): the map's 21:9 recapture, drawn over the whole screen (idWindow::DrawBackground)
-		if ( image.IsEmpty() && com_preyWideLoading.GetBool() ) {
+		// on a screen wider than 4:3 only, from the aspect where menus fit to 4:3 (idDeviceContext::SetMenuScaleFix,
+		// as Quake 4's widescreen loading screen, Q4Gui_SetWidescreenVars): a 4:3 screen keeps retail's picture
+		const int loadW = renderSystem->GetScreenWidth(), loadH = renderSystem->GetScreenHeight();
+		const bool wideScreen = loadH > 0 && (float)loadW / (float)loadH > 1.4f;
+		if ( image.IsEmpty() && com_preyWideLoading.GetBool() && wideScreen ) {
 			const idStr wideShot = va( "guis/assets/loading/wide/%s", stripped.c_str() );
 			idFile *f = fileSystem->OpenFileRead( wideShot + ".tga" );
 			if ( f != NULL ) {
