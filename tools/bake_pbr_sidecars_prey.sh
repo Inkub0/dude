@@ -6,6 +6,8 @@
 #     places), then the null game's folder in Prey's DUDE user folder
 #     (~/.local/share/dude/prey/nullgame): its generated/aomaps (bake_ao_prey.sh) become the AO of
 #     md5 models, as the Doom 3 and Quake 4 packs do. Bake AO first for characters to get theirs.
+#   edits: the PBR editor's "Save for next bake" steps in Prey's user folder
+#     (~/.local/share/dude/prey/base/pbr/edits/*.cfg), copied alone into a source folder of their own
 #   table: prey/base/pbr/pbr_materials.cfg (tools/pbr_classify_prey.py), whose classes anchor the
 #     roughness and metalness and zero the metalness of non-metal classes
 #   --default-metal 0: a material the table does not list (paper, posters, decals) is not metal
@@ -47,6 +49,17 @@ EXTRA=("$@")
 
 ARGS=(-s "$PREY/base")
 [ -d "$DATA/nullgame" ] && ARGS+=(-s "$DATA/nullgame")
+# the PBR editor's "Save for next bake" steps: Prey's user folder ($DATA/base/pbr/edits/*.cfg). That
+# folder also holds the installed pack, which the bake must not read back as a source, so only the
+# edit files are copied into a folder of their own and searched last (later wins)
+EDITS_SRC="$DUDE/build/pbr-sidecars/prey-edits-source"
+rm -rf "$EDITS_SRC"
+if compgen -G "$DATA/base/pbr/edits/*.cfg" >/dev/null; then
+	mkdir -p "$EDITS_SRC/pbr/edits"
+	cp "$DATA/base/pbr/edits/"*.cfg "$EDITS_SRC/pbr/edits/"
+	ARGS+=(-s "$EDITS_SRC")
+	echo "per-texture edits from: $DATA/base/pbr/edits/ ($(ls "$EDITS_SRC/pbr/edits" | tr '\n' ' '))"
+fi
 if [ ${#MAPS[@]} -eq 0 ]; then
 	for m in feedingtowera roadhouse feedingtowerb lotaa feedingtowerc feedingtowerd salvage salvageboss \
 	         lotab shuttlea shuttleb biolabsa biolabsb superportal harvestera harvesterb spindlea spindleb \
