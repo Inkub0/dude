@@ -94,6 +94,20 @@ void idSessionLocal::StartMenu( bool playIntro ) {
 	SetGUI( guiMainMenu, NULL );
 	guiMainMenu->HandleNamedEvent( playIntro ? "playIntro" : "noIntro" );
 
+	// DUDE (GitHub #36): Quake 4's mainmenu.gui (every retail version) has two "NoIntro" handlers on its desktop,
+	// an empty one first and the one that starts the menu music second, and a window runs only the first handler
+	// of a name (idWindow::RunNamedEvent). The intro videos start the music when they end or are skipped
+	// (resetTime "menuMusic"), so only a start without them (+disconnect, +map ... then back) opened a silent
+	// menu - in retail too. On the first menu without the intro, fire the menu's own MusicRestart (resetTime
+	// "MenuMusic" "0", the same as skipping the videos). Later menus (in-game ESC, after a game) are unchanged.
+	static bool q4MenuMusicStarted = false;
+	if ( playIntro ) {
+		q4MenuMusicStarted = true;		// the videos start it themselves
+	} else if ( !q4MenuMusicStarted && !mapSpawned && GameTitle::Get().title == GAME_TITLE_QUAKE4 ) {
+		q4MenuMusicStarted = true;
+		guiMainMenu->HandleNamedEvent( "MusicRestart" );
+	}
+
 
 	if(fileSystem->HasD3XP()) {
 		guiMainMenu->SetStateString("game_list", common->GetLanguageDict()->GetString( "#str_07202" ));
