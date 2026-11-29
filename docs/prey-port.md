@@ -1774,12 +1774,16 @@ here as the port goes on.
     (retail: `notarget` first; `teleport monster_droid_1` and step back if it has flown off); turn
     until it sits at the edge of the screen: it must not vanish before it leaves the view (bounds);
   - `map game/harvesterb`, `setviewpos 12264 1800 4168 90`: `monster_droid_indoor_2`, 0.7x.
-- [ ] **Cave paintings** (`lotaa`, `textures/dreamworld/cavepaint1-6`, the only Prey materials
-  whose lit stage carries its own blend: `blend diffusemap` + `blend filter` on grey figures over
-  pure black) - `map game/lotaa`, `setviewpos 880 1640 300 0`, the east wall by the torches.
-  DUDE now draws them translucent: each light adds the lit figures onto the rock, so the black
-  vanishes (before: opaque black panels, Doom 3's rule). Check that retail shows pale figures on
-  bare rock and how bright they are; in spirit walk they glow (their `spiritWalk` stage, P5).
+- [ ] **Decals lit through a plain diffuse stage** (34 `DECAL_MACRO` materials: `salvage`'s Keeper glyph
+  `textures/decals/glyphdecal3`, the warning signs, the puddles, `lotaa`'s cave paintings
+  `textures/dreamworld/cavepaint1-6`). Retail's decal macros (`DECAL_MACRO`, `SCORCH_MACRO`, `OVERLAY_MACRO`) make
+  the material translucent (openPREY's reading of PREY.exe), so each light adds the lit picture onto the wall and a
+  black background adds nothing; Doom 3's `DECAL_MACRO` draws such a decal opaque, a black panel (user, 2026-11-29,
+  `salvage`; first seen on the cave paintings 2026-11-22, then fixed for their own blend only). DUDE now applies
+  Prey's macro state (`Mtr_PreyDecalMacro`). Check: the cave paintings (`map game/lotaa`, `setviewpos 880 1640 300 0`,
+  the east wall by the torches: pale figures on bare rock, their brightness; in spirit walk they glow) and the glyph
+  on `salvage`'s wall (no black square). `DECAL_ALPHATEST_MACRO` is also translucent in retail; DUDE keeps it alpha
+  tested (its cut-out), as DUDE's lit translucent surfaces have no alpha test.
 - [ ] **Lit overhang ceiling, `lotaa`** (user-noticed 2026-11-22: "the shadow on the far walls should continue on the
   ceiling") - `map game/lotaa`, `setviewpos 352 96 34 74`, look up about 16 degrees (DUDE: `setviewpos 352 96 34 74 -16`),
   the alcove with two torches. The underside of the overhang (`nurock7.ASE`) faces away from the sun; its light is the

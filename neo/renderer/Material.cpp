@@ -379,6 +379,25 @@ static bool Mtr_IsPrey( void ) {
 }
 
 /*
+================
+Mtr_PreyDecalMacro
+
+DUDE: what Prey's decal macros (DECAL_MACRO, SCORCH_MACRO, OVERLAY_MACRO) set on top of Doom 3's
+DECAL_MACRO, as openPREY reads PREY.exe: the material is translucent, takes no impacts and no
+overlays. Translucent is what matters to the eye: a decal lit through a plain diffuse stage (34 of
+them: the Keeper glyphs, warning signs, puddles, lotaa's cave paintings) has each light ADD its lit
+picture onto the wall, so its black background adds nothing; Doom 3's rule drew it opaque, a black
+panel. decal_alphatest_macro is the fourth (also translucent in retail): DUDE keeps it alpha tested,
+the cut-out it draws, as its lit translucent surfaces have no alpha test (docs/prey-port.md 6.1).
+================
+*/
+static void Mtr_PreyDecalMacro( int &surfaceFlags, materialCoverage_t &coverage, bool &allowOverlays ) {
+	surfaceFlags |= SURF_NOIMPACT;
+	coverage = MC_TRANSLUCENT;
+	allowOverlays = false;
+}
+
+/*
 DUDE r_preyLitFoliage (opt-in, Prey only): Prey's bushes (models/mapobjects/lota/shrub and its deathwalk twin
 shrub_dw, the only two materials of this shape) are unlit by authoring - one alpha-blended stage tinted by the
 entity colour ("colored"), noshadows, two-sided - and each bush's _color stands in for its light (lotaa: 84 of 97
@@ -2804,6 +2823,11 @@ void idMaterial::ParseMaterial( idLexer &src ) {
 
 			// noShadows
 			SetMaterialFlag( MF_NOSHADOWS );
+
+			// DUDE: Prey's own DECAL_MACRO (see Mtr_PreyDecalMacro)
+			if ( Mtr_IsPrey() ) {
+				Mtr_PreyDecalMacro( surfaceFlags, coverage, allowOverlays );
+			}
 			continue;
 		}
 		else if ( token == "{" ) {
@@ -2816,14 +2840,23 @@ void idMaterial::ParseMaterial( idLexer &src ) {
 			surfaceFlags = ( surfaceFlags & ~SURF_TYPE_MASK ) | Mtr_PreySurfaceType( token );
 			continue;
 		}
-		else if ( Mtr_IsPrey() && ( !token.Icmp( "decal_alphatest_macro" ) || !token.Icmp( "scorch_macro" ) ) ) {
-			// Prey's decal macros: Doom 3's DECAL_MACRO (the alpha test is the stages' own)
+		else if ( Mtr_IsPrey() && ( !token.Icmp( "decal_alphatest_macro" ) || !token.Icmp( "scorch_macro" )
+		                            || !token.Icmp( "overlay_macro" ) ) ) {
+			// Prey's other decal macros: Doom 3's DECAL_MACRO, then Prey's state (Mtr_PreyDecalMacro).
+			// decal_alphatest_macro keeps the polygon offset retail drops: it stays an alpha-tested
+			// (perforated) surface here, whose depth prepass needs it against the wall
 			SetMaterialFlag( MF_POLYGONOFFSET );
 			polygonOffset = 1;
 			surfaceFlags |= SURF_DISCRETE;
 			contentFlags &= ~CONTENTS_SOLID;
 			sort = SS_DECAL;
 			SetMaterialFlag( MF_NOSHADOWS );
+			if ( token.Icmp( "decal_alphatest_macro" ) ) {
+				Mtr_PreyDecalMacro( surfaceFlags, coverage, allowOverlays );
+			} else {
+				surfaceFlags |= SURF_NOIMPACT;
+				allowOverlays = false;
+			}
 			continue;
 		}
 		else if ( Mtr_IsPrey() && !token.Icmp( "skybox_macro" ) ) {
@@ -2834,8 +2867,8 @@ void idMaterial::ParseMaterial( idLexer &src ) {
 			SetMaterialFlag( MF_NOSHADOWS );
 			continue;
 		}
-		else if ( Mtr_IsPrey() && ( !token.Icmp( "overlay_macro" ) || !token.Icmp( "seeThru" ) || !token.Icmp( "noSeeThru" ) ) ) {
-			// overlay_macro: wound overlays, a no-op as Prey expands it; seeThru: AI sight (P5)
+		else if ( Mtr_IsPrey() && ( !token.Icmp( "seeThru" ) || !token.Icmp( "noSeeThru" ) ) ) {
+			// seeThru: AI sight (P5)
 			continue;
 		}
 		else if ( Mtr_IsPrey() && !token.Icmp( "skyboxPortal" ) ) {
@@ -3030,25 +3063,6 @@ bool idMaterial::Parse( const char *text, const int textLength ) {
 		} else if ( numStages != numAmbientStages ) {
 			// we have an interaction draw
 			coverage = MC_OPAQUE;
-			// DUDE: Prey (2006) gives a lighting stage a blend of its own on its six cave paintings
-			// (textures/dreamworld/cavepaint*: DECAL_MACRO, "blend diffusemap" then "blend filter",
-			// grey figures on pure black). Doom 3 ignores a lighting stage's blend, so the decal is
-			// opaque and hides the rock behind its black. Prey: a lighting stage blended with the
-			// destination makes the material translucent, so each light ADDS the lit figures onto
-			// the rock (Doom 3's translucent interactions) and the black adds nothing. Inferred from
-			// the textures, retail check in docs/prey-port.md 6.1.
-			if ( Mtr_IsPrey() ) {
-				for ( i = 0; i < numStages; i++ ) {
-					const shaderStage_t &stage = pd->parseStages[i];
-					const int src = stage.drawStateBits & GLS_SRCBLEND_BITS;
-					if ( stage.lighting != SL_AMBIENT && ( ( stage.drawStateBits & GLS_DSTBLEND_BITS ) != GLS_DSTBLEND_ZERO
-						|| src == GLS_SRCBLEND_DST_COLOR || src == GLS_SRCBLEND_ONE_MINUS_DST_COLOR
-						|| src == GLS_SRCBLEND_DST_ALPHA || src == GLS_SRCBLEND_ONE_MINUS_DST_ALPHA ) ) {
-						coverage = MC_TRANSLUCENT;
-						break;
-					}
-				}
-			}
 		} else if (
 			( pd->parseStages[0].drawStateBits & GLS_DSTBLEND_BITS ) != GLS_DSTBLEND_ZERO ||
 			( pd->parseStages[0].drawStateBits & GLS_SRCBLEND_BITS ) == GLS_SRCBLEND_DST_COLOR ||
