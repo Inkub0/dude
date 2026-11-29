@@ -430,6 +430,7 @@ idCVar r_skinScatter( "r_skinScatter", "0.32", CVAR_RENDERER | CVAR_ARCHIVE | CV
 // the Developer tab / material editor, not individual cvars. r_pbrEnvScale (below) stays
 // as the GLOBAL env-glow base the per-category env multiplier rides on top of.
 idCVar r_pbrEnvScale( "r_pbrEnvScale", "0.3", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "Phase C.1 metal environment floor: stock Doom 3 has no environment probes, so metals reflect an F0-tinted share of each light's own energy instead of going black where the specular lobe misses. Scales with the light and its shadow, so metals still go dark in darkness. 0 = off (docs/pbr-materials.md sec. 5)", 0.0f, 2.0f );
+idCVar r_pbrRasterEnv( "r_pbrRasterEnv", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "raster stand-in for the surroundings a metal reflects (GitHub #37), raster frames only (dude_rtx 0, or no ray tracing to run it; hybrid RT and Path Tracing shade metal as before): each light's energy is the environment, weighted by the split-sum environment BRDF (Karis 2014 EnvBRDFApprox) on the metal's colour and roughness, and a metal loses its diffuse physically for that share. Painted metal then reads about as bright as the paint around it instead of patchy and dark. 0 = the old look (r_pbrMetalDiffuse + r_pbrEnvScale), 1 = full. Non-vanilla, PBR only", 0.0f, 1.0f );
 
 // DUDE PBR Phase C.2 screen-space reflections (docs/ssr.md). Opt-in; independent of
 // r_pbr (the classifier table drives per-pixel reflectivity either way) and of r_hdr.

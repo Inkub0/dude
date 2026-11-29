@@ -5125,6 +5125,13 @@ static void DrawDbgGroup_Materials()
 		"going black where the highlight misses. Scales with light and shadow (metals stay dark in "
 		"darkness). With this up, the Metalness Cap can rise toward 1." );
 
+	CvarSliderF( "Raster Metal Environment", r_pbrRasterEnv, 0.0f, 1.0f, "%.2f", "without ray-traced reflections a metal has "
+		"nothing to reflect, so painted metal (Quake 4's walls and doors with the PBR sidecars) went patchy and dark. "
+		"This lets each light's energy stand in for the surroundings a metal reflects (the split-sum environment term, "
+		"tinted by the metal's colour and roughness), so metal reads about as bright as the paint around it. Raster "
+		"only (RTX and Path Tracing shade metal as before); 0 = the old look (Metal Color Retention + Metal "
+		"Environment Glow)." );
+
 	// per-category presets: the 8x4 grid every tagged material tracks live. A pinned
 	// (none) or per-material override still keeps its own values (edit those in the
 	// in-game material editor). Metalness/roughness = surface response; wetness = a

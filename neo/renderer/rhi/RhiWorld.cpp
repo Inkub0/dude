@@ -2527,6 +2527,20 @@ static void RB_RHI_FillPbrAndFilm( rhi::RenderParams &parms, const drawInteracti
 		// (or a per-material override column) scales the global r_pbrEnvScale; resolved
 		// above as envMul, neutral 1 keeps the global value.
 		parms.occlusionParms[3] = r_pbrEnvScale.GetFloat() * envMul;
+		// GitHub #37: raster only. A raster frame (dude_rtx 0, or no ray tracing to run it: GL3, no ray query) takes
+		// interaction.frag's raster metal path - the Fresnel's luminance off the kept diffuse, and each light standing
+		// in for the surroundings a metal reflects (ormParms.w = r_pbrRasterEnv). Hybrid RT and Path Tracing keep the
+		// shading exactly as it was. texGen0S.x = 1 on a raster frame (a slot the interaction draw, memset per draw,
+		// never uses otherwise); ormParms.w is otherwise read only by gbuffer.frag, which sets its own.
+		static int rasterFrame = -1;
+		static bool rasterMetal = true;
+		if ( rasterFrame != tr.frameCount ) {
+			rasterFrame = tr.frameCount;
+			rasterMetal = !( rhi::GetActiveBackendType() == rhi::BT_VULKAN && rhi::GetRHI()->SupportsRayQuery()
+			                 && cvarSystem->GetCVarInteger( "dude_rtx" ) >= 1 );
+		}
+		parms.texGen0S[0] = ( rasterMetal && !clayWorld ) ? 1.0f : 0.0f;
+		parms.ormParms[3] = ( rasterMetal && !clayWorld ) ? idMath::ClampFloat( 0.0f, 1.0f, r_pbrRasterEnv.GetFloat() ) : 0.0f;
 
 		// organic materials authored without a specular stage (most blood decals
 		// — bloodpool01 — and the gibs) would zero the GGX lobe through the

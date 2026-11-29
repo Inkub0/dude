@@ -854,7 +854,28 @@ void main() {
 		// scales with the light's projection/falloff/shadow (metals glow near
 		// lights, stay dark in darkness — Doom 3's aesthetic preserved) and is
 		// softened by the roughness. u_occlusionParms.w = r_pbrEnvScale.
-		spec.rgb += F0 * ( metal * u_occlusionParms.w * ( 1.0 - 0.5 * rough ) );
+		// GitHub #37, raster frames only (u_texGen0S.x = 1: dude_rtx 0 or no ray tracing; hybrid RT and Path Tracing
+		// keep the shading exactly as before). A metal has nothing to reflect in raster, and the floor above is masked
+		// by the specular map (dark in Quake 4), so painted metal went patchy and black. For a share u_ormParms.w
+		// (r_pbrRasterEnv) the light's own energy stands in for the environment as the split-sum's second half does
+		// for a probe (Karis 2013): F0 * A + B, the environment BRDF, from Karis's analytic fit (Physically Based
+		// Shading on Mobile, 2014, after Lazarov 2013). Under a uniform environment a metal returns about F0 of it, as
+		// a matte surface returns its albedo, so it is added with the diffuse (lit by N.L, the light's falloff and
+		// shadow like it; not masked by the specular map), and the metal's diffuse goes physically for that share
+		// below. The old floor fades out with it.
+		bool rasterMetal = u_texGen0S.x > 0.5;
+		float envShare = rasterMetal ? u_ormParms.w : 0.0;
+		float rasterEnv = envShare * metal;
+		vec3 envStandIn = vec3( 0.0 );
+		if ( rasterEnv > 0.0 ) {
+			const vec4 c0 = vec4( -1.0, -0.0275, -0.572, 0.022 );
+			const vec4 c1 = vec4( 1.0, 0.0425, 1.04, -0.04 );
+			vec4 r = rough * c0 + c1;
+			float a004 = min( r.x * r.x, exp2( -9.28 * NdotV ) ) * r.x + r.y;
+			vec2 AB = vec2( -1.04, 1.04 ) * a004 + r.zw;
+			envStandIn = ( F0 * AB.x + AB.y ) * rasterEnv;
+		}
+		spec.rgb += F0 * ( metal * u_occlusionParms.w * ( 1.0 - 0.5 * rough ) ) * ( 1.0 - envShare );
 
 		// Fresnel-weighted diffuse. Physical PBR kills diffuse entirely on metals
 		// (metal 1 -> factor 0), but that pushes the asset's painted colour into
@@ -862,7 +883,20 @@ void main() {
 		// u_pbrParms2.x = kd (= 1 - r_pbrMetalDiffuse) relaxes the kill: kd < 1 keeps
 		// that fraction of the albedo colour while the metallic specular still rides
 		// on top. kd 1 = physical, kd 0 = full albedo retained (docs sec. 5).
-		diffuse.rgb *= ( 1.0 - F ) * ( 1.0 - metal * u_pbrParms2.x );
+		// The Fresnel share taken from the diffuse is its LUMINANCE (GitHub #37): a metal's F0 is its albedo,
+		// so a coloured (1 - F) multiplied the retained albedo by its own complement - yellow paint marked
+		// metal (Quake 4's scraped doors) turned dark blue. Grey F (every dielectric, grey steel) is unchanged.
+		// Raster (GitHub #37): the Fresnel's LUMINANCE leaves the kept diffuse - a metal's F0 is its albedo, so a
+		// coloured (1 - F) multiplied the retained albedo by its own complement and yellow paint marked metal turned
+		// dark blue - and the stand-in's share of the metal loses its diffuse physically (kd 1): the stand-in carries
+		// it. Otherwise the shading as it always was.
+		if ( rasterMetal ) {
+			float kd = mix( u_pbrParms2.x, 1.0, envShare );
+			diffuse.rgb *= ( 1.0 - dot( F, vec3( 0.2126, 0.7152, 0.0722 ) ) ) * ( 1.0 - metal * kd );
+			diffuse.rgb += envStandIn;
+		} else {
+			diffuse.rgb *= ( 1.0 - F ) * ( 1.0 - metal * u_pbrParms2.x );
+		}
 		shadowVis = shadowVisibility( lightReaches && lightTermReaches( NdotLsigned ) );
 		dbgShadowTerm = shadowVis;
 		// DUDE contact shadows: fold the short screen-space march into this light's visibility so it
