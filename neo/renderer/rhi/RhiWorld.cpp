@@ -14008,26 +14008,40 @@ static void RB_RHI_LogShadowMapSummary( int dbgLit, int dbgProjected, int dbgSha
 RB_RHI_VramWatch
 
 Always-on, normally silent dudelog line for slowdowns that build up over a session (GitHub #4: the
-frame rate collapses after 10-20 minutes with the GPU idle, and a reload cures it; #30: VRAM keeps
-growing). It averages the primary view's frame time over 10 seconds of play; the best such average
-since the map loaded is the baseline. Only frame-to-frame gaps under 250 ms with the window focused
-count, with no DUDE Settings window open: menus, the console, loads, preset switches and alt-tab
-stop the world view or stall it, and would otherwise read as a slowdown. When device-local VRAM is above 80% of the budget, or the frame
-time has more than doubled against the baseline (and grown by 4 ms or more), it prints one line with
-VRAM usage against the budget, both shadow caches and their churn since the previous line. While the
-condition persists the repeats back off (1, 2, 4, 8, then every 16 minutes); a healthy window resets
-that. Nothing prints in a healthy session.
+frame rate collapses after 10-20 minutes with the GPU idle, often only while the flashlight is out,
+and a reload cures it; #30: VRAM keeps growing). The baseline is the best 10-second average frame
+time of the primary view since the map loaded; drops are judged over 2-second windows, so a drop
+that lasts only while the flashlight is out is not averaged away (the 10-second windows of 0.9.10
+missed it: StonkD0's log had no line). Only frame-to-frame gaps under 250 ms with the window
+focused count, with no DUDE Settings window open: menus, the console, loads, preset switches and
+alt-tab stop the world view or stall it, and would otherwise read as a slowdown.
+
+A window is a problem when device-local VRAM is above 80% of the budget, or its frame time has
+more than doubled against the baseline (and grown by 4 ms or more). The first problem switches on
+the GPU frame timer (two timestamps a frame, off in a healthy session) and the line is printed at
+the end of the next window, so it carries the GPU time too: where the frame went (CPU front end,
+CPU back end, GPU), how busy the view was (lights, draw calls, shadow-map renders), VRAM against the
+budget, both shadow caches and their churn since the previous line, and how long into the map it
+happened. While the condition persists the repeats back off (1, 2, 4, 8, then every 16 minutes);
+a healthy window resets that. Nothing prints in a healthy session.
 ===================
 */
 static void RB_RHI_VramWatch( rhi::RHI *r, const viewDef_t *viewDef ) {
+	static int accShadowRenders = 0;			// 2D map renders + cube re-renders, every view of the frame
+	accShadowRenders += rhiMapCacheRendered + rhiCubeCacheMiss;
 	static int accCubeMiss = 0;
-	accCubeMiss += rhiCubeCacheMiss;			// cube re-renders, every view
+	accCubeMiss += rhiCubeCacheMiss;			// cube re-renders since the previous line
 	if ( r == NULL || viewDef == NULL || !viewDef->isWindowView || viewDef->isSubview ) {
 		return;									// frame timing on the primary view only
 	}
-	static int lastFrame = -1, seenGen = -1, prevMs = 0, winActiveMs = 0, winFrames = 0, nextLogMs = 0, repeatMs = 0;
-	static int lastCubeEvictions = 0, lastMapEvictions = 0;
+	static int lastFrame = -1, seenGen = -1, prevMs = 0, mapStartMs = 0, nextLogMs = 0, repeatMs = 0;
+	static int baseMs = 0, baseFrames = 0;		// the 10-second baseline accumulator
 	static float bestAvgMs = 0.0f;
+	static int winMs = 0, winFrames = 0, winGpuSamples = 0, lastGpuSerial = 0;
+	static double winFrontMs = 0.0, winBackMs = 0.0, winGpuMs = 0.0, winLights = 0.0, winDraws = 0.0, winShadows = 0.0;
+	static bool gpuTimerOn = false, pendingLine = false;
+	static const char *pendingWhy = "";
+	static int lastCubeEvictions = 0, lastMapEvictions = 0;
 	if ( tr.frameCount == lastFrame ) {
 		return;
 	}
@@ -14035,39 +14049,85 @@ static void RB_RHI_VramWatch( rhi::RHI *r, const viewDef_t *viewDef ) {
 	const int now = Sys_Milliseconds();
 	const int delta = now - prevMs;
 	prevMs = now;
+	const int frameShadows = accShadowRenders;
+	accShadowRenders = 0;
 	if ( seenGen != rhiVramWatchGen ) {			// new map (or first frame): restart the baseline
 		seenGen = rhiVramWatchGen;
+		mapStartMs = now;
 		bestAvgMs = 0.0f;
-		winActiveMs = 0;
-		winFrames = 0;
+		baseMs = baseFrames = 0;
+		winMs = winFrames = winGpuSamples = 0;
+		winFrontMs = winBackMs = winGpuMs = winLights = winDraws = winShadows = 0.0;
+		pendingLine = false;
 		return;
 	}
 	if ( delta <= 0 || delta >= 250 || !Sys_HasInputFocus() || D3::ImGuiHooks::GetOpenWindowsMask() != 0 ) {
 		return;									// not playing: menu, console, settings, load, preset switch, alt-tab
 	}
-	winActiveMs += delta;
+
+	// the 10-second baseline: the best average since the map loaded
+	baseMs += delta;
+	baseFrames++;
+	if ( baseMs >= 10000 ) {
+		const float avg = (float)baseMs / (float)baseFrames;
+		if ( bestAvgMs <= 0.0f || avg < bestAvgMs ) {
+			bestAvgMs = avg;
+		}
+		baseMs = baseFrames = 0;
+	}
+
+	// the 2-second window: frame time, where it went, how busy the view was
+	const renderFrameStats_t &fs = tr.lastFrameStats;
+	winMs += delta;
 	winFrames++;
-	if ( winActiveMs < 10000 ) {
+	winFrontMs += fs.frontEndMs;
+	winBackMs += fs.backEndMs;
+	winLights += fs.viewLights;
+	winDraws += fs.drawCalls;
+	winShadows += frameShadows;
+	if ( fs.gpuValid && fs.gpuSerial != lastGpuSerial ) {
+		lastGpuSerial = fs.gpuSerial;
+		if ( gpuTimerOn ) {
+			winGpuMs += fs.gpuMs;
+			winGpuSamples++;
+		}
+	}
+	if ( winMs < 2000 ) {
 		return;
 	}
-	const float avgMs = (float)winActiveMs / (float)winFrames;
-	winActiveMs = 0;
-	winFrames = 0;
-	if ( bestAvgMs <= 0.0f || avgMs < bestAvgMs ) {
-		bestAvgMs = avgMs;
-	}
+	const float n = (float)winFrames;
+	const float avgMs = (float)winMs / n;
+	const float frontMs = (float)( winFrontMs / n ), backMs = (float)( winBackMs / n );
+	const float gpuMs = winGpuSamples > 0 ? (float)( winGpuMs / winGpuSamples ) : -1.0f;
+	const float lights = (float)( winLights / n ), draws = (float)( winDraws / n ), shadows = (float)( winShadows / n );
+	winMs = winFrames = winGpuSamples = 0;
+	winFrontMs = winBackMs = winGpuMs = winLights = winDraws = winShadows = 0.0;
 
 	uint64_t usage = 0, budget = 0;
 	const bool haveMem = r->GetDeviceLocalMemory( usage, budget ) && budget > 0;
 	const bool vramHigh = haveMem && usage * 5 > budget * 4;
-	const bool slow = avgMs > 2.0f * bestAvgMs && avgMs - bestAvgMs >= 4.0f;
-	if ( !vramHigh && !slow ) {
-		repeatMs = 0;							// healthy again: the next problem prints at once
-		return;
+	const bool slow = bestAvgMs > 0.0f && avgMs > 2.0f * bestAvgMs && avgMs - bestAvgMs >= 4.0f;
+
+	if ( !pendingLine ) {
+		if ( !vramHigh && !slow ) {
+			repeatMs = 0;						// healthy again: the next problem prints at once
+			return;
+		}
+		if ( repeatMs != 0 && now < nextLogMs ) {
+			return;
+		}
+		pendingWhy = ( vramHigh && slow ) ? "VRAM above 80%, frame time doubled" : vramHigh ? "VRAM above 80%" : "frame time doubled";
+		if ( !gpuTimerOn ) {
+			// time the GPU from now on (two timestamps a frame) and print after the next window, with its GPU time
+			r->SetGpuTimerRequested( true );
+			gpuTimerOn = true;
+			pendingLine = true;
+			return;
+		}
 	}
-	if ( repeatMs != 0 && now < nextLogMs ) {
-		return;
-	}
+	// a line held back for the GPU timer describes the window after the problem: say when that one was healthy
+	const char *why = ( pendingLine && !vramHigh && !slow ) ? va( "%s, over 2 s later", pendingWhy ) : pendingWhy;
+	pendingLine = false;
 	repeatMs = ( repeatMs == 0 ) ? 60000 : Min( repeatMs * 2, 16 * 60000 );
 	nextLogMs = now + repeatMs;
 
@@ -14084,17 +14144,19 @@ static void RB_RHI_VramWatch( rhi::RHI *r, const viewDef_t *viewDef ) {
 	}
 	const size_t shadowBudget = RB_RHI_CacheBudgetBytes();
 	const unsigned long long MB = 1024ULL * 1024ULL;
-	common->Printf( "VRAM watch (%s%s%s): device-local %llu / %llu MB (%d%%) | shadow cache %llu MB of %s: "
-		"%d cubes %llu MB, %d 2D maps %llu MB | since last: %d cube + %d 2D evictions, %d cube renders | "
-		"frame %.1f ms (map best %.1f ms)\n",
-		vramHigh ? "VRAM above 80%" : "", ( vramHigh && slow ) ? ", " : "", slow ? "frame time doubled" : "",
+	common->Printf( "VRAM watch (%s): %.1f ms a frame over 2 s (map best %.1f ms), %.1f min into the map | "
+		"CPU front end %.1f ms, back end %.1f ms, GPU %s ms | %.0f lights, %.0f draws, %.1f shadow-map renders a frame | "
+		"device-local %llu / %llu MB (%d%%) | shadow cache %llu MB of %s: %d cubes %llu MB, %d 2D maps %llu MB | "
+		"since last: %d cube + %d 2D evictions, %d cube renders\n",
+		why, avgMs, bestAvgMs, (float)( now - mapStartMs ) / 60000.0f,
+		frontMs, backMs, gpuMs >= 0.0f ? va( "%.1f", gpuMs ) : "-",
+		lights, draws, shadows,
 		(unsigned long long)( usage / MB ), (unsigned long long)( budget / MB ),
 		haveMem ? (int)( usage * 100 / budget ) : 0,
 		(unsigned long long)( RB_RHI_ShadowCacheBytes() / MB ),
 		shadowBudget == (size_t)-1 ? "unlimited" : va( "%llu MB budget", (unsigned long long)( shadowBudget / MB ) ),
 		cubes, (unsigned long long)( rhiCubeCacheBytes / MB ), maps, (unsigned long long)( rhiMapCacheBytes / MB ),
-		rhiCubeEvictionsTotal - lastCubeEvictions, rhiMapEvictions - lastMapEvictions, accCubeMiss,
-		avgMs, bestAvgMs );
+		rhiCubeEvictionsTotal - lastCubeEvictions, rhiMapEvictions - lastMapEvictions, accCubeMiss );
 	lastCubeEvictions = rhiCubeEvictionsTotal;
 	lastMapEvictions = rhiMapEvictions;
 	accCubeMiss = 0;
