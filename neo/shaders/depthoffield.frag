@@ -61,7 +61,9 @@ void main() {
 		float t  = ( float( i ) + 0.5 ) / float( DOF_TAPS );
 		float rr = sqrt( t ) * radius;				// uniform disc area
 		float aa = float( i ) * golden;
-		vec2  suv = clamp( uv + vec2( cos( aa ), sin( aa ) ) * rr * texel, 0.0, 1.0 );
+		// half a texel in from the view's edge: the captures can be bigger than the view, and a bilinear tap at
+		// exactly 1.0 would blend in a stale texel from beyond it (GitHub #40)
+		vec2  suv = clamp( uv + vec2( cos( aa ), sin( aa ) ) * rr * texel, 0.5 * texel, 1.0 - 0.5 * texel );
 		// depth-gate the tap: only world (>= focusStart) contributes, so the sharp
 		// foreground weapon never bleeds a halo into the blurred world behind it.
 		float tapDepth = sceneDepth( suv, depAdj, flipV );

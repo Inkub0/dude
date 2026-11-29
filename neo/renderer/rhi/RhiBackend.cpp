@@ -3147,6 +3147,19 @@ static bool RB_RHI_RenderSoftParticleStage( rhi::RHI *r, const viewDef_t *viewDe
 		const float rh = (float)globalImages->currentRenderImage->uploadHeight;
 		parms.localParam1[0] = rw > 0.0f ? 1.0f / rw : 0.0f;
 		parms.localParam1[1] = rh > 0.0f ? 1.0f / rh : 0.0f;
+		// GitHub #40: the capture can be bigger than the view (it keeps the largest size copied into it; the view
+		// fills its bottom-left corner, as RB_RHI_SmokeScenePyramid's level 0 assumes). Taps spread up to 64 px past
+		// the right / top edge of the screen then read stale texels of older frames (or maps): bright colour
+		// blow-ups that look different every time. diffuseModifier.xy = the view's last valid capture texcoord,
+		// .zw = the first (half a texel in); every capture / pyramid tap clamps to that rectangle.
+		{
+			const int vw = viewDef->viewport.x2 - viewDef->viewport.x1 + 1;
+			const int vh = viewDef->viewport.y2 - viewDef->viewport.y1 + 1;
+			parms.diffuseModifier[0] = rw > 0.0f ? ( Min( (float)vw, rw ) - 0.5f ) / rw : 1.0f;
+			parms.diffuseModifier[1] = rh > 0.0f ? ( Min( (float)vh, rh ) - 0.5f ) / rh : 1.0f;
+			parms.diffuseModifier[2] = rw > 0.0f ? 0.5f / rw : 0.0f;
+			parms.diffuseModifier[3] = rh > 0.0f ? 0.5f / rh : 0.0f;
+		}
 		if ( vkMode && rh > 0.0f ) {
 			// Vulkan gl_FragCoord is top-down but the capture keeps GL's
 			// bottom-up layout: y' = (targetHeight - fragY) / rh -- the height of the target this

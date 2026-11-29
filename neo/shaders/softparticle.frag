@@ -14,9 +14,12 @@ SAMPLER_BINDING(2) uniform sampler2D u_sceneColor;   // _currentRender copy (smo
 SAMPLER_BINDING(3) uniform sampler2D u_smokeLight;   // lit smoke: Path Tracing's albedo-free DI buffer (read when localParam1.z > 0)
 SAMPLER_BINDING(4) uniform sampler2D u_sceneBlur;    // the pre-smoke capture's mip pyramid, level 0 = half size (u_windowCoord.w > 0, .z = last level)
 
-// the pre-smoke capture's texcoord for a fragment position (u_localParam1.w flips the row on Vulkan, 0 on GL)
+// the pre-smoke capture's texcoord for a fragment position (u_localParam1.w flips the row on Vulkan, 0 on GL),
+// clamped to the view's own rectangle of the capture (u_diffuseModifier: .zw first, .xy last valid texcoord). The
+// capture can be bigger than the view, and taps spread past the screen edge would read stale texels of older
+// frames there (GitHub #40: colour blow-ups at the right / top edges where smoke crosses them).
 vec2 sceneUV( vec2 frag ) {
-	return frag * u_localParam1.xy + vec2( 0.0, u_localParam1.w );
+	return clamp( frag * u_localParam1.xy + vec2( 0.0, u_localParam1.w ), u_diffuseModifier.zw, u_diffuseModifier.xy );
 }
 
 // DUDE: the scene behind the smoke averaged over about `width` pixels around frag - a level of the capture's pyramid
@@ -132,8 +135,7 @@ void main() {
 	 if (u_localParam0.x > 0.5) {
 		 // u_localParam1.w flips the row on Vulkan (top-down gl_FragCoord vs the
 		 // GL-layout _currentRender capture); 0 on GL, so the term is inert there
-		 vec2 sceneTc = gl_FragCoord.xy * u_localParam1.xy + vec2(0.0, u_localParam1.w);
-		 vec3 bg = texture(u_sceneColor, sceneTc).rgb;
+		 vec3 bg = texture(u_sceneColor, sceneUV(gl_FragCoord.xy)).rgb;
 		 float bgLum = dot(bg, vec3(0.299, 0.587, 0.114));
 		 float lit = clamp(bgLum / u_localParam0.z, 0.0, 1.0);   // 0 on black -> 1 at knee
 		 float opacity = mix(u_localParam0.y, 1.0, lit);          // floor..1
