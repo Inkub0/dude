@@ -181,7 +181,7 @@ offer the calls the game makes.
   `fonts/menu` and `fonts/alien`), `guis/map/loading.gui`, per-map `efxs/<map>.efx`, flat decl
   folders, sample names with extensions. Overlay font `fonts/menu` (no `fonts/bank`); no-levelshot
   picture `guis/assets/loading/loading`; full-game files `spherebrain.proc` and
-  `keeperfortress.proc`; window icon from `prey.exe`.
+  `keeperfortress.proc`; window icon from `prey.exe` (24-bit, read since 2026-11-29).
 - **Three new profile fields**, all `NULL` / unchanged for Doom 3 and Quake 4, because Prey's base
   folder is Doom 3's `base/`:
   - `gameLibrary` `prey` (`prey.so` / `prey.dll`, the future dude-prey library): without it Prey
@@ -1763,8 +1763,9 @@ here as the port goes on.
 - [ ] **Overall brightness and fog** - type `r_brightness` and `r_gamma` alone in both consoles to
   print them (DUDE starts at retail's `r_brightness 1`); the roadhouse start
   `setviewpos -282 -340 68 180` sits inside its smoke fog (`rhSmokeFog`): compare its density.
-- [ ] **Window icon** - `prey.exe` has no 32-bit icon, so DUDE shows its own (cosmetic, no
-  command).
+- [ ] **Window icon** - `prey.exe`'s program icon (its first icon group: the talon emblem, 48, 32 and 16 px,
+  24-bit with a transparency mask); DUDE's loader read 32-bit icons only and showed its Doom 3 icon until
+  2026-11-29. Compare with retail's window and taskbar icon (cosmetic, no command).
 
 - [ ] **Scaled models** (P3 step 5; DUDE scales about the model origin, so a prop stays on its
   base and a droid's origin stays put). Compare the size against the surroundings and whether the

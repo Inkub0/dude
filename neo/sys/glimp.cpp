@@ -184,7 +184,8 @@ LoadExeIcon
 DUDE: the largest 32-bit program icon of a Windows executable (its first RT_GROUP_ICON),
 as top-down RGBA. Reads the PE resource directory by hand, so it works on every
 platform; every offset is bounds-checked (the file is whatever sits in the install).
-Only uncompressed 32-bit DIB icons are taken (Quake4.exe: 16, 32 and 48 px).
+Uncompressed 32-bit DIB icons first (Quake4.exe: 16, 32 and 48 px), else 24-bit ones with their
+transparency from the AND mask (prey.exe: 16, 32 and 48 px, its only colour icons).
 ===============
 */
 static bool LoadExeIcon( const char *path, idList<byte> &rgba, int &width, int &height )
@@ -302,12 +303,18 @@ static bool LoadExeIcon( const char *path, idList<byte> &rgba, int &width, int &
 		return false;
 	}
 	const unsigned int count = r.U16( group + 4 );
-	unsigned int bestId = 0, bestSize = 0;
+	unsigned int bestId = 0, bestSize = 0, bestBits = 0;
 	for ( unsigned int i = 0; i < count && 6 + ( i + 1 ) * 14 <= groupBytes; i++ ) {
 		const unsigned int e = group + 6 + i * 14;
 		const unsigned int w = d[e] ? d[e] : 256;
-		if ( r.U16( e + 6 ) == 32 && w > bestSize && w <= 256 ) {
+		const unsigned int bits = r.U16( e + 6 );
+		if ( ( bits != 32 && bits != 24 ) || w > 256 ) {
+			continue;
+		}
+		// 32-bit over 24-bit, then the largest
+		if ( bits > bestBits || ( bits == bestBits && w > bestSize ) ) {
 			bestSize = w;
+			bestBits = bits;
 			bestId = r.U16( e + 12 );
 		}
 	}
@@ -320,10 +327,12 @@ static bool LoadExeIcon( const char *path, idList<byte> &rgba, int &width, int &
 	const int w = (int)r.U32( icon + 4 );
 	const int h = (int)r.U32( icon + 8 ) / 2;
 	const unsigned int headerSize = r.U32( icon );
-	if ( headerSize < 40 || w <= 0 || w > 256 || h <= 0 || h > 256 || r.U16( icon + 14 ) != 32 || r.U32( icon + 16 ) != 0 ) {
+	const unsigned int bpp = r.U16( icon + 14 );
+	if ( headerSize < 40 || w <= 0 || w > 256 || h <= 0 || h > 256 || ( bpp != 32 && bpp != 24 ) || r.U32( icon + 16 ) != 0 ) {
 		return false;	// PNG-compressed, palettised, or not a plain DIB
 	}
-	const unsigned int colourBytes = (unsigned int)( w * h * 4 );
+	const unsigned int colourStride = ( ( (unsigned int)w * bpp + 31 ) / 32 ) * 4;	// rows padded to 4 bytes
+	const unsigned int colourBytes = colourStride * (unsigned int)h;
 	const unsigned int maskStride = ( ( w + 31 ) / 32 ) * 4;
 	if ( headerSize + colourBytes > iconBytes ) {
 		return false;
@@ -334,18 +343,20 @@ static bool LoadExeIcon( const char *path, idList<byte> &rgba, int &width, int &
 
 	rgba.SetNum( w * h * 4 );
 	bool anyAlpha = false;
+	const int pixelBytes = (int)bpp / 8;
 	for ( int y = 0; y < h; y++ ) {
-		const byte *src = colour + ( h - 1 - y ) * w * 4;	// DIB rows are bottom-up
+		const byte *src = colour + ( h - 1 - y ) * colourStride;	// DIB rows are bottom-up
 		byte *dst = rgba.Ptr() + y * w * 4;
 		for ( int x = 0; x < w; x++ ) {
-			dst[x * 4 + 0] = src[x * 4 + 2];
-			dst[x * 4 + 1] = src[x * 4 + 1];
-			dst[x * 4 + 2] = src[x * 4 + 0];
-			dst[x * 4 + 3] = src[x * 4 + 3];
-			anyAlpha |= src[x * 4 + 3] != 0;
+			const byte *px = src + x * pixelBytes;
+			dst[x * 4 + 0] = px[2];
+			dst[x * 4 + 1] = px[1];
+			dst[x * 4 + 2] = px[0];
+			dst[x * 4 + 3] = bpp == 32 ? px[3] : 0;
+			anyAlpha |= bpp == 32 && px[3] != 0;
 		}
 	}
-	// an old-style 32-bit icon with an empty alpha channel: transparency from the AND mask
+	// a 24-bit icon, or an old-style 32-bit one with an empty alpha channel: transparency from the AND mask
 	if ( !anyAlpha ) {
 		for ( int y = 0; y < h; y++ ) {
 			const byte *m = mask + ( h - 1 - y ) * maskStride;
@@ -383,7 +394,7 @@ static void SetSDLIcon()
 			SetSDLIconRGBA( rgba.Ptr(), width, height );
 			return;
 		}
-		common->Printf( "Window icon: no 32-bit program icon in %s/%s, using DUDE's own\n", basePath, iconExe );
+		common->Printf( "Window icon: no 24 or 32-bit program icon in %s/%s, using DUDE's own\n", basePath, iconExe );
 	}
 
 	#include "doom_icon.h" // contains the struct d3_icon
