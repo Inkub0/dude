@@ -158,6 +158,18 @@ static bool Gui_ShowsWideLoading( const idMaterial *mat ) {
 	return false;
 }
 
+// a save's own screenshot (savegames/<name>.tga): taken at the screen's shape (idSessionLocal::SaveGame's
+// 320x240 virtual crop is the whole screen's shape in pixels), so a 16:9 screen saves a 16:9 picture
+static bool Gui_ShowsSaveShot( const idMaterial *mat ) {
+	for ( int i = 0; mat != NULL && i < mat->GetNumStages(); i++ ) {
+		const idImage *image = mat->GetStage( i )->texture.image;
+		if ( image != NULL && image->imgName.IcmpPrefixPath( "savegames/" ) == 0 ) {
+			return true;
+		}
+	}
+	return false;
+}
+
 // the numbers of a Prey value-list property ("tabMargins 40, 0"): how many were read, 0 when the
 // window has none; out[] keeps its values past them
 static int Gui_PreyNumbers( idWindow *win, const char *name, float *out, int max ) {
@@ -1559,7 +1571,11 @@ void idWindow::DrawBackground(const idRectangle &drawRect) {
 		const bool wholeScreen = Gui_IsPreyTitle() && dc->GetMenuScaleFix() && Gui_ShowsMenuStill( background );
 		// DUDE: a 21:9 loading picture (com_preyWideLoading) fills the whole screen too, cut to its shape rather
 		// than stretched: on a narrower screen its sides are cropped, on a wider one its top and bottom
-		const bool widePicture = Gui_IsPreyTitle() && Gui_ShowsWideLoading( background );
+		// DUDE: so does a loading save's screenshot, the loading screen's backdrop (the session puts its shape in
+		// "imageAspect"); drawn into the 4:3 menu it was squeezed. The load menu's small thumbnail is left alone.
+		const bool fullBackdrop = fillRect.x <= 0.0f && fillRect.y <= 0.0f && fillRect.w >= SCREEN_WIDTH && fillRect.h >= SCREEN_HEIGHT;
+		const bool widePicture = Gui_IsPreyTitle() && ( Gui_ShowsWideLoading( background )
+				|| ( fullBackdrop && gui->State().GetFloat( "imageAspect", "0" ) > 0.0f && Gui_ShowsSaveShot( background ) ) );
 		if ( widePicture ) {
 			float imageAspect = gui->State().GetFloat( "imageAspect", "0" );
 			if ( imageAspect <= 0.0f ) {

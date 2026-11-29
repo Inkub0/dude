@@ -2017,6 +2017,25 @@ void idSessionLocal::UnloadMap() {
 	Sys_SetInteractiveIngameGuiActive( false, NULL );
 }
 
+// DUDE: a TGA's width / height, from its header (bytes 12-15); fallback when unreadable
+static float Prey_TgaAspect( const char *path, float fallback ) {
+	idFile *f = fileSystem->OpenFileRead( path );
+	if ( f == NULL ) {
+		return fallback;
+	}
+	byte header[18];
+	float aspect = fallback;
+	if ( f->Read( header, sizeof( header ) ) == sizeof( header ) ) {
+		const int w = header[12] | ( header[13] << 8 );
+		const int h = header[14] | ( header[15] << 8 );
+		if ( w > 0 && h > 0 ) {
+			aspect = (float)w / (float)h;
+		}
+	}
+	fileSystem->CloseFile( f );
+	return aspect;
+}
+
 /*
 ===============
 idSessionLocal::LoadLoadingGui
@@ -2066,6 +2085,9 @@ void idSessionLocal::LoadLoadingGui( const char *mapName ) {
 			shot.SetFileExtension( ".tga" );
 			if ( fileSystem->ReadFile( shot, NULL, NULL ) != -1 ) {
 				image = shot;
+				// DUDE: its shape, so the loading screen fills the screen with it (idWindow::DrawBackground)
+				// instead of squeezing a widescreen capture into the 4:3 menu
+				guiLoading->SetStateFloat( "imageAspect", Prey_TgaAspect( shot, 4.0f / 3.0f ) );
 				// the same save name may hold a newer screenshot than the one already loaded
 				const idMaterial *material = declManager->FindMaterial( image );
 				if ( material != NULL ) {
@@ -2082,20 +2104,10 @@ void idSessionLocal::LoadLoadingGui( const char *mapName ) {
 			const idStr wideShot = va( "guis/assets/loading/wide/%s", stripped.c_str() );
 			idFile *f = fileSystem->OpenFileRead( wideShot + ".tga" );
 			if ( f != NULL ) {
-				// its shape, from the TGA header (width and height at bytes 12-15): the screen crops it to
-				// that, whatever window the capture got
-				byte header[18];
-				float aspect = 21.0f / 9.0f;
-				if ( f->Read( header, sizeof( header ) ) == sizeof( header ) ) {
-					const int w = header[12] | ( header[13] << 8 );
-					const int h = header[14] | ( header[15] << 8 );
-					if ( w > 0 && h > 0 ) {
-						aspect = (float)w / (float)h;
-					}
-				}
+				// its shape: the screen crops it to that, whatever window the capture got
 				fileSystem->CloseFile( f );
 				image = wideShot;
-				guiLoading->SetStateFloat( "imageAspect", aspect );
+				guiLoading->SetStateFloat( "imageAspect", Prey_TgaAspect( wideShot + ".tga", 21.0f / 9.0f ) );
 			}
 		}
 		if ( image.IsEmpty() ) {
