@@ -149,6 +149,33 @@ def words_of(name, body):
     return _words([name.split("/")[-1]]), _words([p.split("/")[-1] for p in images])
 
 
+def lit_image_words(body):
+    """the words of the images the material is lit with: diffusemap / bumpmap / specularmap at its top level, and
+    the maps of its stages blended as one of those. An overlay stage (fodder's glowing eyes, fodder_eyes.tga under
+    "blend add") says nothing about the surface it is drawn over."""
+    toks = [t for t in body]
+    low = [t.lower() for t in toks]
+    paths, depth, stage = [], 0, []
+    for i, t in enumerate(low):
+        if t == "{":
+            depth += 1
+            stage = []
+        elif t == "}":
+            if depth > 0 and "blend" in stage:
+                j = stage.index("blend")
+                if j + 1 < len(stage) and stage[j + 1] in LIT_WORDS:
+                    paths += [stage[k + 1] for k in range(len(stage) - 1) if stage[k] == "map"]
+            depth = max(0, depth - 1)
+            stage = []
+        elif depth > 0:
+            stage.append(t)
+        elif t in LIT_WORDS and i + 1 < len(low):
+            paths.append(low[i + 1])
+    body_str = " ".join(paths).replace("(", " ").replace(")", " ").replace(",", " ")
+    images = [q for q in PATHISH.findall(body_str) if not q.startswith("env/")]
+    return _words([q.split("/")[-1] for q in images])
+
+
 def name_family(words):
     """-> (family, hits) for the name words, or (None, 0)"""
     best, best_hits = None, 0
@@ -191,9 +218,11 @@ def classify(name, body):
     mcls = MATTER.get(matter)
 
     if parts[0] == "models":
-        if any(w.startswith(("eye", "teeth", "tongue")) for w in words) and mcls not in ("metal", "solidmetal", "glass"):
+        # the name and the lit images only (lit_image_words): not an overlay drawn over the surface
+        surface_words = leaf_words | lit_image_words(body)
+        if any(w.startswith(("eye", "teeth", "tongue")) for w in surface_words) and mcls not in ("metal", "solidmetal", "glass"):
             return "eyes", "name: eyes"
-        if any(w.startswith(("head", "face")) for w in words) and mcls not in ("metal", "solidmetal", "glass"):
+        if any(w.startswith(("head", "face")) for w in surface_words) and mcls not in ("metal", "solidmetal", "glass"):
             return "skin", "name: head"
 
     # the material's own name first; its images' names only when the name says nothing
