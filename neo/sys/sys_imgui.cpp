@@ -9,6 +9,7 @@
   #define SDL_CONTROLLERAXISMOTION SDL_EVENT_GAMEPAD_AXIS_MOTION
   #define SDL_CONTROLLERBUTTONDOWN SDL_EVENT_GAMEPAD_BUTTON_DOWN
   #define SDL_MOUSEBUTTONDOWN SDL_EVENT_MOUSE_BUTTON_DOWN
+  #define SDL_MOUSEBUTTONUP SDL_EVENT_MOUSE_BUTTON_UP
   #define SDL_MOUSEMOTION SDL_EVENT_MOUSE_MOTION
   #define SDL_MOUSEWHEEL SDL_EVENT_MOUSE_WHEEL
   #define SDL_KEYDOWN SDL_EVENT_KEY_DOWN
@@ -503,6 +504,8 @@ void NewFrame()
 }
 
 bool keybindModeEnabled = false;
+static bool pbrPickMode = false;	// DUDE PBR editor copy / paste mode (SetPbrPickMode)
+static int pbrPickClick = PBR_PICK_NONE;
 
 // called with every SDL event by Sys_GetEvent()
 // returns true if ImGui has handled the event (so it shouldn't be handled by D3)
@@ -512,6 +515,26 @@ bool ProcessEvent(const void* sdlEvent)
 		return false;
 
 	const SDL_Event* ev = (const SDL_Event*)sdlEvent;
+
+	// DUDE PBR editor copy / paste mode: in game with the editor unfocused (mouse look on), the mouse buttons pick
+	// for the editor. Taken before ImGui sees them, so a click with the hidden cursor over the editor does not
+	// focus it; their release too, so the game never holds a button down.
+	if ( pbrPickMode && ( openImguiWindows & D3_ImGuiWin_PbrEditor ) != 0 && sessLocal.GetActiveMenu() == nullptr
+	     && !ImGui::IsWindowFocused( ImGuiFocusedFlags_AnyWindow )
+	     && ( ev->type == SDL_MOUSEBUTTONDOWN || ev->type == SDL_MOUSEBUTTONUP ) ) {
+		const int button = ev->button.button;
+		if ( button == SDL_BUTTON_RIGHT || button == SDL_BUTTON_LEFT || button == SDL_BUTTON_MIDDLE ) {
+			if ( ev->type == SDL_MOUSEBUTTONDOWN ) {
+				pbrPickClick = button == SDL_BUTTON_RIGHT ? PBR_PICK_COPY : button == SDL_BUTTON_LEFT ? PBR_PICK_PASTE : PBR_PICK_EXIT;
+			}
+			return true;
+		}
+	}
+	// ... and the mouse's movement is the game's mouse look, whatever ImGui window the hidden pointer is over
+	if ( pbrPickMode && ( openImguiWindows & D3_ImGuiWin_PbrEditor ) != 0 && sessLocal.GetActiveMenu() == nullptr
+	     && !ImGui::IsWindowFocused( ImGuiFocusedFlags_AnyWindow ) && ev->type == SDL_MOUSEMOTION ) {
+		return false;
+	}
 	// ImGui_ImplSDL2_ProcessEvent() doc says:
 	//   You can read the io.WantCaptureMouse, io.WantCaptureKeyboard flags to tell if dear imgui wants to use your inputs.
 	//   - When io.WantCaptureMouse is true, do not dispatch mouse input data to your main application, or clear/overwrite your copy of the mouse data.
@@ -579,6 +602,25 @@ bool ProcessEvent(const void* sdlEvent)
 	}
 
 	return false;
+}
+
+void SetPbrPickMode( bool enable )
+{
+	pbrPickMode = enable;
+	pbrPickClick = PBR_PICK_NONE;
+	idKeyInput::ClearStates();	// no mouse button left held by the game when the mode starts or ends
+}
+
+bool GetPbrPickMode()
+{
+	return pbrPickMode;
+}
+
+int TakePbrPickClick()
+{
+	const int click = pbrPickClick;
+	pbrPickClick = PBR_PICK_NONE;
+	return click;
 }
 
 void SetKeyBindMode( bool enable )

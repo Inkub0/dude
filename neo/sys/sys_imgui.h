@@ -69,6 +69,14 @@ extern void SetScale( float scale );
 // disappears after a few seconds or when a key is pressed or the mouse is moved
 extern void ShowWarningOverlay( const char* text );
 
+// DUDE PBR editor copy / paste mode: while on, and while no ImGui window has focus (the game has the mouse, so
+// mouse look works) and no menu is up, the right, left and middle mouse buttons go to the editor instead of the
+// game (no shot, no zoom): TakePbrPickClick returns the last one pressed since the previous call, once.
+enum PbrPickClick { PBR_PICK_NONE = 0, PBR_PICK_COPY, PBR_PICK_PASTE, PBR_PICK_EXIT };
+extern void SetPbrPickMode( bool enable );
+extern bool GetPbrPickMode();
+extern int TakePbrPickClick();
+
 // DUDE: the SDL game controllers ImGui polls for its gamepad navigation, as chosen by
 // sys/events.cpp (all connected pads merged, or the one in_gamepadDevice selects).
 // May be called before Init() and on hotplug; the selection is remembered.
@@ -111,6 +119,11 @@ inline void Shutdown() {}
 inline bool ProcessEvent(const void* sdlEvent) { return false; }
 
 inline void SetKeyBindMode( bool enable ) {}
+
+enum PbrPickClick { PBR_PICK_NONE = 0, PBR_PICK_COPY, PBR_PICK_PASTE, PBR_PICK_EXIT };
+inline void SetPbrPickMode( bool enable ) {}
+inline bool GetPbrPickMode() { return false; }
+inline int TakePbrPickClick() { return PBR_PICK_NONE; }
 
 inline bool ShouldShowCursor() { return false; }
 

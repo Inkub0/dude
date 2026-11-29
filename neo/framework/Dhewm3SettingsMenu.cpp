@@ -8232,10 +8232,172 @@ static void PbrEditor_DrawCategoriesTab()
 	ImGui::TextDisabled( "keeps the asset's painted color on metals (0 = physical kill, 1 = full)" );
 }
 
+// Copy / paste mode: copy one texture's channel edit (right click, the texture under the crosshair) and paste it onto
+// others (left click), with the game's mouse look free; middle click returns to the editor. A paste is that texture's
+// "Save for next bake", so it is previewed at once and the next bake applies it. The copied texture shows green.
+static bool  pbrClipValid = false;
+static float pbrClip[3][3];				// per channel (AO, rough, metal): brightness, contrast, gamma
+static idImage *pbrClipImg = NULL;
+static idStr pbrClipName;
+static idStr pbrPickStatus;
+static bool  pbrPickStatusOk = true;
+static bool  pbrPickRefocus = false;		// the editor comes back from the mode: focus it as it reappears
+
+// neutral copied values: nothing to match (every texture without an edit would light up)
+static bool PbrEditor_ClipIsNeutral()
+{
+	for ( int c = 0; c < 3; c++ ) {
+		if ( idMath::Fabs( pbrClip[c][0] ) > 0.0005f || idMath::Fabs( pbrClip[c][1] - 1.0f ) > 0.0005f
+		     || idMath::Fabs( pbrClip[c][2] - 1.0f ) > 0.0005f ) {
+			return false;
+		}
+	}
+	return true;
+}
+
+// the renderer's highlight: the copied texture green, the textures whose saved edit matches it orange
+static void PbrEditor_UpdateHighlight()
+{
+	const bool on = D3::ImGuiHooks::GetPbrPickMode() && pbrClipValid;
+	rPbrHighlightImg = on ? pbrClipImg : NULL;
+	rPbrMatchActive = on && !PbrEditor_ClipIsNeutral();
+	memcpy( rPbrMatchBcg, pbrClip, sizeof( rPbrMatchBcg ) );
+}
+
+static void PbrEditor_SetPickMode( bool on )
+{
+	D3::ImGuiHooks::SetPbrPickMode( on );
+	PbrEditor_UpdateHighlight();
+	pbrPickStatus.Clear();
+}
+
+// the sidecar texture of the surface under the crosshair, or NULL with the reason in pbrPickStatus
+static idImage *PbrEditor_PickSidecar( const idMaterial *&mat )
+{
+	mat = R_PbrPickCrosshairMaterial();
+	if ( mat == NULL ) {
+		pbrPickStatus = "No surface under the crosshair.";
+		pbrPickStatusOk = false;
+		return NULL;
+	}
+	int layout;
+	idImage *img = R_PbrTextureMap( mat, layout );
+	if ( img == NULL ) {
+		pbrPickStatus = va( "%s has no PBR texture (sidecar).", mat->GetName() );
+		pbrPickStatusOk = false;
+	}
+	return img;
+}
+
+static void PbrEditor_HandlePickClick()
+{
+	const int click = D3::ImGuiHooks::TakePbrPickClick();
+	if ( click == D3::ImGuiHooks::PBR_PICK_EXIT ) {
+		PbrEditor_SetPickMode( false );
+		pbrPickRefocus = true;			// drawn again this frame, focused (the cursor comes back with it)
+		return;
+	}
+	if ( click == D3::ImGuiHooks::PBR_PICK_COPY ) {
+		const idMaterial *mat;
+		idImage *img = PbrEditor_PickSidecar( mat );
+		if ( img == NULL ) {
+			return;
+		}
+		if ( img == rPbrSidecarAdjust.img ) {
+			// the texture under edit: what its sliders show now, saved or not
+			for ( int c = 0; c < 3; c++ ) {
+				pbrClip[c][0] = rPbrSidecarAdjust.brightness[c];
+				pbrClip[c][1] = rPbrSidecarAdjust.contrast[c];
+				pbrClip[c][2] = rPbrSidecarAdjust.gamma[c];
+			}
+		} else {
+			R_PbrSidecarEditGet( img, pbrClip );	// its saved edit, or neutral values when it has none
+		}
+		pbrClipValid = true;
+		pbrClipImg = img;
+		pbrClipName = img->imgName;
+		PbrEditor_UpdateHighlight();
+		pbrPickStatus = va( "Copied %s.", pbrClipName.c_str() );
+		pbrPickStatusOk = true;
+	} else if ( click == D3::ImGuiHooks::PBR_PICK_PASTE ) {
+		if ( !pbrClipValid ) {
+			pbrPickStatus = "Nothing copied yet: right click a texture first.";
+			pbrPickStatusOk = false;
+			return;
+		}
+		const idMaterial *mat;
+		idImage *img = PbrEditor_PickSidecar( mat );
+		if ( img == NULL ) {
+			return;
+		}
+		if ( img == pbrClipImg ) {
+			pbrPickStatus = "That is the copied texture itself.";
+			pbrPickStatusOk = false;
+			return;
+		}
+		// the copied values as this texture's edit, saved for the next bake (previewed from the edit list)
+		for ( int c = 0; c < 3; c++ ) {
+			rPbrSidecarAdjust.brightness[c] = pbrClip[c][0];
+			rPbrSidecarAdjust.contrast[c] = pbrClip[c][1];
+			rPbrSidecarAdjust.gamma[c] = pbrClip[c][2];
+		}
+		rPbrSidecarAdjust.img = img;
+		idStr written;
+		if ( R_PbrSidecarEditSave( img, written ) ) {
+			pbrPickStatus = va( "Pasted onto %s (saved for the next bake).", img->imgName.c_str() );
+			pbrPickStatusOk = true;
+		} else {
+			pbrPickStatus = "Not pasted: could not write the edit list.";
+			pbrPickStatusOk = false;
+		}
+		PbrEditor_LoadFrom( mat );	// the editor now shows the texture pasted onto
+	}
+}
+
+// the mode's instructions, over the game view while it runs
+static void PbrEditor_DrawPickOverlay()
+{
+	if ( !D3::ImGuiHooks::GetPbrPickMode() ) {
+		return;
+	}
+	const ImVec2 size = ImGui::GetIO().DisplaySize;
+	ImDrawList *dl = ImGui::GetForegroundDrawList();
+	idStr lines[3];
+	lines[0] = "PBR copy / paste:  right click = copy   left click = paste   press the wheel = back to the editor";
+	lines[1] = !pbrClipValid ? idStr( "nothing copied yet" )
+		: PbrEditor_ClipIsNeutral() ? idStr( va( "copied (green): %s - no edit, so nothing to match in orange", pbrClipName.c_str() ) )
+		: idStr( va( "copied (green): %s   orange = textures saved with exactly these values", pbrClipName.c_str() ) );
+	lines[2] = pbrPickStatus;
+	const ImU32 colors[3] = { IM_COL32( 255, 255, 255, 255 ), IM_COL32( 110, 255, 140, 255 ),
+		pbrPickStatusOk ? IM_COL32( 200, 220, 255, 255 ) : IM_COL32( 255, 140, 110, 255 ) };
+	float y = size.y * 0.62f;
+	for ( int i = 0; i < 3; i++ ) {
+		if ( lines[i].Length() == 0 ) {
+			continue;
+		}
+		const ImVec2 ts = ImGui::CalcTextSize( lines[i].c_str() );
+		const ImVec2 pos( ( size.x - ts.x ) * 0.5f, y );
+		dl->AddRectFilled( ImVec2( pos.x - 6.0f, pos.y - 2.0f ), ImVec2( pos.x + ts.x + 6.0f, pos.y + ts.y + 2.0f ), IM_COL32( 0, 0, 0, 150 ) );
+		dl->AddText( pos, colors[i], lines[i].c_str() );
+		y += ts.y + 6.0f;
+	}
+}
+
 // called from D3::ImGuiHooks::NewFrame() (if this window is enabled)
 void Com_DrawPbrMaterialEditor()
 {
 	bool show = true;
+	PbrEditor_HandlePickClick();
+	PbrEditor_DrawPickOverlay();
+	if ( D3::ImGuiHooks::GetPbrPickMode() ) {
+		// the window is not drawn while picking: under the hidden pointer it took the mouse and stopped mouse look.
+		// The window stays open (this keeps running for the clicks and the hint); pressing the wheel brings it back
+		return;
+	}
+	if ( pbrPickRefocus ) {
+		ImGui::SetNextWindowFocus();
+		pbrPickRefocus = false;
+	}
 	ImGui::SetNextWindowSize( ImVec2( 470.0f, 0.0f ), ImGuiCond_FirstUseEver );
 	if ( ImGui::Begin( "PBR Material Editor", &show ) ) {
 		// the same selector as Debug Views > PBR Material View (r_pbrDebugView), here so a channel can be
@@ -8265,6 +8427,24 @@ void Com_DrawPbrMaterialEditor()
 				"and AO. Off: every material falls back to its PBR table values, live, to compare the two. Same as "
 				"Graphics > Lighting > Per-Pixel PBR Textures. (r_pbrTextureMaps)" );
 		}
+		// copy / paste mode: the game gets the mouse back (this window loses focus) and its buttons pick
+		{
+			const bool picking = D3::ImGuiHooks::GetPbrPickMode();
+			if ( ImGui::Button( "Copy / paste mode" ) && !picking ) {
+				PbrEditor_SetPickMode( true );
+				ImGui::SetWindowFocus( NULL );	// look around at once: the game has the mouse, this window hides
+			}
+			ImGui::SetItemTooltip( "Copy one texture's channel edit to others. In the game (mouse look on): right click "
+				"copies the texture under the crosshair (it turns green), left click pastes onto the texture under the "
+				"crosshair and saves it for the next bake (as Save for next bake), pressing the wheel brings this window "
+				"back (it hides meanwhile, so it never blocks the view). Textures "
+				"whose saved edit has exactly the copied values turn orange, so a paste shows at once. The mouse buttons "
+				"do not shoot while this is on." );
+			if ( pbrClipValid ) {
+				ImGui::SameLine();
+				ImGui::TextDisabled( "copied: %s", pbrClipName.c_str() );
+			}
+		}
 		ImGui::Separator();
 		if ( ImGui::BeginTabBar( "PbrEditorTabs" ) ) {
 			if ( ImGui::BeginTabItem( "Material" ) ) {
@@ -8284,6 +8464,9 @@ void Com_DrawPbrMaterialEditor()
 	}
 	ImGui::End();
 	if ( !show ) {
+		if ( D3::ImGuiHooks::GetPbrPickMode() ) {
+			PbrEditor_SetPickMode( false );		// no mouse buttons left captured, no green left behind
+		}
 		if ( pbrEditMat ) {
 			// discard unsaved live per-material edits on close (category cvars persist)
 			const_cast<idMaterial *>( pbrEditMat )->ApplyPbrTable();

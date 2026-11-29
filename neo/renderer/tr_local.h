@@ -1027,6 +1027,12 @@ struct pbrSidecarAdjust_t {
 	float		brightness[3], contrast[3], gamma[3];
 };
 extern pbrSidecarAdjust_t rPbrSidecarAdjust;
+// PBR editor copy / paste mode: every surface drawn with this sidecar texture is tinted green (NULL = none)
+extern idImage *rPbrHighlightImg;
+// ... and, while rPbrMatchActive, every other sidecar whose saved edit (pbr/edits) has these values (per channel AO,
+// rough, metal: brightness, contrast, gamma; to the file's 3 decimals) is tinted orange
+extern bool rPbrMatchActive;
+extern float rPbrMatchBcg[3][3];
 // TEMPORARY global sidecar adjust ("brightness contrast gamma" per channel, every sidecar), a preview of the extractor's
 // --ao-adjust / --rough-adjust / --metal-adjust; parsed values via R_PbrSidecarGlobal (channel 0 AO, 1 rough, 2 metal)
 extern idCVar r_pbrSidecarAO, r_pbrSidecarRough, r_pbrSidecarMetal;

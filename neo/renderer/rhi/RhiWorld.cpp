@@ -1209,6 +1209,9 @@ static float R_PbrSidecarHeightDepth( const idImage *img ) {
 
 // ---- in-game PBR editor: live channel edit of one sidecar, and writing it into the texture ----
 pbrSidecarAdjust_t rPbrSidecarAdjust = { NULL, { 0, 0, 0 }, { 1, 1, 1 }, { 1, 1, 1 } };
+idImage *rPbrHighlightImg = NULL;
+bool rPbrMatchActive = false;
+float rPbrMatchBcg[3][3];
 
 void R_PbrSidecarAdjustReset( void ) {
 	rPbrSidecarAdjust.img = NULL;
@@ -3237,6 +3240,35 @@ static void RB_RHI_DrawInteraction( const drawInteraction_t *din ) {
 	} else {
 		memcpy( parms.diffuseModifier, din->diffuseColor.ToFloatPtr(), 16 );
 		memcpy( parms.specularModifier, din->specularColor.ToFloatPtr(), 16 );
+	}
+	// PBR editor copy / paste mode: the copied texture's surfaces show green under every light (ambient ones too), and
+	// every other texture whose saved edit has exactly the copied values orange - what a paste did, at a glance
+	if ( rPbrHighlightImg != NULL ) {
+		int hlLayout;
+		const idImage *hlSidecar = RB_RHI_SurfacePbrMap( din->surf->material, hlLayout );
+		const float *hlTint = NULL;
+		static const float hlGreen[3] = { 0.25f, 1.6f, 0.25f };
+		static const float hlOrange[3] = { 1.7f, 0.75f, 0.12f };
+		if ( hlSidecar == rPbrHighlightImg ) {
+			hlTint = hlGreen;
+		} else if ( hlSidecar != NULL && rPbrMatchActive ) {
+			const pbrEditPending_t *pe = RB_RHI_PbrEditPendingFor( hlSidecar );
+			bool same = pe != NULL;
+			for ( int c = 0; c < 3 && same; c++ ) {
+				for ( int k = 0; k < 3 && same; k++ ) {
+					same = idMath::Fabs( pe->bcg[c][k] - rPbrMatchBcg[c][k] ) <= 0.001f;	// the file keeps 3 decimals
+				}
+			}
+			if ( same ) {
+				hlTint = hlOrange;
+			}
+		}
+		if ( hlTint != NULL ) {
+			for ( int c = 0; c < 3; c++ ) {
+				parms.diffuseModifier[c] *= hlTint[c];
+				parms.specularModifier[c] *= hlTint[c];
+			}
+		}
 	}
 	// DUDE: decal sheen control — both the vanilla and the GGX lobe multiply by this modifier
 	float decalSheen = rhiFilmDraw ? 1.0f : R_DecalSheenScale( din->surf->material );
