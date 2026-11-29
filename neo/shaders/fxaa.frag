@@ -31,7 +31,7 @@ const vec3 LUMA = vec3( 0.299, 0.587, 0.114 );
 // clamp keeps neighbour taps inside the content region so edge pixels never
 // bleed the black POT padding around the copied viewport
 vec3 sampleScene( vec2 uv, vec2 lo, vec2 hi ) {
-	return texture( u_currentRender, clamp( uv, lo, hi ) ).rgb;
+	return dudeFiniteColor( texture( u_currentRender, clamp( uv, lo, hi ) ).rgb );	// no blot from an overflowed pixel
 }
 
 void main() {

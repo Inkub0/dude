@@ -288,3 +288,14 @@ vec3 dudeUnweldedLightNormal( vec3 n, vec3 t, vec3 b ) {
 
 // the depth-linearisation pair for this draw (see u_depthParms)
 #define DUDE_DEPTH_CONSTS() ( ( u_depthParms.x != 0.0 ) ? u_depthParms.xy : vec2( 0.33333333, -0.33316667 ) )
+
+// DUDE: a colour as the frame-end passes (FXAA, the resolve's tone map) should see it. A channel past
+// the float16 range (65504) is stored as +Inf: the tone map then divides it by itself and draws the
+// brightest light black, and a blur spreads it into a blot. +Inf becomes the brightest value, a NaN
+// or -Inf black. Written so a NaN fails the comparison (no isnan(), which a driver may fold away).
+float dudeFiniteChannel( float x ) {
+	return abs( x ) < 1e30 ? x : ( x > 0.0 ? 65504.0 : 0.0 );
+}
+vec3 dudeFiniteColor( vec3 c ) {
+	return vec3( dudeFiniteChannel( c.r ), dudeFiniteChannel( c.g ), dudeFiniteChannel( c.b ) );
+}

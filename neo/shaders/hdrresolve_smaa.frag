@@ -50,6 +50,7 @@ void main() {
 	// SMAA 1x neighborhood blend: the anti-aliased scene colour. Pixels with zero weights pass
 	// through untouched, exactly as the standalone smaa_blend pass.
 	vec3 color = SMAANeighborhoodBlendingPS( var_TexCoord, var_SmaaOffset, u_sceneTex, u_blendTex ).rgb;
+	color = dudeFiniteColor( color );	// an overflowed pixel stays white (renderparms.glsl)
 
 	// exposure + tonemap (identical to hdrresolve.frag; exposure lives in windowCoord.z here
 	// because localParam0 carries SMAA_RT_METRICS). Mode 0 + exposure 1.0 = passthrough.

@@ -57,7 +57,7 @@ void main() {
 			for ( int x = 0; x < nx; x++ ) {
 				vec2 texel = origin + ( vec2( x, y ) + 0.5 ) * ( span / vec2( nx, ny ) );
 				vec2 uv = clamp( texel * u_windowCoord.xy, vec2( 0.0 ), vec2( 1.0 ) );
-				sum += clamp( texture( u_source, uv * u_screenCorrection.xy ).rgb, vec3( 0.0 ), vec3( 1.0 ) );
+				sum += clamp( dudeFiniteColor( texture( u_source, uv * u_screenCorrection.xy ).rgb ), vec3( 0.0 ), vec3( 1.0 ) );
 			}
 		}
 		fragColor = vec4( sum / float( nx * ny ), 1.0 );

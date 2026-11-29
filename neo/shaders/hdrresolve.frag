@@ -44,7 +44,7 @@ void main() {
 	// Chromatic aberration used to be folded in here; it now runs as a scene-only pass before the
 	// HUD (RB_RHI_ChromaticAberration), so the resolve is a straight fetch and localParam0.w is free
 	// for the DUDE white-hot tint.
-	vec3 color = texture( u_hdrScene, uv ).rgb;
+	vec3 color = dudeFiniteColor( texture( u_hdrScene, uv ).rgb );	// an overflowed pixel stays white
 
 	// HDR bloom (Phase C): add the half-res glow into the linear scene BEFORE exposure/tonemap, so
 	// it's exposed and rolled off by the curve like real light. u_color.w = strength; 0 = off. The
