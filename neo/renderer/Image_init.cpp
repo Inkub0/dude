@@ -1884,6 +1884,15 @@ idImage	*idImageManager::ImageFromFile( const char *_name, textureFilter_t filte
 				continue;
 			}
 
+			// DUDE: a normal map's layout (TD_BUMP: red moved into alpha on load) and any other depth hold
+			// different data, so they are separate images. Vanilla merged them to the higher depth, which
+			// made the result depend on which material loaded: textures/hell/lava1 is a colour texture one
+			// material also uses as a bump map, and its diffuse came out with red in alpha whenever both
+			// were in the map; a TD_HIGH_QUALITY request on a normal map un-swizzled its bump users.
+			if ( ( image->depth == TD_BUMP ) != ( depth == TD_BUMP ) ) {
+				continue;
+			}
+
 			if ( image->allowDownSize == allowDownSize && image->depth == depth ) {
 				// note that it is used this level load
 				image->levelLoadReferenced = true;

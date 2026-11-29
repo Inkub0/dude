@@ -1260,6 +1260,44 @@ void idMaterial::ParseVertexParm( idLexer &src, newShaderStage_t *newStage ) {
 
 /*
 ================
+R_ShippedDdsIsRxgb
+
+DUDE: true when the game ships this image's precompressed copy (dds/<name>.dds, the path
+idImage::ImageProgramStringToCompressedFileName builds) in the RXGB layout: a normal map with its
+x in alpha. Custom fragment programs written against those files read x from alpha themselves
+(heatHaze: MOV localNormal.x, localNormal.a; Prey's deformInteraction: localNormal.wyzx), and the
+engine only gives a .tga that layout when it loads as TD_BUMP - vanilla does that for fragmentMap
+unit 1 alone. Retail always read the .dds; with the uncompressed sources (DUDE's default, vanilla's
+Ultra) a normal map on any other unit reached the program with x = alpha = 1. Plain names only
+(an image program has no single shipped file); a missing or unreadable file is false.
+================
+*/
+static bool R_ShippedDdsIsRxgb( const char *imageName ) {
+	if ( imageName == NULL || imageName[0] == '\0' || imageName[0] == '_' || strchr( imageName, '(' ) != NULL ) {
+		return false;
+	}
+	idStr name = imageName;
+	name.Replace( ".tga", "" );
+	name.BackSlashesToSlashes();
+	idStr path = "dds/";
+	for ( int i = 0; i < name.Length(); i++ ) {
+		const char c = name[i];
+		// the precompressed-name mapping of ImageProgramStringToCompressedFileName for a plain name
+		path += ( c == '<' || c == '>' || c == ':' || c == '|' || c == '"' || c == '.' ) ? '_' : c;
+	}
+	path += ".dds";
+	idFile *f = fileSystem->OpenFileRead( path.c_str() );
+	if ( f == NULL ) {
+		return false;
+	}
+	byte header[88];
+	const bool ok = f->Read( header, sizeof( header ) ) == (int)sizeof( header );
+	fileSystem->CloseFile( f );
+	return ok && memcmp( header, "DDS ", 4 ) == 0 && memcmp( header + 84, "RXGB", 4 ) == 0;
+}
+
+/*
+================
 idMaterial::ParseFragmentMap
 ================
 */
@@ -1351,6 +1389,12 @@ void idMaterial::ParseFragmentMap( idLexer &src, newShaderStage_t *newStage ) {
 		break;
 	}
 	str = R_ParsePastImageProgram( src );
+
+	// DUDE: a normal map the game ships as RXGB loads in that layout on every unit, not only unit 1
+	// (Prey's deformInteraction reads textures/glass/vp1 on unit 7 as .wyzx). See R_ShippedDdsIsRxgb.
+	if ( td == TD_DEFAULT && R_ShippedDdsIsRxgb( str ) ) {
+		td = TD_BUMP;
+	}
 
 	newStage->fragmentProgramImages[unit] =
 		globalImages->ImageFromFile( str, tf, allowPicmip, trp, td, cubeMap );
