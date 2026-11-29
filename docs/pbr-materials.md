@@ -485,7 +485,11 @@ bulk of the game live. This applies to override entries too, **when they carry a
 category**: an override line tagged `metal` follows the metal row, one tagged `none` (or
 with no category) pins its explicit numbers. The long-tail categories (wood, glass, cloth,
 liquid…) map to `none` internally, so they keep their baked table numbers. Per-material
-`wetness`/`env` columns are honored when set to a number, else inherit the category row.
+`wetness`/`env` columns are honored when set to a number, else inherit the category row, and
+so are `metalness`/`roughness` on a classed row since 2026-11-29 (Prey's rows whose roughness
+comes from retail's `specularExp`): a number overrides that one column, `*` tracks the class. The
+baker anchors to the same values, and the material editor shows them and keeps them on save
+while the material still tracks its class.
 
 ### 6.1 One class vocabulary for every title — Quake 4's materialType names (2026-10-28)
 

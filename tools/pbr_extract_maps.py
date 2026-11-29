@@ -1076,8 +1076,9 @@ def load_pbr_table(table_texts, default_rough):
         if row is None:
             return None
         metal, rough, category = row
-        if category in cat:		# a class row tracks its class preset (the engine ignores the numbers)
-            return cat[category]
+        if category in cat:		# a class row tracks its class preset, except a column its own row sets (as the engine)
+            cm, cr = cat[category]
+            return (float(metal) if _isnum(metal) else cm, float(rough) if _isnum(rough) else cr)
         return (float(metal) if _isnum(metal) else 0.0, float(rough) if _isnum(rough) else default_rough)
 
     def category(material):

@@ -36,6 +36,7 @@ Usage:
 """
 
 import argparse
+import math
 import os
 import re
 import sys
@@ -174,6 +175,37 @@ def lit_image_words(body):
     body_str = " ".join(paths).replace("(", " ").replace(")", " ").replace(",", " ")
     images = [q for q in PATHISH.findall(body_str) if not q.startswith("env/")]
     return _words([q.split("/")[-1] for q in images])
+
+
+def specular_exp_roughness(body):
+    """-> (roughness, exponent) from the material's specularExp, or (None, None).
+    Retail lights a specular map as pow(N.H, exponent) * brightness (exponent 22, brightness 1.4 unless the stage's
+    "specularExp <exponent>, <brightness>" says otherwise; openPREY docs/dev/retail-prey-decl-audit.md). The exponent
+    becomes the row's roughness: the Blinn-Phong exponent n as GGX alpha = sqrt(2 / (n + 2)), perceptual roughness
+    sqrt(alpha) (22 -> 0.54, 100 -> 0.37, 400 -> 0.27). Only a stage of the normal lighting counts, not a
+    shaderLevel one (dropped, decision 3). The brightness stays the class's: Human Head raised it as they tightened
+    the highlight, keeping about the same light."""
+    low = [t.lower() for t in body]
+    depth, stage = 0, []
+    for t in low:
+        if t == "{":
+            depth += 1
+            stage = []
+        elif t == "}":
+            if depth > 0 and "specularexp" in stage and not any(x.startswith("shaderlevel") for x in stage):
+                j = stage.index("specularexp")
+                if j + 1 < len(stage) and "specularmap" in stage:
+                    try:
+                        n = float(stage[j + 1].rstrip(","))
+                    except ValueError:
+                        n = None
+                    if n is not None and n > 0:
+                        return round(math.sqrt(math.sqrt(2.0 / (n + 2.0))), 3), n
+            depth = max(0, depth - 1)
+            stage = []
+        elif depth > 0:
+            stage.append(t)
+    return None, None
 
 
 def name_family(words):
@@ -333,7 +365,8 @@ def main():
             if why == "unclassified":
                 entries[name] = (None, why)
         else:
-            entries[name] = (cls, why)
+            rough, exp = specular_exp_roughness(body)
+            entries[name] = (cls, why, rough, exp)
 
     cats, baked = read_kept(args.out)
     if not cats:
@@ -356,7 +389,8 @@ def main():
         f.write("# Columns: <material> <metalness> <roughness> <class> <wetness> <env>; '*' = track the\n")
         f.write("# class's @cat preset. Classes: tools/pbr_classes.py. Each row says why (provenance):\n")
         f.write("#   matter_<t> (+ name ...)  Prey's own impact type, refined by the name\n")
-        f.write("#   name / folder            the name's words / the folder alone\n#\n")
+        f.write("#   name / folder            the name's words / the folder alone\n")
+        f.write("#   specularExp N            a roughness from retail's specular exponent (specular_exp_roughness)\n#\n")
         f.write("# @cat presets %s:\n" % cat_src)
         for c in cats:
             f.write(c + "\n")
@@ -367,20 +401,27 @@ def main():
                 f.write(l + "\n")
             f.write("\n")
         unclassified = []
+        spec_rows = 0
         for name in sorted(entries):
             if name in baked_names:
                 continue
-            cls, why = entries[name]
+            cls, why = entries[name][:2]
             if cls is None:
                 unclassified.append(name)
                 continue
             counts[cls] = counts.get(cls, 0) + 1
-            f.write("%-60s *  *  %-13s *  *   # (%s)\n" % (name, cls, why))
+            rough, exp = entries[name][2:] if len(entries[name]) > 2 else (None, None)
+            if rough is not None:
+                spec_rows += 1
+                f.write("%-60s *  %.3f  %-13s *  *   # (%s; specularExp %g)\n" % (name, rough, cls, why, exp))
+            else:
+                f.write("%-60s *  *  %-13s *  *   # (%s)\n" % (name, cls, why))
         f.write("\n# lit materials no signal reaches (global defaults): set a class and uncomment\n")
         for name in unclassified:
             f.write("# %-58s *  *  none          *  *\n" % name)
 
-    print("wrote %s: %d rows, %d unclassified (commented)" % (args.out, sum(counts.values()), len(unclassified)))
+    print("wrote %s: %d rows, %d unclassified (commented), %d with their roughness from specularExp"
+          % (args.out, sum(counts.values()), len(unclassified), spec_rows))
     for cls in sorted(counts, key=lambda c: CLASS_ORDER.get(c, 99)):
         print("  %-14s %5d" % (cls, counts[cls]))
     print("  no row: %s" % ", ".join("%d %s" % (v, k) for k, v in sorted(stats.items()) if k != "unclassified"))

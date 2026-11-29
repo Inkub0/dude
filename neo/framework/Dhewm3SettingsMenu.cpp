@@ -7825,6 +7825,10 @@ static const idMaterial *pbrEditMat = NULL;	// material under edit (NULL = none 
 static idStr pbrEditName;
 static int   pbrEditCat = 0;
 static float pbrEditMetal = 0.0f, pbrEditRough = 0.58f, pbrEditWet = 1.0f, pbrEditEnv = 1.0f;
+// the material's own columns as its table row gave them (-1 = '*'), and its class then: kept while the editor
+// only tracks that class, so a classed row's overrides survive the live preview and a save
+static float pbrEditOwnMetal = -1.0f, pbrEditOwnRough = -1.0f, pbrEditOwnWet = -1.0f, pbrEditOwnEnv = -1.0f;
+static int pbrEditOwnCat = 0;
 static idStr pbrEditTexFile;					// Phase D sidecar texture found for it ("" = none), probed at pick
 static int   pbrEditTexLayout = PBR_MAP_NONE;
 
@@ -8029,10 +8033,20 @@ static void PbrEditor_LoadFrom( const idMaterial *mat )
 		}
 	}
 	pbrEditCat = mat->GetPbrCategory();
+	pbrEditOwnMetal = mat->GetPbrMetalness();
+	pbrEditOwnRough = mat->GetPbrRoughness();
+	pbrEditOwnWet = mat->GetPbrWetness();
+	pbrEditOwnEnv = mat->GetPbrEnv();
+	pbrEditOwnCat = pbrEditCat;
 	if ( pbrEditCat > PBR_CAT_NONE && pbrEditCat < PBR_CAT_COUNT ) {
 		// tracking a category: pre-fill all 4 sliders from that category's live preset,
-		// so the editor shows the real current values (not the material's -1 placeholders)
+		// so the editor shows the real current values (not the material's -1 placeholders),
+		// then the columns the material's own row sets, as the renderer resolves them
 		R_PbrCategoryDefaults( pbrEditCat, pbrEditMetal, pbrEditRough, pbrEditWet, pbrEditEnv );
+		if ( pbrEditOwnMetal >= 0.0f ) pbrEditMetal = pbrEditOwnMetal;
+		if ( pbrEditOwnRough >= 0.0f ) pbrEditRough = pbrEditOwnRough;
+		if ( pbrEditOwnWet >= 0.0f ) pbrEditWet = pbrEditOwnWet;
+		if ( pbrEditOwnEnv >= 0.0f ) pbrEditEnv = pbrEditOwnEnv;
 	} else {
 		// pinned / long-tail: the material's own explicit values, global roughness fallback
 		pbrEditMetal = mat->GetPbrMetalness() >= 0.0f ? mat->GetPbrMetalness() : 0.0f;
@@ -8162,12 +8176,13 @@ static void PbrEditor_DrawMaterialTab()
 		ImGui::TextDisabled( "tracking '%s' — move any slider to fork this material to a custom pin", PbrEditor_ComboName( comboIdx ) );
 	}
 
-	// tracking -> inherit (-1) so the material follows its category live; pinned -> all
-	// four explicit (the fork snapshot)
-	const float liveMetal = pinned ? pbrEditMetal : -1.0f;
-	const float liveRough = pinned ? pbrEditRough : -1.0f;
-	const float liveWet   = pinned ? pbrEditWet   : -1.0f;
-	const float liveEnv   = pinned ? pbrEditEnv   : -1.0f;
+	// tracking -> inherit (-1) so the material follows its category live, keeping the columns its own
+	// row sets while it still tracks the class it came with; pinned -> all four explicit (the fork snapshot)
+	const bool ownClass = !pinned && pbrEditCat == pbrEditOwnCat;
+	const float liveMetal = pinned ? pbrEditMetal : ( ownClass ? pbrEditOwnMetal : -1.0f );
+	const float liveRough = pinned ? pbrEditRough : ( ownClass ? pbrEditOwnRough : -1.0f );
+	const float liveWet   = pinned ? pbrEditWet   : ( ownClass ? pbrEditOwnWet   : -1.0f );
+	const float liveEnv   = pinned ? pbrEditEnv   : ( ownClass ? pbrEditOwnEnv   : -1.0f );
 
 	// live preview: push the current values straight onto the material
 	const_cast<idMaterial *>( pbrEditMat )->SetPbrLive( liveMetal, liveRough, liveWet, liveEnv, pbrEditCat );

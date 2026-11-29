@@ -2025,8 +2025,11 @@ static int RB_RHI_ResolvePbrMaterial( const idMaterial *mat, float &metal, float
 	const float matWet   = mat ? mat->GetPbrWetness() : -1.0f;
 	const float matEnv   = mat ? mat->GetPbrEnv() : -1.0f;
 	if ( pbrCat > PBR_CAT_NONE && pbrCat < PBR_CAT_COUNT ) {
-		// category-tagged: the whole class tracks its row in the defaults table
+		// category-tagged: the material tracks its class's row in the defaults table, except a
+		// column its own row sets (Prey's specularExp roughness, pbr_classify_prey.py)
 		R_PbrCategoryDefaults( pbrCat, metal, rough, wet, env );
+		if ( tblMetal >= 0.0f ) metal = tblMetal;
+		if ( tblRough >= 0.0f ) rough = tblRough;
 	} else {
 		// pinned / long-tail: the material's own baked values, global roughness fallback
 		metal = tblMetal >= 0.0f ? tblMetal : 0.0f;

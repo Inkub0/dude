@@ -80,8 +80,9 @@ editor and the reloadPbrTable command use the R_Pbr* entry points (Material.h, t
 	env falls back to 1.0. [category] is a class token (pbrCategoryInfos below:
 	Quake 4's materialType names - solidmetal, hollowmetal, concrete, rock, flesh,
 	glass... - plus DUDE's skin, eyes, ceramic, rust, wood, cloth, cardboard) or
-	"none"; a real category makes the entry track its live preset row ("@cat"), and
-	"none"/absent pins the explicit numbers. The pre-unification Doom 3 names
+	"none"; a real category makes the entry track its live preset row ("@cat") for every
+	column it leaves '*' (a number it gives overrides that one column: Prey's rows with a
+	roughness from retail's specularExp), and "none"/absent pins the explicit numbers. The pre-unification Doom 3 names
 	(metal, metal_painted, ceramic_sheen, metal_rust, stone, liquid) still load as
 	aliases, so older override files keep working. Keys match case-insensitively. reloadPbrTable
 	(RenderSystem_init.cpp) invalidates the cache and re-applies to parsed materials,
@@ -389,8 +390,9 @@ outranks fs_basepath in the VFS, so the delta wins on the next load — the edit
 launch-method-independent. Under run.sh (fs_savepath == fs_basepath == the repo)
 this resolves to the same file the developer ships. Fold accumulated deltas back
 into the baseline with tools/pbr_make_overrides.py --bake. -1 in any numeric arg
-writes '*' (inherit); a real category writes '*' for metalness/roughness so the
-line tracks the sliders.
+writes '*' (inherit), so a line with a real category tracks the sliders in every
+column the caller leaves at -1 and keeps the numbers it passes (a classed row's own
+overrides).
 =============
 */
 bool R_PbrWriteOverrideLine( const idMaterial *mat, float metal, float rough,
@@ -401,9 +403,8 @@ bool R_PbrWriteOverrideLine( const idMaterial *mat, float metal, float rough,
 	idStr name = mat->GetName();
 
 	idStr mTok, rTok, wTok, eTok;
-	const bool pinned = ( category == PBR_CAT_NONE );
-	mTok = ( pinned && metal >= 0.0f ) ? idStr( va( "%.2f", metal ) ) : idStr( "*" );
-	rTok = ( pinned && rough >= 0.0f ) ? idStr( va( "%.2f", rough ) ) : idStr( "*" );
+	mTok = ( metal >= 0.0f ) ? idStr( va( "%.2f", metal ) ) : idStr( "*" );
+	rTok = ( rough >= 0.0f ) ? idStr( va( "%.3f", rough ) ) : idStr( "*" );
 	wTok = ( wet  >= 0.0f ) ? idStr( va( "%.2f", wet ) )  : idStr( "*" );
 	eTok = ( env  >= 0.0f ) ? idStr( va( "%.2f", env ) )  : idStr( "*" );
 	idStr line = va( "%s %s %s %s %s %s", name.c_str(), mTok.c_str(), rTok.c_str(),
