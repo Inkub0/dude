@@ -263,6 +263,18 @@ int Sys_GetDriveFreeSpace( const char *path ) {
 }
 
 /*
+===========
+Sys_ReplaceFile
+
+DUDE: the target removed first, as rename() may refuse an existing one here
+===========
+*/
+bool Sys_ReplaceFile( const char *from, const char *to ) {
+    remove( to );
+    return rename( from, to ) == 0;
+}
+
+/*
 ===============
 AROS_InitLibs
 ===============

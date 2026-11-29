@@ -77,6 +77,17 @@ int Sys_GetDriveFreeSpace( const char *path ) {
 
 /*
 ================
+Sys_ReplaceFile
+
+DUDE: rename() refuses an existing target on Windows; MoveFileEx replaces it in one call
+================
+*/
+bool Sys_ReplaceFile( const char *from, const char *to ) {
+	return ::MoveFileExA( from, to, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH ) != 0;
+}
+
+/*
+================
 Sys_LockMemory
 ================
 */

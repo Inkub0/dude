@@ -196,6 +196,9 @@ int				Sys_GetSystemRam( void );
 
 // returns amount of drive space in path
 int				Sys_GetDriveFreeSpace( const char *path );
+// DUDE: moves the file at OS path from over the one at to, replacing it in one step where the
+// platform can (a savegame written to a temporary file takes the old one's place only once complete)
+bool			Sys_ReplaceFile( const char *from, const char *to );
 
 // lock and unlock memory
 bool			Sys_LockMemory( void *ptr, int bytes );

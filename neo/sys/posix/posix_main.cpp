@@ -471,6 +471,17 @@ int Sys_GetDriveFreeSpace( const char *path ) {
 	return 1000 * 1024;
 }
 
+/*
+===========
+Sys_ReplaceFile
+
+DUDE: rename() replaces an existing target atomically on POSIX
+===========
+*/
+bool Sys_ReplaceFile( const char *from, const char *to ) {
+	return rename( from, to ) == 0;
+}
+
 // ---------- Time Stuff -------------
 
 // D3_CpuPause() abstracts a CPU pause instruction, to make busy waits a bit less power-hungry

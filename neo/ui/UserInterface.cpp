@@ -1232,8 +1232,16 @@ bool idUserInterfaceLocal::ReadFromSaveGame( idFile *savefile ) {
 		savefile->Read( &version, sizeof( version ) );
 		savefile->Read( &length, sizeof( length ) );
 		const int stateStart = savefile->Tell();
-		if ( length < 0 || length > fileEnd - stateStart ) {
-			common->Warning( "Savegame: the saved state of GUI %s is damaged (%d bytes); the savegame can't be read past it", source.c_str(), length );
+		// DUDE: nothing after this block can be found, and a game library that carries on reads
+		// garbage as its objects (and crashes): the load stops here, the session back at the menu
+		if ( length > fileEnd - stateStart ) {
+			common->Error( "The savegame '%s' is incomplete: it ends inside the saved state of GUI %s, probably cut short by a crash while saving. Load an earlier save.",
+			               savefile->GetName(), source.c_str() );
+			return false;
+		}
+		if ( length < 0 ) {
+			common->Error( "The savegame '%s' is damaged: the saved state of GUI %s has a length of %d bytes. Load an earlier save.",
+			               savefile->GetName(), source.c_str(), length );
 			return false;
 		}
 		const int stateEnd = stateStart + length;

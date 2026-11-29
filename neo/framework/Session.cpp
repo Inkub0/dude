@@ -501,6 +501,15 @@ void idSessionLocal::Stop() {
 	insideUpdateScreen = false;
 	insideExecuteMapChange = false;
 
+	// DUDE: a savegame load an error interrupted (an incomplete save, the game's own restore
+	// errors) left its file open and loadingSaveGame set, which the next map start would take
+	// for a load in progress
+	if ( savegameFile != NULL ) {
+		fileSystem->CloseFile( savegameFile );
+		savegameFile = NULL;
+	}
+	loadingSaveGame = false;
+
 	// drop all guis
 	SetGUI( NULL, NULL );
 }
@@ -2681,6 +2690,104 @@ void idSessionLocal::ScrubSaveGameFileName( idStr &saveFileName ) const {
 idSessionLocal::SaveGame
 ===============
 */
+/*
+===============
+savegame end marker
+
+DUDE: a save ends with SAVEGAME_END_MAGIC and the offset it starts at, and its header says so
+(persistent player info key "dude_saveEnd", taken out before the game library sees it, as the
+Ultra Nightmare tag is). Loading checks it before the level loads: a save cut short has lost its
+end and is refused up front. Stopping a load once the game library is restoring the level is too
+late: tearing down a half-restored level crashes in the game's own code (Prey's player). Other
+engines and older DUDE builds read the header key as an unknown one and stop before the marker.
+===============
+*/
+static const int SAVEGAME_END_MAGIC = 0x444e4553;		// "SEND"
+static const char *SAVEGAME_END_KEY = "dude_saveEnd";
+
+static bool SaveGameEndIntact( idFile *file ) {
+	const int resume = file->Tell();
+	const int length = file->Length();
+	bool intact = false;
+	if ( length >= 8 && resume <= length - 8 && file->Seek( length - 8, FS_SEEK_SET ) == 0 ) {
+		int magic = 0, start = -1;
+		if ( file->Read( &magic, 4 ) == 4 && file->Read( &start, 4 ) == 4 ) {
+			intact = LittleInt( magic ) == SAVEGAME_END_MAGIC && LittleInt( start ) == length - 8;
+		}
+	}
+	file->Seek( resume, FS_SEEK_SET );
+	return intact;
+}
+
+/*
+===============
+SaveGameCommit
+
+DUDE: a savegame written to its temporary file (<name>.save.tmp) takes the old save's place once
+the whole of it is on disk: its length there must be what was written (a full disk cuts it short),
+then the platform moves it over the old one in one step. Anything wrong keeps the old save and
+drops the temporary file.
+===============
+*/
+static bool SaveGameCommit( const idStr &tmpOSPath, int savedLength ) {
+	idFile *check = fileSystem->OpenExplicitFileRead( tmpOSPath );
+	const int onDisk = check != NULL ? check->Length() : -1;
+	if ( check != NULL ) {
+		fileSystem->CloseFile( check );
+	}
+	idStr finalOSPath = tmpOSPath;
+	finalOSPath.CapLength( finalOSPath.Length() - 4 );		// drop ".tmp"
+	bool ok = onDisk == savedLength && savedLength > 0;
+	if ( !ok ) {
+		common->Warning( "Savegame '%s' was not written completely (%d of %d bytes); the previous save is kept", finalOSPath.c_str(), onDisk, savedLength );
+	} else if ( !Sys_ReplaceFile( tmpOSPath, finalOSPath ) ) {
+		common->Warning( "Could not move the new savegame into place at '%s'; the previous save is kept", finalOSPath.c_str() );
+		ok = false;
+	}
+	if ( !ok ) {
+		remove( tmpOSPath.c_str() );
+	}
+	fileSystem->ClearDirCache();
+	return ok;
+}
+
+/*
+===============
+idFile_SaveGameRead
+
+DUDE: the savegame as the session and the game library read it. A read that comes back short means
+the file ends early - written by a build that crashed while saving, or copied in part - and the
+data the game would read in its place is whatever its buffer held, which it then trusts as object
+counts, class names and pointers. Such a read stops the load at once with an error instead: the
+session drops back to the menu (Stop() closes this file), before anything was built from garbage.
+Every game library reads its save through this, so it covers mods as well.
+===============
+*/
+class idFile_SaveGameRead : public idFile {
+public:
+							idFile_SaveGameRead( idFile *file ) : file( file ) {}
+	virtual					~idFile_SaveGameRead() { fileSystem->CloseFile( file ); }
+	virtual const char *	GetName( void ) { return file->GetName(); }
+	virtual const char *	GetFullPath( void ) { return file->GetFullPath(); }
+	virtual int				Read( void *buffer, int len ) {
+		const int got = file->Read( buffer, len );
+		if ( len > 0 && got < len ) {
+			const int kept = got > 0 ? got : 0;
+			memset( static_cast<byte *>( buffer ) + kept, 0, len - kept );
+			common->Error( "The savegame '%s' is incomplete: it ends after %d bytes, probably cut short by a crash while saving. Load an earlier save.",
+			               file->GetName(), file->Length() );
+		}
+		return got;
+	}
+	virtual int				Length( void ) { return file->Length(); }
+	virtual ID_TIME_T		Timestamp( void ) { return file->Timestamp(); }
+	virtual int				Tell( void ) { return file->Tell(); }
+	virtual int				Seek( long offset, fsOrigin_t origin ) { return file->Seek( offset, origin ); }
+
+private:
+	idFile *				file;
+};
+
 bool idSessionLocal::SaveGame( const char *saveName, bool autosave, const char* saveFileName ) {
 #ifdef	ID_DEDICATED
 	common->Printf( "Dedicated servers cannot save games.\n" );
@@ -2754,9 +2861,12 @@ bool idSessionLocal::SaveGame( const char *saveName, bool autosave, const char* 
 	descriptionFile.SetFileExtension( ".txt" );
 
 	// Open savegame file
-	idFile *fileOut = fileSystem->OpenFileWrite( gameFile );
+	// DUDE: written to <name>.save.tmp and moved over the old save only once complete
+	// (SaveGameCommit), so a crash or a full disk while saving keeps the previous save
+	const idStr tmpFile = gameFile + ".tmp";
+	idFile *fileOut = fileSystem->OpenFileWrite( tmpFile );
 	if ( fileOut == NULL ) {
-		common->Warning( "Failed to open save file '%s'\n", gameFile.c_str() );
+		common->Warning( "Failed to open save file '%s'\n", tmpFile.c_str() );
 		if ( pauseWorld ) {
 			soundSystem->SetPlayingSoundWorld( pauseWorld );
 			pauseWorld->UnPause();
@@ -2786,15 +2896,33 @@ bool idSessionLocal::SaveGame( const char *saveName, bool autosave, const char* 
 			// needing anything from the game DLL (the tag never reaches the game's own copy)
 			mapSpawnData.persistentPlayerInfo[i].Set( "dude_ultraNightmare", "1" );
 		}
+		if ( i == 0 ) {
+			mapSpawnData.persistentPlayerInfo[i].Set( SAVEGAME_END_KEY, "1" );	// DUDE: ends with the marker
+		}
 		mapSpawnData.persistentPlayerInfo[i].WriteToFileHandle( fileOut );
 	}
 	mapSpawnData.persistentPlayerInfo[0].Delete( "dude_ultraNightmare" );
+	mapSpawnData.persistentPlayerInfo[0].Delete( SAVEGAME_END_KEY );
 
 	// let the game save its state
 	game->SaveGame( fileOut );
 
-	// close the sava game file
+	// DUDE: the end marker (SaveGameEndIntact)
+	const int stateEnd = fileOut->Tell();
+	fileOut->WriteInt( SAVEGAME_END_MAGIC );
+	fileOut->WriteInt( stateEnd );
+
+	// close the sava game file, and put it in the old one's place
+	const int savedLength = fileOut->Tell();
+	const idStr tmpOSPath = fileOut->GetFullPath();
 	fileSystem->CloseFile( fileOut );
+	if ( !SaveGameCommit( tmpOSPath, savedLength ) ) {
+		if ( pauseWorld ) {
+			soundSystem->SetPlayingSoundWorld( pauseWorld );
+			pauseWorld->UnPause();
+		}
+		return false;
+	}
 
 	// Write screenshot
 	if ( !autosave ) {
@@ -2888,6 +3016,7 @@ bool idSessionLocal::LoadGame( const char *saveName ) {
 		common->Warning( "Couldn't open savegame file %s", in.c_str() );
 		return false;
 	}
+	savegameFile = new idFile_SaveGameRead( savegameFile );	// DUDE: a save that ends early fails cleanly
 
 	loadingSaveGame = true;
 
@@ -2937,6 +3066,21 @@ bool idSessionLocal::LoadGame( const char *saveName ) {
 			ultraNightmareSave = loadFile;
 			ultraNightmareSave.StripFileExtension();
 			common->Printf( "Resuming Ultra Nightmare run, checkpoint slot '%s'\n", ultraNightmareSave.c_str() );
+		}
+	}
+
+	// DUDE: a save whose header promises the end marker but has lost it was cut short: refused
+	// here, before the level loads (SaveGameEndIntact)
+	{
+		const bool promisesEnd = mapSpawnData.persistentPlayerInfo[0].GetBool( SAVEGAME_END_KEY );
+		mapSpawnData.persistentPlayerInfo[0].Delete( SAVEGAME_END_KEY );
+		if ( promisesEnd && !SaveGameEndIntact( savegameFile ) ) {
+			common->Warning( "The savegame '%s' is incomplete (%d bytes), probably cut short while it was written: not loaded", in.c_str(), savegameFile->Length() );
+			loadingSaveGame = false;
+			fileSystem->CloseFile( savegameFile );
+			savegameFile = NULL;
+			MessageBox( MSG_OK, "This savegame is incomplete, probably cut short while it was written. Load an earlier save.", "Unable to load", true );
+			return false;
 		}
 	}
 
