@@ -1904,7 +1904,7 @@ void Com_DrawLightEditorMenu( void ) {
 		else { EmAuth_MenuGeneral(); }
 		// Esc, or a click outside (focus lost once it had it), closes it
 		const bool focused = ImGui::IsWindowFocused( ImGuiFocusedFlags_RootAndChildWindows );
-		if ( focused && ImGui::IsKeyPressed( ImGuiKey_Escape ) ) { open = false; }
+		if ( focused && ImGui::IsKeyPressed( ImGuiKey_Escape, false ) ) { open = false; }	// a press, never the key's repeat
 		if ( !focused && s_emMenu.openFrames > 2 ) { open = false; }
 	}
 	ImGui::End();

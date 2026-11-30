@@ -17,6 +17,7 @@
 
 
 #include "sys_imgui.h"
+#include "../libs/imgui/imgui_internal.h"	// DUDE: GImGui->InputEventsQueue (OpenWindow's clean input state)
 
 #include "../libs/imgui/backends/imgui_impl_opengl2.h"
 // DUDE: the GL 3.3 core backend (r_graphicsAPI opengl3) can't use the
@@ -781,6 +782,16 @@ void OpenWindow( D3ImGuiWindow win )
 
 	if ( openImguiWindows & win )
 		return; // already open
+
+	// DUDE: ImGui sees no input while no window is open (ProcessEvent bails), so a key or button pressed while the
+	// last window closed - Esc closing a menu, a click outside it - never got its release and stayed held forever.
+	// A held Esc made every later Light Editor menu close itself at once (its Esc check), until a restart. Coming
+	// back from no window, start from a clean input state: nothing held, nothing queued from before.
+	if ( openImguiWindows == 0 && GImGui != NULL ) {
+		GImGui->InputEventsQueue.resize( 0 );
+		ImGui::GetIO().ClearInputKeys();
+		ImGui::GetIO().ClearInputMouse();
+	}
 
 	ImGui::SetNextWindowFocus();
 
