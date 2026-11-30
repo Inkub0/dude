@@ -250,7 +250,7 @@ static unsigned long long R_RtEmissiveFixtureId( const idVec3 &p ) {
 	return h ? h : 1ull;
 }
 extern idCVar r_hdrEyeAdaptation;
-bool R_HdrEyeAdaptationWanted( void ) { return r_hdrEyeAdaptation.GetBool() || ( r_rtEmissiveLighting.GetBool() && r_rtEmissivePhysical.GetBool() && r_rtEmissiveAutoExposure.GetBool() ); }
+bool R_HdrEyeAdaptationWanted( void ) { return r_hdrEyeAdaptation.GetBool() || ( r_rtEmissiveLighting.GetBool() && r_rtEmissiveAutoExposure.GetBool() ); }
 
 // The POWER MATCH (the authored mode's brightness for a surface without a radiance, the Light Editor's "Match a light's
 // power" and the switch to physical radiance): the radiance multiplier on the row's mean radiance that makes the surface

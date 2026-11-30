@@ -8035,10 +8035,7 @@ static int RB_RHI_SceneEmitterRows( const idRenderWorldLocal *rw, const idVec3 &
 		if ( nRows > 0 && rows != NULL && tAddr != 0 && emTris > 0 ) {
 			nEmTotal = nRows;
 			const float intensity = idMath::ClampFloat( 0.0f, 64.0f, r_rtEmissiveIntensity.GetFloat() );
-			const float reachMul  = idMath::ClampFloat( 0.0f, 8.0f, r_rtEmissiveReach.GetFloat() );
-			const float reachDef  = idMath::ClampFloat( 0.0f, 4096.0f, r_rtEmissiveReachDefault.GetFloat() );
 			const int   cap       = Min( idMath::ClampInt( 0, RT_EMIT_MAX_ROWS, r_rtEmissiveMaxRows.GetInteger() ), roomLeft );
-			const bool  physical  = r_rtEmissivePhysical.GetBool();
 			const float cullE     = Max( r_rtEmissiveCullIrradiance.GetFloat(), 1e-5f );
 			// how far a row may sit from the camera and still enter the buffer. A tight camera-distance cutoff switched
 			// distant fixtures OFF and blinked them as the player moved among lights (user, 2026-10-21). Use the LIGHT
@@ -8076,14 +8073,13 @@ static int RB_RHI_SceneEmitterRows( const idRenderWorldLocal *rw, const idVec3 &
 					float at[3];
 					if ( R_RtEmissiveRowAnimTint( i, at ) ) { ap.tint[0] *= at[0]; ap.tint[1] *= at[1]; ap.tint[2] *= at[2]; }	// an animated glow, this frame
 				}
-				float R = ( ap.reach > 0.0f ) ? ap.reach : reachDef;
-				if ( !( R > 0.0f ) ) { R = Max( row.boundRadius * 4.0f, 64.0f ); }
-				const float radius = R * ( ( reachMul > 0.0f ) ? reachMul : 1.0f );
-				const float dist   = Max( ( row.centroid - viewOrg ).Length() - row.boundRadius, 0.0f );
-				if ( dist > gridExtent + radius ) { continue; }							// beyond the light grid's reach: a far surface there lights exhaustively, not from a near cell
-				// the pick ranks on the placed lights' scale too (C x radius^2 / d^2): matched = the replaced light's luminance
+				// every emitter is PHYSICAL (user, 2026-11-30): its light ends where its irradiance L A / d^2 drops below
+				// r_rtEmissiveCullIrradiance - no reach. The pick ranks on the placed lights' scale (C x radius^2 / d^2)
 				const float meanLum = row.meanRadiance.x * 0.2126f + row.meanRadiance.y * 0.7152f + row.meanRadiance.z * 0.0722f;
 				const float LrowP = meanLum * authoredRowScale( row, ap ) * tintLum( ap ) * intensity;
+				const float radius = idMath::ClampFloat( 32.0f, 4096.0f, idMath::Sqrt( Max( LrowP * row.area, 0.0f ) / cullE ) );
+				const float dist   = Max( ( row.centroid - viewOrg ).Length() - row.boundRadius, 0.0f );
+				if ( dist > gridExtent + radius ) { continue; }							// beyond the light grid's reach: a far surface there lights exhaustively, not from a near cell
 				const float imp = 16.0f * LrowP * row.area / Max( dist * dist, 64.0f * 64.0f );	// 16 L A / d^2: the placed lights' proxy scale
 				if ( !( imp > 0.0f ) ) { continue; }
 				nEmCandidates++;
@@ -8127,9 +8123,6 @@ static int RB_RHI_SceneEmitterRows( const idRenderWorldLocal *rw, const idVec3 &
 						animLum = at[0] * 0.2126f + at[1] * 0.7152f + at[2] * 0.0722f;
 					}
 				}
-				float R = ( ap.reach > 0.0f ) ? ap.reach : reachDef;
-				if ( !( R > 0.0f ) ) { R = Max( row.boundRadius * 4.0f, 64.0f ); }
-				const float radius = R * ( ( reachMul > 0.0f ) ? reachMul : 1.0f );
 				RtReflLightGPU &L = dst[ nEm ];
 				memset( &L, 0, sizeof( L ) );
 				// the row occupies the VOLUME of the light it replaced: cut at ONE reach like a Doom light (the shade fades out
@@ -8146,16 +8139,12 @@ static int RB_RHI_SceneEmitterRows( const idRenderWorldLocal *rw, const idVec3 &
 				const float rowScale    = authoredRowScale( row, ap );
 				const float rowIntensity = intensity * rowScale;
 				const float Lrow        = meanLum * rowScale * intensity * tintLum( ap );	// the row's luminance as lit (the tint included)
-				float Ceq;													// the row's colour on the PLACED lights' scale (the grid ranks by lum x radius^2 / d^2)
-				float radiusRow = radius, knee = ( reachMul > 0.0f ) ? 0.25f * radius : 0.0f;
-				bool  noFade = false;
-				if ( physical ) {
-					// PHYSICAL (r_rtEmissivePhysical): no reach, no boost, no fade - the row ends where its irradiance L A / d^2 drops
-					// below r_rtEmissiveCullIrradiance; the grid proxy then reads 16 L A / d^2, the placed lights' own scale
-					radiusRow = idMath::ClampFloat( 32.0f, 4096.0f, idMath::Sqrt( Max( Lrow * row.area, 0.0f ) / cullE ) );
-					knee = 0.0f; noFade = true;
-				}
-				Ceq = 16.0f * Lrow * row.area / ( radiusRow * radiusRow );
+				// PHYSICAL (every emitter, 2026-11-30): no reach, no boost, no fade - the row ends where its irradiance L A / d^2
+				// drops below r_rtEmissiveCullIrradiance; the grid proxy then reads 16 L A / d^2, the placed lights' own scale
+				const float radiusRow = idMath::ClampFloat( 32.0f, 4096.0f, idMath::Sqrt( Max( Lrow * row.area, 0.0f ) / cullE ) );
+				const float knee = 0.0f;
+				const bool  noFade = true;
+				const float Ceq = 16.0f * Lrow * row.area / ( radiusRow * radiusRow );	// the row's colour on the PLACED lights' scale
 				// cull.xyz == pos (both the centroid): rt_emissive.glsl rtEmissiveTargetRow takes the distance to the centre as dl
 				L.cull[0] = row.centroid.x; L.cull[1] = row.centroid.y; L.cull[2] = row.centroid.z; L.cull[3] = row.boundRadius + radiusRow;
 				L.radius = radiusRow;
@@ -8363,9 +8352,9 @@ static int RB_RHI_GatherSceneLights( rhi::RHI *r, const viewDef_t *viewDef, unsi
 	// E2 v3: the EMITTER rows, behind the fog rows (the fog consumers index [n, n + nFog) and never see them; DI, the
 	// grid fill and the bounce iterate every row and skip the fog rows by flag). One row per emissive surface run
 	// (tr_main.cpp R_RtEmissiveRows): a DUDE_LIGHT_EMISSIVE light whose "shade" draws a triangle of its run by flux
-	// and a point on it by solid angle (rt_emissive.glsl rtEmissiveShadeRow). radius = the REACH: the authored radius of
-	// the placed light the emitter replaced (E5 census) x r_rtEmissiveReach, else r_rtEmissiveReachDefault - the grid's
-	// importance (lum x radius^2 / d^2) and the shade's reach boost both read it. colour = the row's irradiance proxy at
+	// and a point on it by solid angle (rt_emissive.glsl rtEmissiveShadeRow). radius = where the row's irradiance L A / d^2
+	// drops below r_rtEmissiveCullIrradiance (every emitter is physical since 2026-11-30: no reach, no boost, no fade) - the
+	// grid's importance (lum x radius^2 / d^2) reads it. colour = the row's irradiance proxy at
 	// distance radius (mean radiance x intensity x area / radius^2), so the grid ranks it against the placed lights by
 	// what it actually delivers. The projection planes (unused by an emitter) carry: projS.w = intensity, projT.xy = the
 	// table's device address, projQ.x/y = first triangle / count (bits), projQ.z = the reach-boost knee (0 = off).

@@ -144,8 +144,8 @@ returns you to look mode.
      6 / 7). Spheres scale with distance and show faint through walls (x-ray); lights in areas the view did not reach
      are skipped, and so are lights within 40 units of the eye (flashlight, muzzle flash).
    - The highlighted light also shows its **volume** (the edges of its frustum windings: a point light's radius box,
-     a projected light's frustum); a highlighted surface shows its **reach** as three circles (user suggestion,
-     2026-10-31). `lightPick` in look mode selects a light so its volume stays drawn; `lightPick` on nothing clears it.
+     a projected light's frustum); a highlighted surface showed its **reach** as three circles until every emitter
+     became physical (2026-11-30, see "Every emitter physical" below). `lightPick` in look mode selects a light so its volume stays drawn; `lightPick` on nothing clears it.
    - The light commands act on the highlighted light (else the selected one); the emit commands keep their own
      surface pick, which is the same trace.
    - The label is drawn on the console's 2D debug pass (the emissive labels' path), not the ImGui foreground, so
@@ -157,22 +157,27 @@ returns you to look mode.
    - **Light:** name, material, origin, radius, colour; Delete in emissive mode / Restore; "Make a surface follow this
      light..." (the next right-click on a surface links it); Keep its volume shown; Copy name.
    - **Surface:** material, fixture id, state; this surface as its material / emits / off; every surface of the
-     material emits; Brightness and Reach sliders (live) with Reset; Follow a light... (the next right-click on a
+     material emits; Brightness slider (live) with Reset (Reach removed 2026-11-30); Follow a light... (the next right-click on a
      light) / Stop; Clear this surface's settings; Copy fixture id.
    - **Nothing under the crosshair:** the map's file and counts, Recover / Discard the recovery copy, Leave look mode.
    - Every menu: Save / Reload / Close, and "Turn it on" when emissive mode is off. Esc, a click outside (a left
-     click there closes the menu instead of firing) or a lost focus closes it.
-   - **Appearance** (the surface menu, from the old Emitter Editor - user, 2026-10-31): Physical radiance + Radiance x,
+     click there closes the menu instead of firing) or a lost focus closes it. (2026-11-30: ImGui saw no input while
+     no window was open, so the Esc that closed a menu stayed held in ImGui and closed every later menu at once;
+     `sys_imgui.cpp` OpenWindow now starts from a clean input state and the Esc check ignores key repeat.)
+   - **Appearance** (the surface menu, from the old Emitter Editor - user, 2026-10-31): Radiance x (the Physical
+     radiance toggle went 2026-11-30: every emitter is physical),
      Tint, Emission profile, Faces (one- / two-sided), for the material or this surface only (its own value wins, else
      the material's, else the default). Live: they ride on the emitter row (rt_emissive.glsl projS.xyz = tint,
      projT.z = profile, projT.w = two-sided; the radiance is the row's intensity), no table rebuild, no Apply.
-     Without a radiance a surface's brightness is power-matched to its reach; with one it is physical. Turning
-     physical on starts from the matched value, so the look holds. The per-surface Brightness multiplies on top.
+     Until 2026-11-30 a surface without a radiance was power-matched to its reach; now a surface without one shows its
+     power-matched value as the slider's start, and a save writes it as its radiance. The per-surface Brightness
+     multiplies on top.
    - **emitters.cfg and the Emitter Editor are gone** (user, 2026-10-31: "dump the emitters.cfg file altogether and make
      all the changes converge in the new system"): the table bakes no per-material values any more, the bake / save /
      reload commands are removed, `editEmitter` is an alias of `editLights`, and the settings menu's Emissive section
      has an "Enter look mode" button instead. Per-map file syntax: `material "<m>" [emit] [look]`,
-     `fixture <id> [emit|off] [scale x] [reach r] [follow "<light>"] [look]`, look = `[radiance <x> | radiance matched]
+     `fixture <id> [emit|off] [scale x] [follow "<light>"] [look]` (`reach r` is read in older files only),
+     look = `[radiance <x> | radiance matched]
      [tint r g b] [profile tube|lambert|uniform] [twosided 0|1]`.
    Original plan text: the ImGui Light Editor replaces the Emitter Editor: the light and surface panels, the material-wide
    toggle, live edits, save / reload.
@@ -184,8 +189,8 @@ returns you to look mode.
      overridden copy (`R_EmAuthOverrideLight`); `RenderScene` re-derives every affected light when the data or the
      mode changes (`R_EmAuthRefreshLightOverrides`). Emissive mode only; lights keep their key (the game's origin).
      A light material whose stages ignore the colour parms shows no colour change.
-   - **Match a light's power** (surface menu, then right-click a light): reach = the light's radius, radiance = the
-     power match against its luminance (physical), Brightness reset. One-shot.
+   - **Match a light's power** (surface menu, then right-click a light): radiance = the power match against its
+     luminance at the light's radius (no reach stored since 2026-11-30), Brightness reset. One-shot.
    - **New emitters are physical** (user, 2026-10-31): emitOn / emitMaterial / the menu / Ins on a surface with no
      radiance in effect sets the radiance to its current power match - same look, physical from then on.
    - **Solo** (user, 2026-10-31, to isolate the bright-groove floors): Home in look mode, the menus' "Solo" checkbox or
@@ -210,8 +215,8 @@ returns you to look mode.
      `r_rtEmissiveFixtureMinArea`, `r_rtEmissiveFixtureFullArea`, and the row fields they fed.
    - **Kept:** the power match as a plain formula (`R_RtEmissiveMatchedScale( row, reach, lightLum )`: a surface
      without a radiance, Match a light's power, the start of physical), `r_rtEmissiveMaxRadiance` (its cap),
-     `r_rtEmissiveReach` (the reach multiplier / knee) and `r_rtEmissiveReachDefault` (both used), flare hiding, the
-     fixture split.
+     `r_rtEmissiveReach` (the reach multiplier / knee) and `r_rtEmissiveReachDefault` (both used then; see below),
+     flare hiding, the fixture split.
    - **Flare inference removed too** (user, 2026-10-31, `feat/rtx-emissive-remove-flare-inference`): a fixture whose
      material has no glow stage is no longer found through its flare sprite, so it is not a table surface (not a
      candidate in the editor). Gone with it: `r_rtEmissiveFlareInfer`, the DIFFUSEGLOW entries and their shader path,
@@ -222,6 +227,23 @@ returns you to look mode.
    - The `light <id>` lines of `emitters.cfg` needed no migration: the user's file had none (folded and removed with
      the file).
 6. **Merge:** the whole stack (flicker, today's fixes, the editor) after the user's play test.
+
+## Every emitter physical (2026-11-30)
+
+User: "I'm not sure we need radius for the emissive lights. They should all be physical."
+
+- **Lighting:** every emitter row lights with its radiance and the inverse square and ends where its irradiance
+  L A / d^2 drops below `r_rtEmissiveCullIrradiance` - no reach, no reach boost (knee), no fade. This was the
+  `r_rtEmissivePhysical` path; it is now the only one, and `r_rtEmissivePhysical` and `r_rtEmissiveReach` are gone.
+  Emissive mode runs the eye adaptation with `r_rtEmissiveAutoExposure`, as physical emitters always did.
+- **Editor:** Radiance x is always shown; the Physical radiance toggle, the Reach slider, the reach readout and circles
+  in look mode and `emitReach` are gone. A surface without a radiance yet shows its power-matched value as the start.
+- **Files:** a save gives every emitting material or surface still without a radiance (unset or `radiance matched`)
+  the radiance its power match gives now - the same brightness, from then on a plain radiance - and drops the reach that
+  match used (`EmAuth_FreezeRadiance`). Without the map's emitter rows an entry is written unchanged, reach included.
+  `r_rtEmissiveReachDefault` now only seeds those power-matched starting values.
+- **Placed lights keep their Radius** (light menu): it is the Doom light volume, which the lighting needs.
+- **Fidelity:** surfaces that had a reach now light as far as their radiance carries.
 
 ## Risks
 

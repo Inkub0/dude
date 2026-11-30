@@ -5548,18 +5548,13 @@ static void DrawDbgGroup_RTEmitters()
 
 	// ===== Physical =====
 	SettingsHeading( "Physical" );
-	CvarCheckbox( "Physical Emitters", r_rtEmissivePhysical, "A fixture lights with its radiance and the inverse square only: no "
-		"reach, no boost, no fade at a radius - its row ends where its contribution drops below the cull threshold. The radiance "
-		"comes from the map's authored setup (the Light Editor's Radiance) or, for a surface without one, from the power match. Off = the compatibility layer below (the placed lights' look). "
-		"(r_rtEmissivePhysical)" );
-	ImGui::BeginDisabled( !r_rtEmissivePhysical.GetBool() );
+	ImGui::TextDisabled( "Every emitter is physical: its radiance and the inverse square, no reach." );
 	CvarSliderF( "Cull Irradiance", r_rtEmissiveCullIrradiance, 0.0005f, 0.05f, "%.4f", "The irradiance (radiance x area / "
-		"distance^2) below which an emitter no longer counts: sets each row's cull radius. Lower = farther reach, more candidates "
-		"per grid cell. (r_rtEmissiveCullIrradiance)" );
+		"distance^2) below which an emitter no longer counts: where each emitter's light ends. Lower = lights farther, more "
+		"candidates per grid cell. (r_rtEmissiveCullIrradiance)" );
 	CvarCheckbox( "Auto Exposure (eye adaptation)", r_rtEmissiveAutoExposure, "Run the HDR eye adaptation while physical "
 		"emitters light the scene - its own range / speed / key / metering knobs (HDR section) apply. Physical light has far more "
 		"dynamic range than the placed lights the maps were lit for. (r_rtEmissiveAutoExposure)" );
-	ImGui::EndDisabled();	// physical
 
 	// ===== Light Editor (emissive/<map>.cfg; replaced the Emitter Editor and emitters.cfg, 2026-10-31) =====
 	SettingsHeading( "Light Editor" );
@@ -5568,20 +5563,9 @@ static void DrawDbgGroup_RTEmitters()
 		cmdSystem->BufferCommandText( CMD_EXEC_APPEND, "editLights 1\n" );
 	}
 	AddTooltip( "The Light Editor (docs/rtx-light-editor.md): lights and glowing surfaces drawn by their authored state; right-click "
-		"what you point at for its menu - delete lights, make surfaces emit, radiance, tint, emission profile, two-sided, reach. "
+		"what you point at for its menu - delete lights, make surfaces emit, radiance, tint, emission profile, two-sided. "
 		"Per map, in emissive/<map>.cfg. Bind `editLights` to a key to toggle it in game." );
 	}
-
-	// ===== Reach =====
-	SettingsHeading( "Reach (compatibility layer)" );
-	CvarSliderF( "Emitter Reach", r_rtEmissiveReach, 0.0f, 4.0f, "%.2f", "How far an emitter's light reaches, as a multiple of "
-		"the authored radius of the placed light it replaced. A Doom 3 light falls off linearly out to its radius, an area "
-		"emitter with the inverse square: right beside the fixture, dark on the far wall. Past a quarter of the reach the "
-		"falloff relaxes toward Doom's law, so a hall fixture lights the hall it was authored for; the light fades out at twice "
-		"the reach. 1 = the authored radius, 0 = pure physics. (r_rtEmissiveReach)" );
-	CvarSliderF( "Reach of uncovered emitters", r_rtEmissiveReachDefault, 0.0f, 2048.0f, "%.0f", "The reach (world units) of an "
-		"emitter that sits inside no placed light - a glow panel in a dark corner has no radius to inherit. 0 = pure physics "
-		"for those. (r_rtEmissiveReachDefault)" );
 
 	// ===== Sampling =====
 	SettingsHeading( "Sampling" );

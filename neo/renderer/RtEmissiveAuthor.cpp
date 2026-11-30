@@ -698,19 +698,6 @@ static void EmAuth_LookLightVolume( const idRenderLightLocal *ld, const idVec3 &
 	}
 }
 
-// a surface's reach: three great circles of radius r
-static void EmAuth_LookReach( const idVec3 &o, float r, const idVec3 &eye, const byte *c ) {
-	const int SEG = 48;
-	const idVec3 ax[3][2] = { { idVec3( 1, 0, 0 ), idVec3( 0, 1, 0 ) }, { idVec3( 1, 0, 0 ), idVec3( 0, 0, 1 ) }, { idVec3( 0, 1, 0 ), idVec3( 0, 0, 1 ) } };
-	for ( int a = 0; a < 3; a++ ) {
-		for ( int k = 0; k < SEG; k++ ) {
-			const float t0 = idMath::TWO_PI * k / SEG, t1 = idMath::TWO_PI * ( k + 1 ) / SEG;
-			EmAuth_LookSegment( o + ( ax[a][0] * idMath::Cos( t0 ) + ax[a][1] * idMath::Sin( t0 ) ) * r,
-			                    o + ( ax[a][0] * idMath::Cos( t1 ) + ax[a][1] * idMath::Sin( t1 ) ) * r, eye, c );
-		}
-	}
-}
-
 static const char *EmAuth_ShortMaterial( const idMaterial *mat ) {
 	if ( mat == NULL ) { return "?"; }
 	const char *name = mat->GetName();
@@ -839,13 +826,11 @@ void R_EmAuthLookFrame( const idRenderWorldLocal *world, const viewDef_t *viewDe
 	// the surface tints: one entry per run of rows with the same state (rows are in table order)
 	const rtEmissiveRow_t *rows = NULL;
 	const int numRows = R_RtEmissiveRows( &rows );
-	const rtEmissiveRow_t *hoverRow = NULL;
 	for ( int ri = 0; ri < numRows; ri++ ) {
 		const rtEmissiveRow_t &row = rows[ri];
 		bool own;
 		const int st = EmAuth_FixtureState( world, row.fixtureId, row.mat, &own );
 		const bool hov = s_emHoverFixture != 0 && row.fixtureId == s_emHoverFixture;
-		if ( hov ) { hoverRow = &row; }
 		const byte *col = ( s_emSoloFixture != 0 && row.fixtureId == s_emSoloFixture ) ? EM_COL_SOLO : hov ? EM_COL_HOVER : ( st > 0 ) ? EM_COL_EMITS : ( st < 0 ) ? EM_COL_OFF : EM_COL_CANEMIT;
 		byte rgba[4] = { col[0], col[1], col[2], hov ? (byte)170 : col[3] };
 		if ( row.dark ) { for ( int k = 0; k < 3; k++ ) { rgba[k] = rgba[k] / 2; } }	// switched off right now
@@ -878,9 +863,6 @@ void R_EmAuthLookFrame( const idRenderWorldLocal *world, const viewDef_t *viewDe
 		const int st = EmAuth_FixtureState( world, s_emHoverFixture, fixMat, &own );
 		const int fi = EmAuth_FindFixture( s_emHoverFixture );
 		const emAuthFixture_t *f = ( fi >= 0 ) ? &s_emFixtures[ fi ] : NULL;
-		const float reachDef = idMath::ClampFloat( 0.0f, 4096.0f, r_rtEmissiveReachDefault.GetFloat() );
-		float reach = ( f != NULL && f->reach > 0.0f ) ? f->reach : reachDef;
-		if ( !( reach > 0.0f ) && hoverRow != NULL ) { reach = Max( hoverRow->boundRadius * 4.0f, 64.0f ); }
 		idStr state;
 		if ( st > 0 ) {
 			state = va( "emits%s", own ? "" : " (its material)" );
@@ -893,12 +875,10 @@ void R_EmAuthLookFrame( const idRenderWorldLocal *world, const viewDef_t *viewDe
 		{
 			rtEmAuthEmit_t ap;
 			R_EmAuthFixtureEmits( world, s_emHoverFixture, fixMat, &ap );
-			state += ( ap.radiance > 0.0f ) ? va( "  radiance x%.2f", ap.radiance ) : idStr( "  power-matched" );
+			state += ( ap.radiance > 0.0f ) ? va( "  radiance x%.2f", ap.radiance ) : idStr( "  radiance from its power match" );
 		}
-		state += va( "  reach %.0f", reach );
 		if ( f != NULL && f->follow.Length() ) { state += va( "  follows \"%s\"", f->follow.c_str() ); }
 		idStr::snPrintf( s_emHoverText, sizeof( s_emHoverText ), "surface %s  fixture %016llx - %s", EmAuth_ShortMaterial( fixMat ), s_emHoverFixture, state.c_str() );
-		if ( reach > 0.0f ) { EmAuth_LookReach( hoverRow != NULL ? hoverRow->centroid : fixPos, reach, eye, EM_COL_HOVER ); }
 	}
 }
 
@@ -1201,17 +1181,15 @@ static void EmAuth_EmitMaterial_f( const idCmdArgs &args ) {
 	common->Printf( "emitMaterial: every '%s' surface in this map %s\n", mat->GetName(), on ? "EMITS" : "is back to off (per-fixture lines still apply)" );
 }
 
-static void EmAuth_EmitNumber( const idCmdArgs &args, bool reach ) {
+static void EmAuth_EmitScale_f( const idCmdArgs &args ) {
 	const idMaterial *mat = NULL; idVec3 pos;
 	emAuthFixture_t *f = EmAuth_PickFixture( true, &mat, &pos );
 	if ( f == NULL ) { return; }
 	const float v = ( args.Argc() > 1 ) ? (float)atof( args.Argv( 1 ) ) : 0.0f;
-	if ( reach ) { f->reach = Max( v, 0.0f ); } else { f->scale = Max( v, 0.0f ); }
+	f->scale = Max( v, 0.0f );
 	EmAuth_Changed();
-	EmAuth_PrintFixture( *f, mat, pos, reach ? "emitReach:" : "emitScale:" );
+	EmAuth_PrintFixture( *f, mat, pos, "emitScale:" );
 }
-static void EmAuth_EmitScale_f( const idCmdArgs &args ) { EmAuth_EmitNumber( args, false ); }
-static void EmAuth_EmitReach_f( const idCmdArgs &args ) { EmAuth_EmitNumber( args, true ); }
 
 static void EmAuth_EmitFollow_f( const idCmdArgs &args ) {
 	const idMaterial *mat = NULL; idVec3 pos;
@@ -1226,12 +1204,56 @@ static void EmAuth_EmitFollow_f( const idCmdArgs &args ) {
 	}
 }
 
+// Every emitter is PHYSICAL (user, 2026-11-30): before a write, an emitting material or surface that still has no radiance
+// of its own (unset, or "radiance matched") and none to inherit takes the radiance its power match gives now - the same
+// look, from then on a plain radiance - and the reach that match was computed with goes. Needs the map's emitter rows (the
+// match reads the surface's area and glow); without them an entry is written as it is, reach included, and freezes later.
+static const idMaterial *EmAuth_FixtureMaterial( unsigned long long fixture ) {
+	const rtEmissiveRow_t *rows = NULL;
+	const int n = R_RtEmissiveRows( &rows );
+	for ( int i = 0; i < n; i++ ) { if ( rows[i].fixtureId == fixture ) { return rows[i].mat; } }
+	return NULL;
+}
+
+static void EmAuth_FreezeRadiance( void ) {
+	// materials first: a surface's match reads its own reach, which the fixture loop below then drops
+	for ( int i = 0; i < s_emMaterials.Num(); i++ ) {
+		emAuthMaterial_t &m = s_emMaterials[i];
+		if ( m.emit && m.look.radiance <= 0.0f && m.mat != NULL ) {
+			const float v = EmAuth_MatchedFor( true, 0, m.mat );
+			if ( v > 0.0f ) { m.look.radiance = v; }
+		}
+	}
+	idList<float> fixValue;
+	fixValue.SetNum( s_emFixtures.Num() );
+	for ( int i = 0; i < s_emFixtures.Num(); i++ ) {
+		const emAuthFixture_t &x = s_emFixtures[i];
+		fixValue[i] = 0.0f;
+		if ( x.emit < 0 || x.look.radiance > 0.0f ) { continue; }
+		const idMaterial *mat = EmAuth_FixtureMaterial( x.id );
+		const int mi = ( mat != NULL ) ? EmAuth_FindMaterial( mat->GetName() ) : -1;
+		if ( x.look.radiance == 0.0f && mi >= 0 && s_emMaterials[ mi ].look.radiance > 0.0f ) { continue; }	// inherits a radiance
+		if ( x.emit > 0 || ( mi >= 0 && s_emMaterials[ mi ].emit ) ) { fixValue[i] = EmAuth_MatchedFor( false, x.id, mat ); }
+	}
+	for ( int i = 0; i < s_emFixtures.Num(); i++ ) {
+		emAuthFixture_t &x = s_emFixtures[i];
+		if ( fixValue[i] > 0.0f ) { x.look.radiance = fixValue[i]; }
+		if ( x.reach <= 0.0f ) { continue; }
+		// the reach is only kept while it still decides a power-matched radiance (no rows yet to freeze it)
+		const idMaterial *mat = EmAuth_FixtureMaterial( x.id );
+		const int mi = ( mat != NULL ) ? EmAuth_FindMaterial( mat->GetName() ) : -1;
+		const bool resolved = x.look.radiance > 0.0f || ( mi >= 0 && s_emMaterials[ mi ].look.radiance > 0.0f );
+		if ( resolved || x.emit < 0 ) { x.reach = 0.0f; }
+	}
+}
+
 static bool EmAuth_WriteFile( const idStr &path, const char *what ) {
+	EmAuth_FreezeRadiance();
 	idFile *f = fileSystem->OpenFileWrite( path, "fs_savepath" );
 	if ( f == NULL ) { common->Warning( "emissive authoring: could not write %s", path.c_str() ); return false; }
 	f->Printf( "// DUDE emissive setup for %s (docs/rtx-light-editor.md). Emissive mode only - a map without this file is unchanged.\n", s_emMap.c_str() );
 	if ( what != NULL ) { f->Printf( "// %s\n", what ); }
-	f->Printf( "// light <\"name\" | @x,y,z> delete    material \"<name>\" [emit] [look]    fixture <idhex> [emit|off] [scale <x>] [reach <units>] [follow \"<light>\"] [look]\n" );
+	f->Printf( "// light <\"name\" | @x,y,z> delete    material \"<name>\" [emit] [look]    fixture <idhex> [emit|off] [scale <x>] [follow \"<light>\"] [look]   (reach: older files only)\n" );
 	f->Printf( "// look = [radiance <x> | radiance matched] [tint <r g b>] [profile tube|lambert|uniform] [twosided 0|1]  (a fixture's own, else its material's)\n" );
 	for ( int i = 0; i < s_emLights.Num(); i++ ) {
 		const emAuthLight_t &l = s_emLights[i];
@@ -1383,9 +1405,9 @@ static float EmAuth_LightLum( const idRenderWorldLocal *world, int index ) {
 	return Max( c[0], 0.0f ) * 0.2126f + Max( c[1], 0.0f ) * 0.7152f + Max( c[2], 0.0f ) * 0.0722f;
 }
 
-// MATCH POWER (L4, one-shot): the surface takes a placed light's power - its reach = the light's radius, its radiance the
-// power match against that light's luminance (L = C R^2 / 16 A, as the old census did for a light it replaced), physical
-// from then on; Brightness reset. Typically: delete the light, then match its fixture to it.
+// MATCH POWER (L4, one-shot): the surface takes a placed light's power - its radiance the power match against that light's
+// luminance at the light's radius (L = C R^2 / 16 A, as the old census did for a light it replaced); Brightness reset. The
+// radius only computes that radiance: the surface stays physical, with no reach. Typically: delete the light, then match.
 static void EmAuth_MatchLightPower( idRenderWorldLocal *world, unsigned long long fixture, int light ) {
 	const idRenderLightLocal *ld = world->lightDefs[ light ];
 	const renderLight_t &p = ld->dudePristine;
@@ -1398,11 +1420,11 @@ static void EmAuth_MatchLightPower( idRenderWorldLocal *world, unsigned long lon
 	if ( row == NULL || !( R > 0.0f ) ) { common->Printf( "Light Editor: match power - no emitter row for that surface / no radius\n" ); return; }
 	const float radiance = Max( R_RtEmissiveMatchedScale( *row, R, Max( EmAuth_LightLum( world, light ), 1e-3f ) ), 0.01f );
 	emAuthFixture_t &f = EmAuth_FixtureRef( fixture );
-	f.reach = R;
+	f.reach = 0.0f;
 	f.scale = 0.0f;
 	f.look.radiance = radiance;
 	EmAuth_Changed();
-	common->Printf( "Light Editor: fixture %016llx matched to light \"%s\": reach %.0f, radiance x%.2f\n", fixture, c ? c->key.c_str() : "?", R, f.look.radiance );
+	common->Printf( "Light Editor: fixture %016llx matched to light \"%s\" (radius %.0f): radiance x%.2f\n", fixture, c ? c->key.c_str() : "?", R, f.look.radiance );
 }
 
 // the highlighted surface's material (from its emitter row)
@@ -1716,19 +1738,13 @@ static void EmAuth_MenuAppearance( void ) {
 	bool changed = false;
 	auto inheritNote = [&]( bool own ) { if ( surf && !own ) { ImGui::SameLine(); ImGui::TextDisabled( "(material's)" ); } };
 
-	// radiance: power-matched to the reach, or physical
-	bool physical = eff.radiance > 0.0f;
-	if ( ImGui::Checkbox( "Physical radiance", &physical ) ) {
-		if ( physical ) { cur.radiance = EmAuth_MenuMatched( m.apScope ); }		// start from the matched look
-		else { cur.radiance = ( surf && matLook != NULL && matLook->radiance > 0.0f ) ? -1.0f : 0.0f; }	// a surface under a physical material: explicitly matched
-		changed = true;
-	}
-	if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip( "Off: brightness set so the surface lights like a light of its own colour at its Reach.\n"
-		"On: its glow's own radiance x the multiplier below - Reach then only limits how far it lights." ); }
-	inheritNote( cur.radiance != 0.0f );
-	if ( physical ) {
-		float rad = ( cur.radiance > 0.0f ) ? cur.radiance : eff.radiance;
+	// radiance: every emitter is physical (user, 2026-11-30) - its glow's own radiance x this multiplier, the inverse square,
+	// no reach. One without a radiance yet (from before, or just made to emit) shows its power-matched value as the start
+	{
+		float rad = ( cur.radiance > 0.0f ) ? cur.radiance : ( eff.radiance > 0.0f ) ? eff.radiance : EmAuth_MenuMatched( m.apScope );
 		if ( ImGui::SliderFloat( "Radiance x", &rad, 0.05f, 256.0f, "%.2f", ImGuiSliderFlags_Logarithmic ) ) { cur.radiance = Max( rad, 0.01f ); changed = true; }
+		if ( ImGui::IsItemHovered() ) { ImGui::SetTooltip( "The surface's glow x this: its light falls off with the square of the distance and ends "
+			"where it becomes negligible (r_rtEmissiveCullIrradiance)." ); }
 		inheritNote( cur.radiance > 0.0f );
 	}
 	// tint
@@ -1792,21 +1808,13 @@ static void EmAuth_MenuSurface( idRenderWorldLocal *world ) {
 		bool matOn = EmAuth_MaterialEmits( mat );
 		if ( ImGui::Checkbox( "Every surface of this material in this map emits", &matOn ) ) { EmAuth_SetMaterialEmit( mat, matOn ); if ( matOn ) { EmAuth_DefaultPhysical( true, 0, mat ); } }
 	}
-	// brightness and reach (0 = unset: shown at their defaults)
-	const float reachDef = idMath::ClampFloat( 0.0f, 4096.0f, r_rtEmissiveReachDefault.GetFloat() );
+	// brightness (0 = unset: shown at its default)
 	float scale = ( f != NULL && f->scale > 0.0f ) ? f->scale : 1.0f;
 	if ( ImGui::SliderFloat( "Brightness", &scale, 0.05f, 32.0f, "%.2f x", ImGuiSliderFlags_Logarithmic ) ) {
 		EmAuth_FixtureRef( id ).scale = Max( scale, 0.01f ); EmAuth_Changed();
 	}
 	ImGui::SameLine();
 	if ( ImGui::SmallButton( "Reset##scale" ) && f != NULL ) { EmAuth_FixtureRef( id ).scale = 0.0f; EmAuth_Changed(); }
-	float reach = ( f != NULL && f->reach > 0.0f ) ? f->reach : reachDef;
-	if ( ImGui::SliderFloat( "Reach", &reach, 8.0f, 2048.0f, "%.0f units", ImGuiSliderFlags_Logarithmic ) ) {
-		EmAuth_FixtureRef( id ).reach = Max( reach, 1.0f ); EmAuth_Changed();
-	}
-	ImGui::SameLine();
-	if ( ImGui::SmallButton( "Reset##reach" ) && f != NULL ) { EmAuth_FixtureRef( id ).reach = 0.0f; EmAuth_Changed(); }
-	ImGui::TextDisabled( "(reset reach = r_rtEmissiveReachDefault, %.0f)", reachDef );
 	// re-read: the controls above may have created / changed the entry
 	const int fi2 = EmAuth_FindFixture( id );
 	const emAuthFixture_t *f2 = ( fi2 >= 0 ) ? &s_emFixtures[ fi2 ] : NULL;
@@ -1926,7 +1934,6 @@ void R_EmAuthRegisterCommands( void ) {
 	cmdSystem->AddCommand( "emitClear", EmAuth_EmitClear_f, CMD_FL_RENDERER, "emissive authoring: forget the per-surface setting of the surface under the crosshair (back to its material)" );
 	cmdSystem->AddCommand( "emitMaterial", EmAuth_EmitMaterial_f, CMD_FL_RENDERER, "emissive authoring: emitMaterial [on|off] - every surface of the material under the crosshair emits (no argument: toggle)" );
 	cmdSystem->AddCommand( "emitScale", EmAuth_EmitScale_f, CMD_FL_RENDERER, "emissive authoring: emitScale <x> - brightness multiplier of the surface under the crosshair (0 = unset)" );
-	cmdSystem->AddCommand( "emitReach", EmAuth_EmitReach_f, CMD_FL_RENDERER, "emissive authoring: emitReach <units> - how far the surface under the crosshair lights (0 = r_rtEmissiveReachDefault)" );
 	cmdSystem->AddCommand( "emitFollow", EmAuth_EmitFollow_f, CMD_FL_RENDERER, "emissive authoring: emitFollow <light> - the surface under the crosshair flickers / pulses with that placed light (no argument: stop)" );
 	cmdSystem->AddCommand( "emissiveSave", EmAuth_Save_f, CMD_FL_RENDERER, "emissive authoring: write this map's emissive/<map>.cfg to the save path" );
 	cmdSystem->AddCommand( "emissiveReload", EmAuth_Reload_f, CMD_FL_RENDERER, "emissive authoring: re-read this map's emissive/<map>.cfg (unsaved edits are lost)" );
