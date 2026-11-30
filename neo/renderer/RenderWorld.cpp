@@ -477,6 +477,12 @@ void idRenderWorldLocal::UpdateLightDef( qhandle_t lightHandle, const renderLigh
 	renderLight_t overridden;
 	const bool isOverridden = R_EmAuthOverrideLight( this, lightHandle, pristine, &overridden );
 	rlight = isOverridden ? &overridden : &pristine;
+	// DUDE (#28): a weapon's GUI light, cast from the weapon's screen like the monitors' fill lights
+	renderLight_t screenShaped;
+	const bool isScreenShaped = R_WeaponScreenLight( this, lightHandle, *rlight, &screenShaped );
+	if ( isScreenShaped ) {
+		rlight = &screenShaped;
+	}
 
 	bool justUpdate = false;
 	idRenderLightLocal *light = lightDefs[lightHandle];
@@ -527,6 +533,10 @@ void idRenderWorldLocal::UpdateLightDef( qhandle_t lightHandle, const renderLigh
 
 	if (!justUpdate) {
 		R_DeriveLightData( light );
+		// a screen-shaped weapon light is brightest at its screen, easing out over its reach
+		if ( isScreenShaped && globalImages->screenFalloffImage != NULL ) {
+			light->falloffImage = globalImages->screenFalloffImage;
+		}
 		R_CreateLightRefs( light );
 		R_CreateLightDefFogPortals( light );
 	}

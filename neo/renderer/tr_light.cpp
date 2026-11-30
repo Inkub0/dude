@@ -1570,6 +1570,13 @@ content colour, and queues it; the actual light defs are reconciled once per vie
 R_UpdateEmissiveLights.
 =================
 */
+extern idCVar r_emissiveWeaponReach;
+extern idCVar r_emissiveWeaponSpread;
+extern idCVar r_emissiveWeaponScale;
+static float R_EmissiveScreenReach( float surfRadius );
+static idVec3 R_EmissiveScreenColor( const idVec3 &tint );
+static void R_NoteWeaponScreen( const idVec3 &center, const idVec3 &normal, float surfRadius, const idVec3 &tint, bool freshTint );
+
 static void R_QueueEmissiveLight( const srfTriangles_t *tri, const viewEntity_t *space, const idMaterial *shader, const idVec3 &tint, bool freshTint = true ) {
 	if ( !tri || !tri->verts || tri->numIndexes < 3 || !space ) {
 		return;
@@ -1579,7 +1586,11 @@ static void R_QueueEmissiveLight( const srfTriangles_t *tri, const viewEntity_t 
 	// body, where a point-blank fill light blasts their mesh — and a hand-held device isn't an
 	// environment light anyway. Skip emissive lights on animated/skeletal models; world and
 	// static-model screens have no joints, so they're unaffected.
-	if ( space->entityDef != NULL && space->entityDef->parms.numJoints > 0 ) {
+	// The view weapon's own screen (the machinegun's ammo counter) is the exception: its glow reshapes
+	// the weapon's GUI light (R_WeaponScreenLight) instead of adding a light of its own.
+	const bool weaponScreen = space->entityDef != NULL && space->entityDef->parms.numJoints > 0
+	                       && space->entityDef->parms.weaponDepthHack;
+	if ( space->entityDef != NULL && space->entityDef->parms.numJoints > 0 && !weaponScreen ) {
 		return;
 	}
 
@@ -1621,6 +1632,11 @@ static void R_QueueEmissiveLight( const srfTriangles_t *tri, const viewEntity_t 
 		}
 	}
 
+	if ( weaponScreen ) {
+		R_NoteWeaponScreen( worldCenter, worldNormal, surfRadius, tint, freshTint );
+		return;
+	}
+
 	emissiveReq_t &req = r_emissiveReqs.Alloc();
 	req.entityIndex = space->entityDef ? space->entityDef->index : -1;
 	req.surfKey     = shader;
@@ -1629,7 +1645,19 @@ static void R_QueueEmissiveLight( const srfTriangles_t *tri, const viewEntity_t 
 	req.surfRadius  = surfRadius;
 	req.freshTint   = freshTint;
 	req.pointLight  = false;
+	req.radius      = R_EmissiveScreenReach( surfRadius );
+	req.color       = R_EmissiveScreenColor( tint );
+}
 
+/*
+=================
+R_EmissiveScreenReach / R_EmissiveScreenColor
+
+DUDE: a screen fill light's reach from the screen's half-size, and its colour from the screen's sampled
+tint (shared by the world's screens and the view weapon's, R_WeaponScreenLight).
+=================
+*/
+static float R_EmissiveScreenReach( float surfRadius ) {
 	// Reach scales with screen size, but *sub-linearly* so a big hanging sign doesn't cast light
 	// across the whole room. Small/medium screens stay exactly linear (reach == size * multiplier);
 	// past a knee the growth rolls off and saturates toward r_emissiveLightMaxReach. The knee tracks
@@ -1647,8 +1675,10 @@ static void R_QueueEmissiveLight( const srfTriangles_t *tri, const viewEntity_t 
 		radius = knee + span * ( excess / ( excess + span ) );	// reciprocal soft-clip: -> maxReach as size grows
 	}
 	if ( radius < 24.0f )  radius = 24.0f;				// floor so tiny screens still reach the near weapon
-	req.radius = radius;
+	return radius;
+}
 
+static idVec3 R_EmissiveScreenColor( const idVec3 &tint ) {
 	// normalise to a pure hue (brightness comes from r_emissiveLightScale), then desaturate
 	// toward white by (1 - saturation) so the bleed reads as a tint, not a coloured spotlight.
 	// This also gives the raw cinematic tint the same hue/brightness behaviour as the gui path.
@@ -1666,7 +1696,7 @@ static void R_QueueEmissiveLight( const srfTriangles_t *tri, const viewEntity_t 
 	hue.y = 1.0f + ( hue.y - 1.0f ) * sat;
 	hue.z = 1.0f + ( hue.z - 1.0f ) * sat;
 
-	req.color = hue * r_emissiveLightScale.GetFloat();
+	return hue * r_emissiveLightScale.GetFloat();
 }
 
 /*
@@ -1958,6 +1988,108 @@ static void R_BuildEmissiveRenderLight( const emissiveReq_t &req, renderLight_t 
 	rl.up     = upUnit * coneHalf;						// far-cap half-height
 	rl.start  = req.normal * ( back - nearBack );		// near clip / falloff start: just behind the screen plane
 	rl.end    = req.normal * ( back + reach );			// far clip / falloff end
+}
+
+/*
+=================
+R_IsWeaponGuiLight / R_NoteWeaponScreen / R_WeaponScreenLight
+
+DUDE (GitHub #28): a weapon's GUI light is the glow of its screen (idWeapon's guiLight, also Quake 4's and
+Prey's): a point light of radius 3 at the weapon's "guiLight" joint, shown only in its owner's view, no
+shadows. Lit as a true point by GGX or the Blinn-Phong exponent, its highlight on the gun collapsed into a
+sharp dot. With the screen fill lights on (r_emissiveSurfaces) the game's light is reshaped, as the game
+hands it over each frame (idRenderWorldLocal::UpdateLightDef), into the fill light the monitors get: cast
+from the screen's own surface, its reach and colour from the screen. The screen's place is kept relative
+to the light's joint (the two ride the same bone), noted while the weapon draws its screen
+(R_QueueEmissiveLight), so the reshaped light follows the gun in the same frame. The game's own parms stay
+the light's dudePristine; with the fill lights off, or before the screen has drawn, the light is the game's.
+=================
+*/
+bool R_IsWeaponGuiLight( const renderLight_t &rl ) {
+	return rl.pointLight && !rl.parallel && rl.allowLightInViewID != 0
+		&& Max( rl.lightRadius[0], Max( rl.lightRadius[1], rl.lightRadius[2] ) ) <= 8.0f;
+}
+
+struct weaponScreen_t {
+	const idRenderWorldLocal *world;	// the GUI light's world and handle, from its last update
+	qhandle_t	handle;
+	int			viewID;					// its allowLightInViewID
+	bool		valid;					// the screen below has been noted for this light
+	idVec3		localCenter;			// the screen, in the game's light frame (origin, axis)
+	idVec3		localNormal;
+	float		surfRadius;
+	idVec3		color;
+	bool		colorSampled;
+};
+static weaponScreen_t r_weaponScreen = { NULL, -1, 0, false, vec3_origin, vec3_origin, 0.0f, vec3_origin, false };
+
+static void R_NoteWeaponScreen( const idVec3 &center, const idVec3 &normal, float surfRadius, const idVec3 &tint, bool freshTint ) {
+	weaponScreen_t &ws = r_weaponScreen;
+	const idRenderWorldLocal *world = tr.viewDef ? tr.viewDef->renderWorld : NULL;
+	if ( world == NULL || ws.world != world || ws.viewID != tr.viewDef->renderView.viewID
+			|| ws.handle < 0 || ws.handle >= world->lightDefs.Num() || world->lightDefs[ws.handle] == NULL ) {
+		return;
+	}
+	const renderLight_t &game = world->lightDefs[ws.handle]->dudePristine;
+	const idMat3 toLocal = game.axis.Transpose();
+	ws.localCenter = ( center - game.origin ) * toLocal;
+	ws.localNormal = normal * toLocal;
+	ws.surfRadius  = surfRadius;
+	if ( freshTint || !ws.colorSampled ) {
+		ws.color = R_EmissiveScreenColor( tint );
+		ws.colorSampled = freshTint;
+	}
+	ws.valid = true;
+}
+
+bool R_WeaponScreenLight( const idRenderWorldLocal *world, qhandle_t handle, const renderLight_t &in, renderLight_t *out ) {
+	if ( !R_IsWeaponGuiLight( in ) ) {
+		return false;
+	}
+	weaponScreen_t &ws = r_weaponScreen;
+	if ( ws.world != world || ws.handle != handle || ws.viewID != in.allowLightInViewID ) {
+		ws.world = world;			// another weapon, light or map: its screen is noted afresh
+		ws.handle = handle;
+		ws.viewID = in.allowLightInViewID;
+		ws.valid = false;
+		ws.colorSampled = false;
+	}
+	if ( !ws.valid || !r_emissiveSurfaces.GetBool() || !R_BackendSupportsEnhancements() ) {
+		return false;
+	}
+	emissiveReq_t req;
+	memset( &req, 0, sizeof( req ) );
+	req.center     = in.origin + ws.localCenter * in.axis;
+	req.normal     = ws.localNormal * in.axis;
+	req.normal.Normalize();
+	req.surfRadius = ws.surfRadius;
+	req.radius     = R_EmissiveScreenReach( ws.surfRadius );
+	req.color      = ws.color * r_emissiveWeaponScale.GetFloat();
+	R_BuildEmissiveRenderLight( req, *out );
+	// the monitors' cone is sized for a room: from a hand-held screen it lit only a band some way out and left
+	// the gun beside the screen dark (user, 2026-11-30). A weapon's: the apex just behind the screen, a wide
+	// opening (r_emissiveWeaponSpread) so the gun around it is inside, a short reach (r_emissiveWeaponReach),
+	// and a falloff brightest at the screen (_dudeScreenFalloff, set in UpdateLightDef)
+	const float back     = 4.0f;
+	const float nearBack = 2.0f;
+	const float reach    = r_emissiveWeaponReach.GetFloat();
+	const float spread   = r_emissiveWeaponSpread.GetFloat();
+	idVec3 rightUnit, upUnit;
+	req.normal.NormalVectors( rightUnit, upUnit );
+	out->origin = req.center - req.normal * back;
+	out->target = req.normal * ( back + reach );
+	out->right  = rightUnit * ( ( back + reach ) * spread );
+	out->up     = upUnit * ( ( back + reach ) * spread );
+	out->start  = req.normal * ( back - nearBack );
+	out->end    = req.normal * ( back + reach );
+	// the monitors' light material, named: a light def keeps its last material when handed none
+	// (R_DeriveLightData), so it went on with the game's lights/viewWeaponGuiLight, whose own colour
+	// ignored the screen's tint and r_emissiveWeaponScale
+	out->shader = declManager->FindMaterial( "lights/defaultProjectedLight" );
+	out->allowLightInViewID    = in.allowLightInViewID;
+	out->suppressLightInViewID = in.suppressLightInViewID;
+	out->lightId               = in.lightId;
+	return true;
 }
 
 /*

@@ -1329,6 +1329,9 @@ bool R_EmAuthWheel( int dir, bool material );	// events.cpp, a wheel step in gam
 // L4: the authored light overrides (emissive mode only) on a copy of the game's parms (UpdateLightDef), and the re-derive
 // of every affected light when the data or the mode changes (RenderScene)
 bool R_EmAuthOverrideLight( const idRenderWorldLocal *world, int index, const renderLight_t &in, renderLight_t *out );
+// DUDE (#28): a weapon's GUI light cast from its screen's surface while r_emissiveSurfaces is on (tr_light.cpp)
+bool R_IsWeaponGuiLight( const renderLight_t &rl );
+bool R_WeaponScreenLight( const idRenderWorldLocal *world, qhandle_t handle, const renderLight_t &in, renderLight_t *out );
 void R_EmAuthRefreshLightOverrides( idRenderWorldLocal *world );
 bool R_EmAuthMouseButton( int button, bool down );	// events.cpp, a mouse button in game (1 left, 2 right): true = the Light Editor took it (its menu)
 float R_RtEmissiveMatchedScale( const rtEmissiveRow_t &row, float reach, float lightLum );	// the power match: radiance multiplier for a light of luminance lightLum (0 = own colour) and radius reach (0 = default)

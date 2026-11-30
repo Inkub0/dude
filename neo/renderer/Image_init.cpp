@@ -756,6 +756,32 @@ static void R_CreateNoFalloffImage( idImage *image ) {
 
 /*
 ================
+R_CreateScreenFalloffImage
+
+DUDE (#28): a falloff brightest at its start (just behind a screen) that eases to zero at its end, (1 - t)^2:
+the light of a weapon's screen (R_WeaponScreenLight), zero clamped like _noFalloff.
+================
+*/
+static void R_CreateScreenFalloffImage( idImage *image ) {
+	byte	data[16][FALLOFF_TEXTURE_SIZE][4];
+
+	memset( data, 0, sizeof( data ) );
+	for ( int x = 1 ; x < FALLOFF_TEXTURE_SIZE - 1 ; x++ ) {
+		const float t = (float)( x - 1 ) / (float)( FALLOFF_TEXTURE_SIZE - 3 );
+		const byte v = (byte)idMath::Ftoi( 255.0f * ( 1.0f - t ) * ( 1.0f - t ) );
+		for ( int y = 1 ; y < 15 ; y++ ) {
+			data[y][x][0] = v;
+			data[y][x][1] = v;
+			data[y][x][2] = v;
+			data[y][x][3] = 255;
+		}
+	}
+	image->GenerateImage( (byte *)data, FALLOFF_TEXTURE_SIZE, 16,
+		TF_DEFAULT, false, TR_CLAMP_TO_ZERO, TD_HIGH_QUALITY );
+}
+
+/*
+================
 R_FogImage
 
 We calculate distance correctly in two planes, but the
@@ -2344,6 +2370,7 @@ void idImageManager::Init() {
 	fogEnterImage = ImageFromFunction( "_fogEnter", R_FogEnterImage );
 	normalCubeMapImage = ImageFromFunction( "_normalCubeMap", makeNormalizeVectorCubeMap );
 	noFalloffImage = ImageFromFunction( "_noFalloff", R_CreateNoFalloffImage );
+	screenFalloffImage = ImageFromFunction( "_dudeScreenFalloff", R_CreateScreenFalloffImage );
 	ImageFromFunction( "_quadratic", R_QuadraticImage );
 	ImageFromFunction( "_portalFade", R_WhiteImage );	// DUDE: Quake 4's "_black" portal fades (RenderWorld_load.cpp)
 

@@ -531,6 +531,7 @@ public:
 	idImage *			blackImage;					// full of 0x00
 	idImage *			normalCubeMapImage;			// cube map to normalize STR into RGB
 	idImage *			noFalloffImage;				// all 255, but zero clamped
+	idImage *			screenFalloffImage;			// DUDE: brightest at its start, easing to 0 (a weapon screen's light, #28)
 	idImage *			fogImage;					// increasing alpha is denser fog
 	idImage *			fogEnterImage;				// adjust fogImage alpha based on terminator plane
 	idImage *			cinematicImage;
