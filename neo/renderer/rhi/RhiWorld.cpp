@@ -7799,6 +7799,10 @@ static unsigned int RB_RHI_FloatToHalfBits( float f ) {
 // flash / flicker table.
 static idList<float>		s_emDroppedLiveLum;
 static idList<unsigned int>	s_emDroppedLiveGen;
+// the running average of each noted light's live luminance (~2 s), for a follower whose light the material probe cannot
+// average: a SOUND-driven light (lights/*_snd: the probe hears silence) or one the game drives at run time
+static idList<float>		s_emLiveRunAvg;
+static idList<int>			s_emLiveRunMs;		// last update (Sys_Milliseconds), 0 = never
 static unsigned int			s_emLiveGen = 0;
 
 // A stock fog volume's row (RB_RHI_GatherSceneLights): not a light, but volumetric lighting thickens its haze inside it.
@@ -7874,7 +7878,13 @@ static sceneRowKind_t RB_RHI_SceneLightRow( const sceneGatherCtx_t &ctx, int i, 
 	// ReSTIR DI apply the buffer IS the lit set, and a far light dropped here fell back to the forward path with its ray
 	// shadows and blur - "not-in-buffer 10 of 21" down a long sight line (2026-10-12). The reach cull is for OFF-SCREEN
 	// lights only (reflections, volumetric haze), where a far one truly cannot matter.
-	if ( vl == NULL && ( cullOrg - viewOrg ).LengthSqr() > reach * reach ) { return SCENE_ROW_SKIP; }	// off screen and too far to matter
+	// ... except to note its live brightness when an authored surface FOLLOWS it: the surface may be in view while the
+	// light is far off screen (a big panel linked to a distant flickering light stayed steady, user 2026-11-30)
+	bool followOnly = false;
+	if ( vl == NULL && ( cullOrg - viewOrg ).LengthSqr() > reach * reach ) {						// off screen and too far to matter
+		if ( !( ( r_rtEmissiveLighting.GetBool() || r_rtEmissiveBounce.GetBool() ) && R_EmAuthLightFollowed( rw, i ) ) ) { return SCENE_ROW_SKIP; }
+		followOnly = true;
+	}
 	idVec3 col;
 	const float *cregs = ( vl != NULL && vl->shaderRegisters != NULL ) ? vl->shaderRegisters : ls->ConstantRegisters();
 	const int SCENE_LIGHT_MAX_REGS = 4096;		// == MAX_EXPRESSION_REGISTERS (ui/Window.h), not visible here
@@ -7908,11 +7918,30 @@ static sceneRowKind_t RB_RHI_SceneLightRow( const sceneGatherCtx_t &ctx, int i, 
 			const int was = s_emDroppedLiveLum.Num();
 			s_emDroppedLiveLum.SetNum( rw->lightDefs.Num(), false );
 			s_emDroppedLiveGen.SetNum( rw->lightDefs.Num(), false );
-			for ( int k = was; k < s_emDroppedLiveLum.Num(); k++ ) { s_emDroppedLiveLum[k] = 0.0f; s_emDroppedLiveGen[k] = 0u; }
+			s_emLiveRunAvg.SetNum( rw->lightDefs.Num(), false );
+			s_emLiveRunMs.SetNum( rw->lightDefs.Num(), false );
+			for ( int k = was; k < s_emDroppedLiveLum.Num(); k++ ) {
+				s_emDroppedLiveLum[k] = 0.0f; s_emDroppedLiveGen[k] = 0u; s_emLiveRunAvg[k] = 0.0f; s_emLiveRunMs[k] = 0;
+			}
 		}
-		s_emDroppedLiveLum[ i ] = col[0] * 0.2126f + col[1] * 0.7152f + col[2] * 0.0722f;
+		const float liveLum = col[0] * 0.2126f + col[1] * 0.7152f + col[2] * 0.0722f;
+		s_emDroppedLiveLum[ i ] = liveLum;
 		s_emDroppedLiveGen[ i ] = s_emLiveGen;
+		{
+			// exponential running average, time-based (subviews gather again in the same frame: dt 0 changes nothing);
+			// a gap of more than a second (the light was not evaluated) restarts it from the live value
+			const int nowMs = Sys_Milliseconds();
+			const int dt = nowMs - s_emLiveRunMs[ i ];
+			if ( s_emLiveRunMs[ i ] == 0 || dt > 1000 || dt < 0 ) {
+				s_emLiveRunAvg[ i ] = liveLum;
+			} else if ( dt > 0 ) {
+				const float a = 1.0f - idMath::Exp( -(float)dt / 2000.0f );
+				s_emLiveRunAvg[ i ] += ( liveLum - s_emLiveRunAvg[ i ] ) * a;
+			}
+			s_emLiveRunMs[ i ] = nowMs;
+		}
 	}
+	if ( followOnly ) { return SCENE_ROW_SKIP; }			// noted for its followers; still too far to be a row
 	if ( col[0] < 0.001f && col[1] < 0.001f && col[2] < 0.001f ) { if ( vl != NULL ) { s_diSkipDark++; } return SCENE_ROW_SKIP; }	// dark / off (the frontend's own threshold)
 	// order: projected/parallel (the authored feature lights) first, then nearest first - consumers that
 	// keep only a short candidate list per ray (volumetrics) must not lose a spot to a crowd of fill lights
@@ -8160,6 +8189,12 @@ static int RB_RHI_SceneEmitterRows( const idRenderWorldLocal *rw, const idVec3 &
 				if ( fl >= 0 && fl < s_emDroppedLiveGen.Num() && s_emDroppedLiveGen[ fl ] == s_emLiveGen ) {
 					const float avg = R_EmAuthLightAnimAverage( rw, fl );
 					if ( avg > 0.0f ) { flicker = idMath::ClampFloat( 0.0f, 4.0f, s_emDroppedLiveLum[ fl ] / avg ); }
+					else if ( s_emLiveRunAvg[ fl ] > 1e-4f ) {
+						// the material probe found no time animation (a sound-driven light hears silence there, a script-driven
+						// one has none): live / its running average - the same mean, the light's real flicker (user, 2026-11-30:
+						// alphalabs1's panel following lights/biground1_snd stayed steady). Steady lights stay at 1.
+						flicker = idMath::ClampFloat( 0.0f, 2.5f, s_emDroppedLiveLum[ fl ] / s_emLiveRunAvg[ fl ] );
+					}
 				}
 				L.proj[0][0] = ap.tint[0]; L.proj[0][1] = ap.tint[1]; L.proj[0][2] = ap.tint[2];	// projS.xyz = the tint (rt_emissive.glsl)
 				L.proj[0][3] = rowIntensity * flicker;

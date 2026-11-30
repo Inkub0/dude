@@ -1300,6 +1300,7 @@ float R_RtEmissiveLightAnimatedAverage( const idRenderLightLocal *ld );	// time-
 // emissive mode AUTHORING (RtEmissiveAuthor.cpp, docs/rtx-light-editor.md): the per-map emissive/<map>.cfg decides which placed
 // lights are deleted and which glowing fixtures emit - no heuristics; a map without the file is unchanged
 bool R_EmAuthLightDeleted( const idRenderWorldLocal *world, int index );
+bool R_EmAuthLightFollowed( const idRenderWorldLocal *world, int index );	// some authored surface follows it (its live brightness is needed)
 struct rtEmAuthEmit_t {			// a fixture's authored emission, resolved (its own fields, else its material's, else the defaults)
 	float scale, reach;			// brightness multiplier (1 = unset); reach (0 = r_rtEmissiveReachDefault)
 	int   followLight;			// the lightDef whose animation it follows (-1 = none)

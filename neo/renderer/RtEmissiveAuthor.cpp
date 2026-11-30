@@ -433,6 +433,39 @@ bool R_EmAuthLightDeleted( const idRenderWorldLocal *world, int index ) {
 	return c != NULL && c->auth >= 0 && s_emLights[ c->auth ].deleted;
 }
 
+static int EmAuth_LightIndexByKey( const idRenderWorldLocal *world, const char *key );	// defined below
+
+/*
+===================
+R_EmAuthLightFollowed
+
+The scene gather: true when some authored surface follows this placed light (fixture ... follow "<light>"), so its live
+brightness must be noted even when the light is far off screen and skipped otherwise - a big panel following a distant
+flickering light stayed steady (user, 2026-11-30). One table per light, rebuilt when the authored data (s_emGen) or the
+world's light list changes.
+===================
+*/
+bool R_EmAuthLightFollowed( const idRenderWorldLocal *world, int index ) {
+	EmAuth_Sync( world );
+	static idList<bool> followed;
+	static unsigned int builtGen = 0;
+	static int builtNum = -1;
+	static const idRenderWorldLocal *builtWorld = NULL;
+	const int num = world->lightDefs.Num();
+	if ( builtGen != s_emGen || builtNum != num || builtWorld != world ) {
+		builtGen = s_emGen; builtNum = num; builtWorld = world;
+		followed.SetNum( num );
+		for ( int k = 0; k < num; k++ ) { followed[k] = false; }
+		for ( int k = 0; k < s_emFixtures.Num(); k++ ) {
+			const emAuthFixture_t &f = s_emFixtures[k];
+			if ( f.follow.Length() == 0 || f.emit < 0 ) { continue; }
+			const int li = EmAuth_LightIndexByKey( world, f.follow );
+			if ( li >= 0 && li < num ) { followed[ li ] = true; }
+		}
+	}
+	return index >= 0 && index < followed.Num() && followed[ index ];
+}
+
 /*
 ===================
 R_EmAuthLightAnimAverage
