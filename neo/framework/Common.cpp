@@ -1706,6 +1706,40 @@ static void Com_MoveOldDefaults( const comOldDefault_t *list, int num ) {
 	}
 }
 
+// DUDE: per-title tuned HDR defaults (user, 2026-12-04). The eye-adaptation response and, for Prey, a
+// touch of bloom suit each game's lighting; Prey's spirit-fire glow overlay is added in linear HDR
+// space, so brighter scenes exposed its green halo more and a little bloom evens it out. The registered
+// defaults are Quake 4's; Doom 3 (base, RoE, Lost Mission) and Prey move off them here. A cvar still on
+// the registered default moves, a deliberate other value stays. Called on both schema paths, so a fresh
+// config (which takes the full reset below) gets them too.
+static void Com_ApplyTitleHdrDefaults( void ) {
+	struct titleHdrDefault_t { const char *name; float registered, value; };
+	static const titleHdrDefault_t preyHdr[] = {
+		{ "r_hdrBloom",         0.1f,  0.2f   },
+		{ "r_hdrAdaptBrighten", 1.22f, 1.5f   },
+		{ "r_hdrAdaptDarken",   0.85f, 0.15f  },
+		{ "r_hdrAdaptKey",      0.03f, 0.035f },
+	};
+	static const titleHdrDefault_t doom3Hdr[] = {
+		{ "r_hdrAdaptBrighten", 1.22f, 1.35f  },
+		{ "r_hdrAdaptDarken",   0.85f, 0.10f  },
+		{ "r_hdrAdaptKey",      0.03f, 0.045f },
+	};
+	const titleHdrDefault_t *list = NULL;
+	int num = 0;
+	switch ( GameTitle::Get().title ) {
+		case GAME_TITLE_PREY:  list = preyHdr;  num = (int)( sizeof( preyHdr )  / sizeof( preyHdr[0] ) );  break;
+		case GAME_TITLE_DOOM3: list = doom3Hdr; num = (int)( sizeof( doom3Hdr ) / sizeof( doom3Hdr[0] ) ); break;
+		default: return;		// Quake 4 keeps the registered defaults
+	}
+	for ( int i = 0; i < num; i++ ) {
+		idCVar *cv = cvarSystem->Find( list[i].name );	// absent without the renderer
+		if ( cv != NULL && cv->GetFloat() == list[i].registered ) {
+			cv->SetFloat( list[i].value );
+		}
+	}
+}
+
 /*
 ===============
 idCommonLocal::CheckConfigSchema
@@ -1859,6 +1893,7 @@ void idCommonLocal::CheckConfigSchema( void ) {
 				cvarSystem->SetCVarFloat( "r_rtReStirDIBoostHistory", 2.0f );
 			}
 		}
+		Com_ApplyTitleHdrDefaults();			// 13 -> 14: per-title HDR defaults
 		dude_cfgSchema.SetInteger( DUDE_CONFIG_SCHEMA );
 		common->Printf( "DUDE: config schema %d -> %d - retuned defaults moved, other settings kept.\n", from, DUDE_CONFIG_SCHEMA );
 		return;
@@ -1897,6 +1932,7 @@ void idCommonLocal::CheckConfigSchema( void ) {
 	dude_rtx.SetInteger( 0 );
 	com_interpolate.SetBool( false );
 
+	Com_ApplyTitleHdrDefaults();			// 13 -> 14: per-title HDR defaults, after the reset put them back at the registered defaults
 	dude_cfgSchema.SetInteger( DUDE_CONFIG_SCHEMA );
 
 	common->Printf( "DUDE: config schema %d -> %d - graphics/enhancement settings reset to "

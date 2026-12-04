@@ -71,7 +71,7 @@ If you have questions concerning this license or the applicable additional terms
 // skips the blur below 3 px instead of 2: configs on the old values move, once.
 // 13 (2026-11-25): TARGETED step - textures uncompressed by default, compression opt-in: image_useCompression and
 // image_usePrecompressedTextures move from 1 to 0, once (a BC7 2 stays).
-#define DUDE_CONFIG_SCHEMA				13
+#define DUDE_CONFIG_SCHEMA				14
 
 #ifdef ID_REPRODUCIBLE_BUILD
 	// for reproducible builds we hardcode values that would otherwise come from __DATE__ and __TIME__
