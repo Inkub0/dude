@@ -2479,6 +2479,49 @@ void idMaterial::AddImplicitStages( const textureRepeat_t trpDefault /* = TR_REP
 		newSrc.FreeSource();
 	}
 
+	// DUDE emissive sidecar (docs/emissive-sidecars.md): if a loose/packed <diffuse>_emit mask exists, add an ADDITIVE
+	// glow stage for it, so a material whose neon is only a decorative sprite self-illuminates through the stock glow
+	// path - the forward pass draws it (correct depth / parallax / HDR, no bespoke pass) and R_RtEmissiveStage picks it
+	// up as an ordinary glow stage for the RT emissive table. The mask's own texels carry the colour (grayscale = white).
+	if ( numStages < MAX_SHADER_STAGES ) {
+		const idImage *difImg = NULL;
+		for ( int i = 0 ; i < numStages ; i++ ) {
+			if ( pd->parseStages[i].lighting == SL_DIFFUSE && pd->parseStages[i].texture.image != NULL ) {
+				difImg = pd->parseStages[i].texture.image;
+				break;
+			}
+		}
+		if ( difImg != NULL && difImg != globalImages->defaultImage && strchr( difImg->imgName.c_str(), '(' ) == NULL ) {
+			idStr base = difImg->imgName;
+			base.StripFileExtension();
+			idStr stems[2];
+			int nStems = 0;
+			stems[nStems++] = base;
+			if ( base.Length() > 2 && idStr::Icmp( base.Right( 2 ).c_str(), "_d" ) == 0 ) {
+				stems[nStems++] = base.Left( base.Length() - 2 );	// foo_d -> foo_emit
+			}
+			static const char *exts[] = { ".tga", ".jpg", ".dds" };
+			idStr emitName;
+			for ( int s = 0 ; s < nStems && emitName.IsEmpty() ; s++ ) {
+				const idStr cand = stems[s] + "_emit";
+				for ( int x = 0 ; x < 3 ; x++ ) {
+					if ( fileSystem->ReadFile( ( cand + exts[x] ).c_str(), NULL ) != -1 ) {
+						emitName = cand;
+						break;
+					}
+				}
+			}
+			if ( !emitName.IsEmpty() ) {
+				// map the mask uncompressed (packed emission, no DXT bleed), at the diffuse's wrap mode
+				idStr::snPrintf( buffer, sizeof( buffer ), "blend add\nforceHighQuality\nmap %s\nrgb 1\n}\n", emitName.c_str() );
+				newSrc.LoadMemory( buffer, strlen( buffer ), "emitsidecar" );
+				newSrc.SetFlags( LEXFL_NOFATALERRORS | LEXFL_NOSTRINGCONCAT | LEXFL_NOSTRINGESCAPECHARS | LEXFL_ALLOWPATHNAMES );
+				ParseStage( newSrc, trpDefault );
+				newSrc.FreeSource();
+			}
+		}
+	}
+
 }
 
 /*

@@ -2817,8 +2817,9 @@ static void R_AddAmbientDrawsurfs( viewEntity_t *vEntity ) {
 		}
 		// emitter mode (docs/rtx-emissive-triangles.md): a fixture's flare SURFACE is not drawn while the fixture itself is
 		// the light (r_rtEmissiveHideFlares / r_rtEmissiveLighting). Per surface: a door frame model carries its flare
-		// polygon in the same mesh, and skipping the whole entity blacked the frame out (user, 2026-10-20).
-		if ( R_RtEmissiveHideEntity( def->index ) && R_RtEmissiveIsFlareMaterial( shader ) ) {
+		// polygon in the same mesh, and skipping the whole entity blacked the frame out (user, 2026-10-20). Authoring
+		// mode drops every glare sprite (even a door frame's decorative neon haze); the _emit sidecar lights it instead.
+		if ( R_RtEmissiveHideFlareSurface( def->index, shader ) ) {
 			continue;
 		}
 

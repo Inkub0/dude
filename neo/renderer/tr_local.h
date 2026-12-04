@@ -1349,6 +1349,7 @@ int  R_RtEmissiveGetScreenLabels( const rtEmissiveScreenLabel_t **out );
 void R_RtEmissiveProbe_f( const idCmdArgs &args );		// console: name the surface under the crosshair + the table's verdict on it
 bool R_RtEmissiveHideEntity( int entityIndex );	// emitter mode (r_rtEmissiveHideFlares): this entity is a fixture's flare sprite - skip its draw surfaces
 bool R_RtEmissiveIsFlareMaterial( const idMaterial *mat );	// a flare / sprite-deformed additive material (the surface the hide skips)
+bool R_RtEmissiveHideFlareSurface( int entityIndex, const idMaterial *shader );	// the full per-surface flare-haze hide: authoring mode drops every glare sprite, else only flares on table emitters
 // tr_rtemissive.cpp's scene-driven entry points (the RT scene in tr_main.cpp builds the table beside
 // the scene, forgets its device handles with it and frees it when RT goes off)
 class idRenderWorldLocal;

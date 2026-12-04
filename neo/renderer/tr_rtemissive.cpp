@@ -585,12 +585,20 @@ static int R_RtEmissiveEmitTriangle( const idVec3 p[3], const float st[3][2], co
 	return added;
 }
 
-static void R_RtEmissiveAddSurface( const srfTriangles_t *tri, const idMaterial *mat, const shaderStage_t *stage,
-		const float *modelMatrix, const float *entityParms, unsigned int flags, float scale,
+// The shared core: append one surface's emissive triangles with an already-resolved glow IMAGE and tint, clipping to
+// the image's bright texels, packing the mean radiance and building the census. tintIn is the stage / authored colour
+// (modulates the image's own colour); constant false = an animated colour (flicker). tm is the baked texture matrix,
+// applied only when hasTexMatrix. (An _emit sidecar neon is an injected additive glow stage, so it comes through the
+// ordinary stage path - R_RtEmissiveAddSurface - like any glow.)
+static void R_RtEmissiveAddSurfaceCore( const srfTriangles_t *tri, const idMaterial *mat, const idImage *img,
+		const float tintIn[3], bool constant, bool hasTexMatrix, const float tm[6],
+		const float *modelMatrix, unsigned int flags, float scale,
 		idList<rtEmissiveCensus_t> &census, int &overflow,
 		idList<rtEmissiveTriGPU_t> &out, idList<idVec3> *localOut ) {
-	float tintRGB[3];
-	const bool constant = R_RtEmissiveStageColor( mat, stage, entityParms, tintRGB );
+	if ( img == NULL ) {
+		return;
+	}
+	float tintRGB[3] = { tintIn[0], tintIn[1], tintIn[2] };
 	float tintLum = R_RtLuminance( tintRGB );
 	if ( !constant ) {
 		flags |= RT_EMIT_FLAG_ANIMATED;
@@ -599,7 +607,6 @@ static void R_RtEmissiveAddSurface( const srfTriangles_t *tri, const idMaterial 
 			tintRGB[0] = tintRGB[1] = tintRGB[2] = 0.25f;
 		}
 	}
-	const idImage *img = stage->texture.image;
 	// the light's colour: the mean of the BRIGHT texels when the image's glow extents are known (the light is clipped to
 	// them), else the whole-image average
 	const imageEmissiveExtents_t *ext = img->glowExtents.valid ? &img->glowExtents : NULL;
@@ -617,8 +624,6 @@ static void R_RtEmissiveAddSurface( const srfTriangles_t *tri, const idMaterial 
 	const unsigned int tint = R_RtPackRGBA8( tintRGB );
 	const unsigned int meanRG = R_RtPackHalf2( meanLin[0] * tintRGB[0], meanLin[1] * tintRGB[1] );
 	const unsigned int meanB  = R_RtPackHalf2( meanLin[2] * tintRGB[2], 0.0f );
-	float tm[6];
-	const bool hasTexMatrix = R_RtEmissiveStageTexMatrix( mat, stage, entityParms, tm );
 	int ci = -1;
 	for ( int i = 0; i < census.Num(); i++ ) { if ( census[i].mat == mat ) { ci = i; break; } }
 	if ( ci < 0 ) { rtEmissiveCensus_t c; c.mat = mat; c.tris = 0; c.flux = 0.0f; c.animated = !constant; c.texMatrix = hasTexMatrix; c.slot = (unsigned int)img->rhiHandle & 0xFFFFu; c.clipped = ( ext != NULL && !ext->entire ); ci = census.Append( c ); }
@@ -642,6 +647,21 @@ static void R_RtEmissiveAddSurface( const srfTriangles_t *tri, const idMaterial 
 		for ( int t = before; t < out.Num(); t++ ) { census[ci].tris++; census[ci].flux += out[t].flux; }
 	}
 }
+
+// A glow STAGE's surface: the tint is the stage's colour registers (a fixture's _color), the glow texture its image,
+// the st baked through the stage's texture matrix.
+static void R_RtEmissiveAddSurface( const srfTriangles_t *tri, const idMaterial *mat, const shaderStage_t *stage,
+		const float *modelMatrix, const float *entityParms, unsigned int flags, float scale,
+		idList<rtEmissiveCensus_t> &census, int &overflow,
+		idList<rtEmissiveTriGPU_t> &out, idList<idVec3> *localOut ) {
+	float tintRGB[3];
+	const bool constant = R_RtEmissiveStageColor( mat, stage, entityParms, tintRGB );
+	float tm[6];
+	const bool hasTexMatrix = R_RtEmissiveStageTexMatrix( mat, stage, entityParms, tm );
+	R_RtEmissiveAddSurfaceCore( tri, mat, stage->texture.image, tintRGB, constant, hasTexMatrix, tm,
+		modelMatrix, flags, scale, census, overflow, out, localOut );
+}
+
 
 // A flare material: flare- or sprite-deformed with an additive stage (textures/sfx/flare is `deform flare`, light
 // glows `deform sprite`). The surface the emitter-mode hide skips.
@@ -1871,6 +1891,21 @@ void R_RtEmissiveProjectLabels( const viewDef_t *viewDef ) {
 bool R_RtEmissiveHideEntity( int entityIndex ) {
 	return ( r_rtEmissiveHideFlares.GetBool() || r_rtEmissiveLighting.GetBool() ) && s_rtEmissiveBuf != 0
 		&& entityIndex >= 0 && entityIndex < s_rtEmissiveFlareHidden.Num() && s_rtEmissiveFlareHidden[entityIndex];
+}
+
+// The full per-surface decision for the legacy flare / glare "haze" sprite (r_flareSize). R_RtEmissiveHideEntity only
+// catches a flare that is its OWN entity sitting on a table emitter; a door frame carries its glare polygon inside the
+// frame mesh, so in authoring mode (r_rtEmissiveLighting) every flare / sprite surface is dropped - the physical
+// emitters and _emit sidecars light the neon instead of the fake haze (user, 2026-12-04). Outside authoring mode the
+// standalone r_rtEmissiveHideFlares toggle still only removes flares that sit on emitters.
+bool R_RtEmissiveHideFlareSurface( int entityIndex, const idMaterial *shader ) {
+	if ( !R_RtEmissiveIsFlareMaterial( shader ) ) {
+		return false;
+	}
+	if ( r_rtEmissiveLighting.GetBool() && s_rtEmissiveBuf != 0 ) {
+		return true;
+	}
+	return R_RtEmissiveHideEntity( entityIndex );
 }
 
 bool R_RtEmissiveLabelsWanted( void ) {
