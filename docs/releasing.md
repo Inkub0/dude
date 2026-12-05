@@ -68,7 +68,7 @@ Staging layout (`dist/release-X.Y/`), one folder per platform, then zip/tar it:
 | `base/pbr/pbr_materials.cfg`, `base/pbr/pbr_overrides.cfg` (else PBR classifies nothing) | ✓ | ✓ |
 | `d3xp/pbr/pbr_game.cfg` — the RoE-only PBR rows, also read by LM (since 0.9.10), **loose**; take it from git | ✓ | ✓ |
 | `base/tess/doom3.cfg`, `d3xp/tess/roe.cfg`, `d3le/tess/lostmission.cfg` — the tessellation hard list (docs/tessellation.md "Hard list"; without it nothing tessellates), **loose**; take them from git | ✓ | ✓ |
-| `base/emissive/game/mars_city1.cfg` — the authored emissive-lights setup behind Graphics > Lights & Atmosphere > Emissive Lights (since 0.9.10), **loose**; take it from git, never the `.cfg.recovery` | ✓ | ✓ |
+| `base/emissive/game/*.cfg` — the authored per-map emissive-lights setups behind Graphics > Lights & Atmosphere > Emissive Lights (mars_city1 since 0.9.10; admin, alphalabs1-4, enpro, mars_city2, mc_underground since 0.9.11), **loose**; take them from git, never any `.cfg.recovery` | ✓ | ✓ |
 | `base/def/*.def`, `d3xp/def/*.def`, `d3le/def/*.def` — the `g_extraLights` def overrides (since 0.9.7), **loose** (see below) | ✓ | ✓ |
 | `COPYING.txt`, `COPYING-QUAKE4-EXCEPTION.txt`, `README.md` | ✓ | ✓ |
 
@@ -131,7 +131,9 @@ cd base && zip -q ../dist/release-X.Y/zz_dude_menu.pk4 \
   guis/_dude_anchor.pd \
   guis/assets/mainmenu/dude_logo.tga \
   fx/teleporter.fx fx/teleporter1.fx fx/teleporter1_fly.fx \
-  fx/teleporter2.fx fx/teleporter3.fx
+  fx/teleporter2.fx fx/teleporter3.fx \
+  models/mapobjects/doors/techdoor1/*_emit.tga \
+  models/mapobjects/doors/techdoor2/*_emit.tga
 ```
 
 The `zz_` prefix is load-bearing: it must sort after `pak000` and `zWideGuis_D3` so it
@@ -144,6 +146,14 @@ reddened monster spawn-in flash) are packed into this same pk4 — they only ove
 stock pak00x copies if they ship behind the load-bearing `zz_` prefix, so a release that
 omits them silently reverts the spawn flash to stock white. The RoE copies go in the RoE
 menu pk4 below.
+
+**Emissive `_emit` textures (since 0.9.11):** DUDE's loose `base/models/mapobjects/doors/techdoor{1,2}/*_emit.tga`
+(the door-frame neon self-illumination masks behind the `_emit` sidecar feature) are packed into this same pk4.
+Unlike the FX overrides they are NEW files, not stock overrides, so load order does not matter — they only need
+to live in a shipped pk4 at all (the engine finds `<diffuse>_emit.tga` via the search path at material parse). A
+release that omits them silently drops the door-frame neon. The per-map authoring that drives emissive mode ships
+**loose** instead — see `base/emissive/game/*.cfg` in the ship table above. Keep these textures uncompressed (no
+`.dds`), per the no-compression rule.
 
 Note on `dude_logo.tga`: copyright-protected id/Bethesda logo artwork, shipped as a
 deliberate exception — see the "Known exception" paragraph in docs/publishing.md.
