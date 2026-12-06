@@ -6569,6 +6569,13 @@ static void DrawDbgGroup_Smoke()
 	CvarSliderF( "Smoke Density", r_smokeDensity, 0.0f, 1.0f, "%.2f", "Thick smoke hides and blurs what is behind it: "
 		"steam stops only brightening the scene behind it, and what shows through the dark smoke over fires goes "
 		"soft. Thin wisps barely change anything. 0 = off. (r_smokeDensity)" );
+	ImGui::BeginDisabled( r_smokeDensity.GetFloat() <= 0.0f );
+	CvarSliderF( "Smoke Scatter", r_smokeScatter, 0.0f, 1.0f, "%.2f", "How dark, sooty smoke (fire, exhaust, barrels) treats "
+		"the scene behind it. Real soot absorbs light rather than scattering a blurred copy of the background through it "
+		"like steam, so it should obscure and darken instead. 0.2 = the realistic default (keeps a fifth of the steam blur); "
+		"0 = pure absorption, nothing shows through; 1 = smoke blurs the background exactly like steam (the old uniform "
+		"look). Steam, fog, mist and dust are never affected. (r_smokeScatter)" );
+	ImGui::EndDisabled();
 
 	ImGui::EndDisabled();	// master off
 	EndSettingsGroup();

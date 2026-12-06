@@ -171,6 +171,24 @@ static bool IR_ParticleNameLooksLikeSmoke( const idMaterial *material ) {
 	return false;
 }
 
+// r_smokeScatter: within the smoke/steam class above, does this material read as DARK, absorbing
+// smoke (soot) rather than a bright, scattering vapour (steam/fog/mist/vapor/haze/cloud/dust)?
+// A soot medium obscures and darkens the scene behind it; it does not pass a blurred image of it
+// through the way steam does (single-scattering albedo ~0.2-0.4 vs ~0.8-1.0). Name gates the
+// sooty behaviour; the puff's own brightness modulates it per-fragment in softparticle.frag.
+static bool IR_ParticleNameLooksLikeSooty( const idMaterial *material ) {
+	static const char * const kw[] = {
+		"smoke", "smog", "fume", "exhaust", "soot"
+	};
+	const char *name = material->GetName();
+	for ( int i = 0; i < (int)( sizeof( kw ) / sizeof( kw[0] ) ); i++ ) {
+		if ( idStr::FindText( name, kw[i], false ) != -1 ) {
+			return true;
+		}
+	}
+	return false;
+}
+
 // DUDE: a "texgen screen" stage (TG_SCREEN) that draws its own image rather than one the engine
 // captures or renders this frame (_currentRender, a subview's render map, ...). See the stage loop.
 static bool IR_ScreenMapStage( const shaderStage_t *stage ) {
@@ -188,6 +206,7 @@ static MaterialIR *IR_Build( const idMaterial *material ) {
 	MaterialIR *ir = new MaterialIR;
 	ir->material = material;
 	ir->particleSmoke = IR_ParticleNameLooksLikeSmoke( material );
+	ir->particleSooty = IR_ParticleNameLooksLikeSooty( material );
 
 	// Special-effect material names (berserk / D3XP hell-time), classified once instead of
 	// strcmp'd per surface per frame in RenderShaderPasses.

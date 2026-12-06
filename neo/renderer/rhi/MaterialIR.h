@@ -56,6 +56,10 @@ struct MaterialIR {
 	// r_smokeDarkBlend heuristic, computed once from the material name (smoke/steam/dust/…)
 	// instead of re-scanning the name per additive particle per frame. See RhiBackend.cpp.
 	bool				particleSmoke = false;
+	// r_smokeScatter: the narrower "sooty" sub-class (smoke/smog/fume/exhaust/soot) — an
+	// absorbing, low-albedo medium that obscures the scene behind it rather than forward-
+	// scattering a blurred image of it through (steam/fog/mist/vapor/dust stay scattering).
+	bool				particleSooty = false;
 	// Special-effect material classification by name, cached so RenderShaderPasses doesn't
 	// strcmp every surface every frame: the berserk-vision overlay and the D3XP hell-time
 	// bloodorb{1,2,3} materials (helltimeLevel 0/1/2, -1 = not hell-time; helltimeDraw = the

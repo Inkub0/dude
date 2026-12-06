@@ -2951,6 +2951,16 @@ static bool RB_RHI_ParticleLooksLikeSmoke( const idMaterial *mat ) {
 	return ir != NULL && ir->particleSmoke;
 }
 
+// r_smokeScatter: the narrower DARK-smoke (soot) sub-class — an absorbing medium that obscures
+// the scene behind it rather than forward-scattering a blurred copy of it (see MaterialIR.cpp).
+static bool RB_RHI_ParticleLooksLikeSooty( const idMaterial *mat ) {
+	if ( !mat ) {
+		return false;
+	}
+	const rhi::MaterialIR *ir = rhi::IR_Get( mat );
+	return ir != NULL && ir->particleSooty;
+}
+
 /*
 =============
 RB_RHI_RenderSoftParticleStage
@@ -3128,6 +3138,14 @@ static bool RB_RHI_RenderSoftParticleStage( rhi::RHI *r, const viewDef_t *viewDe
 		// .z = the blur pyramid's last level, .w = 1 when there is one (unit 4; 0 = the taps read the capture)
 		parms.windowCoord[2] = smokePyrMaxLod;
 		parms.windowCoord[3] = smokePyrImg != 0 ? 1.0f : 0.0f;
+		// r_smokeScatter: DARK, absorbing smoke (soot) obscures the scene behind it instead of
+		// passing a blurred, forward-scattered copy of it through the way bright vapour does.
+		// particleRadius.z = 1 when this material names as soot (smoke/smog/fume/exhaust/soot);
+		// .w = the fraction of the vapour forward-scatter such smoke keeps (the puff's own
+		// darkness scales it further in the shader). Steam/fog/mist/dust leave .z 0 and are
+		// unchanged. Only read in the shader's density branches (windowCoord.y > 0).
+		parms.particleRadius[2] = RB_RHI_ParticleLooksLikeSooty( surf->material ) ? 1.0f : 0.0f;
+		parms.particleRadius[3] = idMath::ClampFloat( 0.0f, 1.0f, r_smokeScatter.GetFloat() );
 		if ( litStrength > 0.0f ) {
 			// the light: Path Tracing's albedo-free DI buffer (unit 3) when there is one, else the background capture.
 			// screenCorrection = ( 1 / view size for the DI buffer, its scale, the reference level ); windowCoord.x = the

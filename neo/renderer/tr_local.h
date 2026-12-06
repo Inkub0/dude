@@ -1650,6 +1650,7 @@ extern idCVar r_smokeDarkBlendFloor;	// smoke opacity over a black background (0
 extern idCVar r_smokeLit;				// DUDE: smoke takes the colour / level of the light around it (0 = off)
 extern idCVar r_smokeLitRef;			// light level at which lit smoke keeps its authored brightness
 extern idCVar r_smokeDensity;			// DUDE: smoke hides + blurs what is behind it (0 = off)
+extern idCVar r_smokeScatter;			// DUDE: dark sooty smoke absorbs the scene behind instead of forward-scattering a blurred copy (steam unaffected)
 extern idCVar r_smokeDarkBlendKnee;		// background luminance at which smoke reaches full opacity
 
 /*

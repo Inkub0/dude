@@ -108,7 +108,8 @@ void main() {
 	 float fade = clamp((particleDepth - sceneDepth) * u_particleRadius.y, 0.0, 1.0);
 
 	 vec4 fadeCol = clamp(vec4(fade) + u_channelMask, 0.0, 1.0);
-	 fragColor = texture(u_diffuseMap, var_TexCoord) * fadeCol * var_Color;
+	 vec4 diffuseTex = texture(u_diffuseMap, var_TexCoord);
+	 fragColor = diffuseTex * fadeCol * var_Color;
 	 // DUDE smoke density (below): how thick the puff is, from the puff itself before any light scales its colour
 	 float density = clamp( max( fragColor.r, max( fragColor.g, fragColor.b ) ) * u_windowCoord.y, 0.0, 0.95 );
 
@@ -156,21 +157,44 @@ void main() {
 	 // comes back as the scene behind BLURRED over part of the puff's size - the light scattered forward through the
 	 // smoke - so detail behind a thick puff softens and dims while its own glow (the RGB above) stays. The rest is
 	 // absorbed (SMOKE_SCATTER). The blur reads the pre-smoke capture, so stacked puffs each blur the unsmoked scene.
+	 // DUDE r_smokeScatter: DARK, absorbing smoke (soot) vs bright, scattering vapour (steam/fog/dust).
+	 // The density blur above models forward scattering - the medium passing a blurred copy of the scene
+	 // behind it - which is right for high-albedo vapour but wrong for soot, which ABSORBS that light
+	 // instead of scattering it, so it should obscure and darken the background rather than act like
+	 // frosted glass (single-scattering albedo; Hillaire/Frostbite, Wronski). u_particleRadius.z marks a
+	 // soot-named material; the puff's own albedo (its diffuse * vertex colour) modulates it, so a dark
+	 // core absorbs most and a bright sunlit edge still scatters like vapour. scatterFrac is the fraction
+	 // of the vapour forward-scatter the soot keeps (u_particleRadius.w = r_smokeScatter); the rest is
+	 // absorbed - turned into extra coverage so the smoke obscures what was behind it.
+	 float soot = 0.0;
+	 if ( u_particleRadius.z > 0.5 ) {
+		 float albedoLum = dot( diffuseTex.rgb * var_Color.rgb, vec3( 0.299, 0.587, 0.114 ) );
+		 soot = 1.0 - smoothstep( 0.15, 0.6, albedoLum );	// dark puff -> absorbing, bright -> scattering
+	 }
+	 float scatterFrac = mix( 1.0, u_particleRadius.w, soot );	// 1 = vapour, -> r_smokeScatter for soot
+
 	 if (u_windowCoord.y > 0.0 && u_channelMask.a > 0.5) {
+		 // ADDITIVE smoke is premultiplied (ONE / ONE_MINUS_SRC_ALPHA): alpha = density already hides that
+		 // share of the background, and the forward scatter adds a blurred copy back. Soot keeps less of
+		 // that scattered copy, so the hidden share stays dark - it obscures instead of glowing through.
 		 const float SMOKE_SCATTER = 0.7;
-		 fragColor.rgb += density * SMOKE_SCATTER * sceneBlur( -particleDepth );
+		 fragColor.rgb += density * SMOKE_SCATTER * scatterFrac * sceneBlur( -particleDepth );
 		 fragColor.a = density;
 	 } else if (u_windowCoord.y > 0.0) {
 		 // ALPHA smoke (barrelpoof - the dark smoke over fires and burning monsters) already hides what is behind it by
 		 // its alpha, but what shows through stays sharp. Replace a share b of that see-through part with the scene
 		 // behind BLURRED - none at the thin edges, most of it in the dense core: b = (1 - a) * saturate( a * gain ).
 		 // Drawn with its own SRC_ALPHA blend: out = a * rgb + b * blur + (1 - a - b) * dst, energy-preserving (detail
-		 // softens, the brightness stays).
+		 // softens, the brightness stays). For soot, the share that vapour would forward-scatter is instead ABSORBED:
+		 // it becomes coverage (aEff), so the smoke hides and darkens that part rather than passing a sharp or blurred
+		 // image of it through. scatterFrac 1 (vapour) leaves this identical to before.
 		 float a = fragColor.a;
-		 float b = ( 1.0 - a ) * clamp( a * u_windowCoord.y, 0.0, 1.0 );
-		 float a2 = a + b;
+		 float bVapour = ( 1.0 - a ) * clamp( a * u_windowCoord.y, 0.0, 1.0 );
+		 float b = bVapour * scatterFrac;		// forward-scattered share that survives the medium
+		 float aEff = a + ( bVapour - b );		// the absorbed remainder becomes smoke coverage (soot obscures)
+		 float a2 = aEff + b;
 		 if ( a2 > 1e-4 ) {
-			 fragColor.rgb = ( a * fragColor.rgb + b * sceneBlur( -particleDepth ) ) / a2;
+			 fragColor.rgb = ( aEff * fragColor.rgb + b * sceneBlur( -particleDepth ) ) / a2;
 			 fragColor.a = a2;
 		 }
 	 }
