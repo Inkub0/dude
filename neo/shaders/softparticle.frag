@@ -91,7 +91,8 @@ void main() {
 	vec2 depth_consts = DUDE_DEPTH_CONSTS();	// this view's pair (u_depthParms); falls back to the play-time constants
 	 // .zw: the view's first pixel in the target (a cropped view on Vulkan; else 0)
 	 vec2 depthTc = ( gl_FragCoord.xy - u_depthTexRecip.zw ) * u_depthTexRecip.xy;
-	 float rawSceneDepth = min(texture(u_currentDepth, depthTc).x, 0.9994);
+	 float rawSceneRaw = texture(u_currentDepth, depthTc).x;	// unclamped: 1.0 over sky, < 0.9994 on geometry
+	 float rawSceneDepth = min(rawSceneRaw, 0.9994);
 
 	 // recover linear eye depth (Doom units) for both the occluding scene and
 	 // this fragment. Negative and growing into the screen; the RCP is why the
@@ -113,17 +114,27 @@ void main() {
 	 // DUDE smoke density (below): how thick the puff is, from the puff itself before any light scales its colour
 	 float density = clamp( max( fragColor.r, max( fragColor.g, fragColor.b ) ) * u_windowCoord.y, 0.0, 0.95 );
 
+	 // Over a SKY opening (rawSceneRaw ~1.0, the engine's sky sentinel) the lit-smoke light taps and the density
+	 // blur read a wide neighbourhood that reaches across the ridge silhouette and smears the lit / blurred
+	 // mountain into the open sky - the ghost the player sees when looking up. Fade those neighbourhood effects
+	 // out there: the open sky carries no scene light to tint the dust and no detail to scatter, so lit smoke
+	 // falls back to the puff's authored colour and the density blur to the sharp local sample. Any real surface
+	 // (rawSceneRaw < 0.9994) keeps both in full. sceneSky: 0 on geometry -> 1 over sky.
+	 float sceneSky = smoothstep( 0.9980, 0.9994, rawSceneRaw );
+
 	 // DUDE lit smoke (r_smokeLit = u_localParam0.w): the smoke takes the HUE of the light around it and its LEVEL
 	 // relative to the reference (u_screenCorrection.w: authored brightness there, up to 2x in brighter light, dimmer
 	 // in darker), blended in by the strength. Same particles as the darkness blend (the backend decides both). Hue and
 	 // level by the brightest channel, not luminance: a saturated light (pure blue) then gives hue (0,0,1) at its own
-	 // level instead of blowing the blue channel up 14x.
-	 if (u_localParam0.w > 0.0) {
+	 // level instead of blowing the blue channel up 14x. Faded out over the open sky (sceneSky), where the light
+	 // taps have no scene light of their own and would otherwise drag in the lit mountain behind the ridge.
+	 float litStr = u_localParam0.w * ( 1.0 - sceneSky );
+	 if (litStr > 0.0) {
 		 vec3 light = smokeLight( -particleDepth );
 		 float level = max( light.r, max( light.g, light.b ) );
 		 vec3 hue = level > 1e-4 ? light / level : vec3( 1.0 );
 		 vec3 lit = hue * clamp( level / u_screenCorrection.w, 0.0, 2.0 );
-		 fragColor.rgb *= mix( vec3( 1.0 ), lit, u_localParam0.w );
+		 fragColor.rgb *= mix( vec3( 1.0 ), lit, litStr );
 	 }
 
 	 // DUDE smoke-darkness blend: dim smoke/steam/dust where the scene behind it is
@@ -173,29 +184,43 @@ void main() {
 	 }
 	 float scatterFrac = mix( 1.0, u_particleRadius.w, soot );	// 1 = vapour, -> r_smokeScatter for soot
 
-	 if (u_windowCoord.y > 0.0 && u_channelMask.a > 0.5) {
-		 // ADDITIVE smoke is premultiplied (ONE / ONE_MINUS_SRC_ALPHA): alpha = density already hides that
-		 // share of the background, and the forward scatter adds a blurred copy back. Soot keeps less of
-		 // that scattered copy, so the hidden share stays dark - it obscures instead of glowing through.
-		 const float SMOKE_SCATTER = 0.7;
-		 fragColor.rgb += density * SMOKE_SCATTER * scatterFrac * sceneBlur( -particleDepth );
-		 fragColor.a = density;
-	 } else if (u_windowCoord.y > 0.0) {
-		 // ALPHA smoke (barrelpoof - the dark smoke over fires and burning monsters) already hides what is behind it by
-		 // its alpha, but what shows through stays sharp. Replace a share b of that see-through part with the scene
-		 // behind BLURRED - none at the thin edges, most of it in the dense core: b = (1 - a) * saturate( a * gain ).
-		 // Drawn with its own SRC_ALPHA blend: out = a * rgb + b * blur + (1 - a - b) * dst, energy-preserving (detail
-		 // softens, the brightness stays). For soot, the share that vapour would forward-scatter is instead ABSORBED:
-		 // it becomes coverage (aEff), so the smoke hides and darkens that part rather than passing a sharp or blurred
-		 // image of it through. scatterFrac 1 (vapour) leaves this identical to before.
-		 float a = fragColor.a;
-		 float bVapour = ( 1.0 - a ) * clamp( a * u_windowCoord.y, 0.0, 1.0 );
-		 float b = bVapour * scatterFrac;		// forward-scattered share that survives the medium
-		 float aEff = a + ( bVapour - b );		// the absorbed remainder becomes smoke coverage (soot obscures)
-		 float a2 = aEff + b;
-		 if ( a2 > 1e-4 ) {
-			 fragColor.rgb = ( aEff * fragColor.rgb + b * sceneBlur( -particleDepth ) ) / a2;
-			 fragColor.a = a2;
+	 if ( u_windowCoord.y > 0.0 ) {
+		 // The density blur reads a WIDE kernel (ring + pyramid) of the scene behind the puff. Over a SKY
+		 // opening that kernel reaches across the silhouette and drags the geometry behind the ridge up into
+		 // the open sky - a smeared ghost of the mountains that follows the view as you look up. The sky has
+		 // no detail to scatter forward anyway, so where the scene behind this fragment is sky, collapse the
+		 // kernel to the sharp LOCAL sample (the sky itself); real geometry keeps the full blur. rawSceneRaw
+		 // (unclamped) is 1.0 over sky and < 0.9994 on any surface, the engine's sky sentinel.
+		 float bgBlurGate = 1.0 - sceneSky;
+		 vec3  localScene = texture( u_sceneColor, sceneUV( gl_FragCoord.xy ) ).rgb;	// sharp, local (= sky over sky)
+		 vec3  scatterScene = ( bgBlurGate > 0.0 )
+		     ? mix( localScene, sceneBlur( -particleDepth ), bgBlurGate )	// geometry: softened; sky edge: toward local
+		     : localScene;													// pure sky: skip the wide kernel entirely
+
+		 if ( u_channelMask.a > 0.5 ) {
+			 // ADDITIVE smoke is premultiplied (ONE / ONE_MINUS_SRC_ALPHA): alpha = density already hides that
+			 // share of the background, and the forward scatter adds a blurred copy back. Soot keeps less of
+			 // that scattered copy, so the hidden share stays dark - it obscures instead of glowing through.
+			 const float SMOKE_SCATTER = 0.7;
+			 fragColor.rgb += density * SMOKE_SCATTER * scatterFrac * scatterScene;
+			 fragColor.a = density;
+		 } else {
+			 // ALPHA smoke (barrelpoof - the dark smoke over fires and burning monsters) already hides what is behind it by
+			 // its alpha, but what shows through stays sharp. Replace a share b of that see-through part with the scene
+			 // behind BLURRED - none at the thin edges, most of it in the dense core: b = (1 - a) * saturate( a * gain ).
+			 // Drawn with its own SRC_ALPHA blend: out = a * rgb + b * blur + (1 - a - b) * dst, energy-preserving (detail
+			 // softens, the brightness stays). For soot, the share that vapour would forward-scatter is instead ABSORBED:
+			 // it becomes coverage (aEff), so the smoke hides and darkens that part rather than passing a sharp or blurred
+			 // image of it through. scatterFrac 1 (vapour) leaves this identical to before.
+			 float a = fragColor.a;
+			 float bVapour = ( 1.0 - a ) * clamp( a * u_windowCoord.y, 0.0, 1.0 );
+			 float b = bVapour * scatterFrac;		// forward-scattered share that survives the medium
+			 float aEff = a + ( bVapour - b );		// the absorbed remainder becomes smoke coverage (soot obscures)
+			 float a2 = aEff + b;
+			 if ( a2 > 1e-4 ) {
+				 fragColor.rgb = ( aEff * fragColor.rgb + b * scatterScene ) / a2;
+				 fragColor.a = a2;
+			 }
 		 }
 	 }
 }
