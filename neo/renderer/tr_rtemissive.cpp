@@ -103,6 +103,7 @@ static const int	RT_EMISSIVE_MAX_TRIS     = 1 << 18;	// 262144 x 64 B = 16 MB ta
 #define RT_EMIT_FLAG_ANIMATED	( 1u << 16 )			// stage colour is register-driven: flux is a snapshot, read the live colour
 #define RT_EMIT_FLAG_ENTITY		( 1u << 17 )			// from a static entity model (else worldspawn)
 #define RT_EMIT_FLAG_TWOSIDED	( 1u << 18 )			// material creates back sides: its reversed twin is in the table too (both faces emit)
+#define RT_EMIT_FLAG_TAGGED		( 1u << 19 )			// a per-model / per-entity emitter synthesized from a non-glow surface (a flare card): emits by default
 // bit 19 was RT_EMIT_FLAG_INLIGHT (the census, removed 2026-10-31)
 #define RT_EMIT_FLAG_DARK		( 1u << 20 )			// the fixture is switched OFF in its current state (skin / parm): zero flux, kept in place
 // bit 21 was RT_EMIT_FLAG_DIFFUSEGLOW (flare inference, removed 2026-10-31)
@@ -208,6 +209,12 @@ static bool R_RtEmissiveIsScreen( const idMaterial *mat ) {
 static idList<const idImage *>	s_rtEmissiveNotResident;
 static idList<bool>				s_rtEmissiveFlareHidden;	// per entity index: a flare sprite sitting on an emitter (r_rtEmissiveHideFlares skips its draw)
 static int						s_rtEmissiveFlareCount = 0;	// glow images that were not on the GPU at build time: a later residency rebuilds
+static idList<const idRenderModel *>	s_rtEmissiveMapModel;	// per entity index: the model that occupied this slot when the table was built (NULL = empty).
+															// In emissive mode only the map's OWN authored flare / glare surfaces are traded for the physical emitters,
+															// so the hide fires only when the slot STILL holds that same model. A render slot is reused when its entity is
+															// freed (a killed monster, an exploded prop), and the next projectile would inherit a stale "map entity" flag -
+															// the model check rejects it, so a plasma / BFG bolt, a muzzle flash or an impact puff that recycles the slot
+															// of a dead lost soul still draws (the "sprite misses at the start of a flurry" bug, 2026-12-05).
 static idList<const idRenderModel *>	s_rtEmissiveSeenModel;	// per entity index: the model the build examined there (NULL = empty / not gatherable then);
 														// the periodic scan only looks at slots whose model CHANGED since - an entity the build
 														// examined and found dark must not read as "new" every 90 frames (a rebuild each time:
@@ -678,6 +685,74 @@ bool R_RtEmissiveIsFlareMaterial( const idMaterial *mat ) {
 	return false;
 }
 
+// The "look table": deform-SPRITE additive glow sprites that are a conventional light's fake haze - a fixture glow, a
+// lens flare, a corona disc. These (and deform FLARE, the engine's own light-corona mechanism) are what EMISSIVE MODE
+// replaces with the physical emitter and so may be hidden. Matched by name PREFIX. Deliberately strict: a deform-sprite
+// additive surface that is NOT listed here is a real effect - a plasma / BFG bolt, an energy beam (fbeam), a spark, a
+// tesla arc, an archvile's eyes - and keeps drawing. Add a material here (not a broad rule) to retire its haze.
+static const char * const s_rtEmissiveHazeSprites[] = {
+	"textures/sfx/smallglow",
+	"textures/sfx/defaultflare",
+	"textures/sfx/reactorflare",
+	"textures/sfx/hangar_redflare",				// + hangar_redflareblink
+	"textures/sfx/lens_flare",					// lens_flare01 / lens_flare02 / lens_flare02_teleport
+	"models/mapobjects/teleporter/redflare",
+	"models/items/lantern/lanternflare",
+	"models/items/flashlight/bdisc",			// bdisc / bdisc2
+};
+
+// A fake LIGHT-HAZE glare that emissive mode may strip: deform FLARE (always a conventional light's corona) or a
+// deform-SPRITE additive material named in the look table above. Everything else is a real effect and stays drawn.
+static bool R_RtEmissiveIsLightHazeMaterial( const idMaterial *mat ) {
+	if ( mat == NULL ) {
+		return false;
+	}
+	const int d = mat->Deform();
+	if ( d != DFRM_FLARE && d != DFRM_SPRITE ) {
+		return false;
+	}
+	bool additive = false;
+	for ( int k = 0; k < mat->GetNumStages(); k++ ) {
+		const shaderStage_t *st = mat->GetStage( k );
+		if ( ( st->drawStateBits & GLS_SRCBLEND_BITS ) == GLS_SRCBLEND_ONE && ( st->drawStateBits & GLS_DSTBLEND_BITS ) == GLS_DSTBLEND_ONE ) {
+			additive = true;
+			break;
+		}
+	}
+	if ( !additive ) {
+		return false;
+	}
+	if ( d == DFRM_FLARE ) {
+		return true;							// the corona mechanism: always a conventional light's glare
+	}
+	const char *name = mat->GetName();
+	for ( int i = 0; i < (int)( sizeof( s_rtEmissiveHazeSprites ) / sizeof( s_rtEmissiveHazeSprites[0] ) ); i++ ) {
+		if ( idStr::Icmpn( name, s_rtEmissiveHazeSprites[i], idStr::Length( s_rtEmissiveHazeSprites[i] ) ) == 0 ) {
+			return true;
+		}
+	}
+	return false;
+}
+
+// The look table's KEEP-LIST: models that reuse a flare material (textures/sfx/flare) as REAL geometry - a visible
+// effect, not a light's glare - so they keep drawing in emissive mode even though the material reads as light haze.
+// Matched by model-name prefix. An inline brush model is named after its map entity, so an entry may be map-specific;
+// add the effect here when its strip / beam wrongly vanishes in emissive mode.
+static const char * const s_rtEmissiveFlareKeepModels[] = {
+	"accelaser",		// enpro: the tall translucent teal accelerator beam (textures/sfx/flare on a 2000u strip)
+};
+static bool R_RtEmissiveFlareKeptModel( const char *modelName ) {
+	if ( modelName == NULL ) {
+		return false;
+	}
+	for ( int i = 0; i < (int)( sizeof( s_rtEmissiveFlareKeepModels ) / sizeof( s_rtEmissiveFlareKeepModels[0] ) ); i++ ) {
+		if ( idStr::Icmpn( modelName, s_rtEmissiveFlareKeepModels[i], idStr::Length( s_rtEmissiveFlareKeepModels[i] ) ) == 0 ) {
+			return true;
+		}
+	}
+	return false;
+}
+
 // A light entity's flare: a model with a flare surface (a door frame's flare polygon is in the frame mesh itself)
 static bool R_RtEmissiveIsFlareEntity( const idRenderEntityLocal *def ) {
 	if ( def == NULL || def->parms.hModel == NULL ) {
@@ -752,6 +827,7 @@ void R_RtEmissiveForget( void ) {
 	s_rtEmissiveLabels.Clear();
 	s_rtEmissiveScreenLabels.Clear();
 	s_rtEmissiveFlareHidden.Clear();
+	s_rtEmissiveMapModel.Clear();
 	s_rtEmissiveSeenModel.Clear();
 	s_rtEmissiveFlareCount = 0;
 	s_rtEmissiveMovedGroups = 0;
@@ -885,6 +961,45 @@ static void R_RtEmissiveNoteExcluded( idList<rtEmissiveExcluded_t> *excluded, co
 	rtEmissiveExcluded_t x; x.mat = m; x.why = why; excluded->Append( x );
 }
 
+// --- per-model / per-entity emitters -------------------------------------------------------------------------------
+// A tagged model's non-glow surface emits from its OWN base texture, so a flare billboard / lamp card that is lit only
+// by a placed light (florescent_bulbflare: an ambient blend card with no glow stage, which the _emit sidecar can't
+// reach - it has no diffuse interaction stage) becomes a real area light. Two tiers, mirroring material / fixture: a
+// model "<name>" emit directive emits every entity of that model, an entity @x,y,z emit/off line forces one on / off.
+// The map's emissive/<map>.cfg + Light Editor drive it (RtEmissiveAuthor.cpp R_EmAuthEntityGather).
+
+// The colour image a tagged emitter radiates when the material has no glow stage: a diffuse interaction stage if any,
+// else the first explicit, non-generated colour stage (a flare card's single ambient blend). Forced resident so a
+// fixture the player has not looked at yet still has averageColor and a GPU slot (as R_RtEmissiveStage does for glows).
+static const idImage *R_RtEmissiveEntityTagImage( const idMaterial *mat ) {
+	if ( mat == NULL ) {
+		return NULL;
+	}
+	const int n = mat->GetNumStages();
+	const idImage *best = NULL;
+	for ( int pass = 0; pass < 2 && best == NULL; pass++ ) {
+		for ( int s = 0; s < n; s++ ) {
+			const shaderStage_t *st = mat->GetStage( s );
+			if ( st->texture.texgen != TG_EXPLICIT || st->texture.cinematic != NULL || st->texture.dynamic != DI_STATIC ) {
+				continue;
+			}
+			const idImage *img = st->texture.image;
+			if ( img == NULL || img->generatorFunction != NULL || img->defaulted || img->type == TT_CUBIC ) {
+				continue;
+			}
+			if ( pass == 0 && st->lighting != SL_DIFFUSE ) {
+				continue;													// pass 0 prefers the diffuse; pass 1 takes any colour stage
+			}
+			best = img;
+			break;
+		}
+	}
+	if ( best != NULL && best->rhiHandle == 0 ) {
+		const_cast<idImage *>( best )->ActuallyLoadImage( true, false );
+	}
+	return ( best != NULL && best->rhiHandle != 0 ) ? best : NULL;
+}
+
 // One static entity's emissive surfaces into the table: model space x the entity matrix, the SKIN-REMAPPED material (a
 // fixture's on/off state is a skin), the entity's shaderParms (its _color); split per fixture and tracked as a mover group.
 // Shared by the build and R_RtEmissiveAppendEntity (an entity that appears later), so both gather identically. Returns
@@ -896,6 +1011,7 @@ static int R_RtEmissiveGatherEntity( const idRenderWorldLocal *world, int i, flo
 		return 0;
 	}
 	const idRenderModel *model = def->parms.hModel;
+	const bool tagged = R_EmAuthEntityGather( world, model->Name(), def->parms.origin );
 	float modelMatrix[16];
 	R_EntityStaticModelMatrix( def, modelMatrix );	// DUDE: with Prey's scale deform
 	const int groupFirstTri = s_rtEmissiveTris.Num(), groupFirstLocal = s_rtEmissiveLocalVerts.Num(), groupFirstLabel = s_rtEmissiveLabels.Num();
@@ -911,6 +1027,19 @@ static int R_RtEmissiveGatherEntity( const idRenderWorldLocal *world, int i, flo
 		const char *why = "";
 		const shaderStage_t *stage = R_RtEmissiveStage( mat, &why, def->parms.shaderParms );
 		if ( stage == NULL ) {
+			// a tagged model's translucent non-glow surface (a flare card) emits from its own base texture mean - the
+			// glow path never reached it (no additive stage), so synthesize an emitter here with a white pass-through tint
+			if ( tagged && mat != NULL && mat->Coverage() != MC_OPAQUE && !mat->HasGui() && mat->Deform() == DFRM_NONE ) {
+				const idImage *tagImg = R_RtEmissiveEntityTagImage( mat );
+				if ( tagImg != NULL ) {
+					static const float white[3] = { 1.0f, 1.0f, 1.0f };
+					static const float noTm[6]  = { 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f };
+					const int taggedBefore = s_rtEmissiveTris.Num();
+					R_RtEmissiveAddSurfaceCore( surf->geometry, mat, tagImg, white, true, false, noTm, modelMatrix, RT_EMIT_FLAG_ENTITY | RT_EMIT_FLAG_TAGGED, scale, census, overflow, s_rtEmissiveTris, &s_rtEmissiveLocalVerts );
+					if ( s_rtEmissiveTris.Num() > taggedBefore ) { rtEmissiveLabel_t l; l.mat = mat; l.firstTri = taggedBefore; l.numTris = s_rtEmissiveTris.Num() - taggedBefore; s_rtEmissiveLabels.Append( l ); }
+					continue;
+				}
+			}
 			R_RtEmissiveNoteExcluded( excluded, mat, why );
 			continue;
 		}
@@ -1079,10 +1208,12 @@ static void R_RtEmissiveBuild( const idRenderWorldLocal *world, rhi::RHI *r ) {
 	// emitter mode: the FLARE sprites of emitting fixtures (a light entity's flare model: a sprite-deformed additive
 	// material, its origin within 64 units of a table triangle) - hidden while r_rtEmissiveHideFlares is on
 	s_rtEmissiveFlareHidden.SetNum( world->entityDefs.Num(), false );
+	s_rtEmissiveMapModel.SetNum( world->entityDefs.Num(), NULL );
 	s_rtEmissiveFlareCount = 0;
 	for ( int i = 0; i < world->entityDefs.Num(); i++ ) {
 		s_rtEmissiveFlareHidden[i] = false;
 		const idRenderEntityLocal *def = world->entityDefs[i];
+		s_rtEmissiveMapModel[i] = def ? def->parms.hModel : NULL;	// the model the map put in this slot; a recycled slot with a different model is not the map's
 		if ( def == NULL || def->parms.hModel == NULL ) {
 			continue;
 		}
@@ -1222,6 +1353,7 @@ static void R_RtEmissiveBuildRows( void ) {
 			row.coneCos = idMath::ClampFloat( -1.0f, 1.0f, cmin - 1e-3f );
 		}
 		row.twoSidedTris = ( s_rtEmissiveTris[ l.firstTri ].emit & RT_EMIT_FLAG_TWOSIDED ) != 0u;	// one material per row
+		row.tagged       = ( s_rtEmissiveTris[ l.firstTri ].emit & RT_EMIT_FLAG_TAGGED ) != 0u;		// a per-model / per-entity synthesized emitter
 		row.centroid = c;
 		row.boundRadius = idMath::Sqrt( r2 );
 		row.flux = flux;
@@ -1898,12 +2030,27 @@ bool R_RtEmissiveHideEntity( int entityIndex ) {
 // frame mesh, so in authoring mode (r_rtEmissiveLighting) every flare / sprite surface is dropped - the physical
 // emitters and _emit sidecars light the neon instead of the fake haze (user, 2026-12-04). Outside authoring mode the
 // standalone r_rtEmissiveHideFlares toggle still only removes flares that sit on emitters.
-bool R_RtEmissiveHideFlareSurface( int entityIndex, const idMaterial *shader ) {
+bool R_RtEmissiveHideFlareSurface( int entityIndex, const idRenderModel *model, const idMaterial *shader ) {
+	if ( r_rtEmissiveLighting.GetBool() && s_rtEmissiveBuf != 0 ) {
+		// EMISSIVE MODE: strip only the map's own fake LIGHT-HAZE glare (a conventional light's corona or a listed
+		// fixture-glow sprite), now replaced by the physical emitter. Be strict - a real effect (a plasma / BFG bolt, an
+		// energy beam, a spark, a tesla arc) is NOT light haze and keeps drawing. And key on the slot's build-time model,
+		// so a projectile recycling a dead entity's slot is never mistaken for the map prop that used to be there (the
+		// "bolt sprite misses at the start of a flurry" reuse bug).
+		if ( !R_RtEmissiveIsLightHazeMaterial( shader ) ) {
+			return false;
+		}
+		// a named effect model that reuses a flare material as real geometry (an accelerator beam, a teal energy
+		// strip) is not a light's glare - keep it (the look-table keep-list)
+		if ( model != NULL && R_RtEmissiveFlareKeptModel( model->Name() ) ) {
+			return false;
+		}
+		return ( entityIndex >= 0 && entityIndex < s_rtEmissiveMapModel.Num()
+			&& model != NULL && s_rtEmissiveMapModel[entityIndex] == model );
+	}
+	// the standalone r_rtEmissiveHideFlares toggle: only a flare sprite that sits on a table emitter (the census)
 	if ( !R_RtEmissiveIsFlareMaterial( shader ) ) {
 		return false;
-	}
-	if ( r_rtEmissiveLighting.GetBool() && s_rtEmissiveBuf != 0 ) {
-		return true;
 	}
 	return R_RtEmissiveHideEntity( entityIndex );
 }

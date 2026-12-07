@@ -1293,7 +1293,8 @@ void R_RtEmissiveLog( const char *fmt, ... ) id_attribute((format(printf,1,2)));
 // triangle at zero flux (switched off / gone): never a row.
 struct rtEmissiveRow_t { const idMaterial *mat; idVec3 centroid; float boundRadius; float flux; float area; idVec3 meanRadiance; unsigned long long fixtureId; int firstTri, numTris; bool dark;
 	idVec3 coneAxis; float coneCos;	// the emitting face normals' cone (the DI target's orientation bound): unit axis + cos of its half-angle (-1 = no bound)
-	bool twoSidedTris; };				// its material emits from both faces (RT_EMIT_FLAG_TWOSIDED)
+	bool twoSidedTris;					// its material emits from both faces (RT_EMIT_FLAG_TWOSIDED)
+	bool tagged; };						// a per-model / per-entity emitter synthesized from a non-glow surface (RT_EMIT_FLAG_TAGGED): emits by default
 int R_RtEmissiveRows( const rtEmissiveRow_t **rows );
 bool R_RtEmissiveRowAnimTint( int row, float ratio[3] );	// a TIME-animated glow row: this frame's live / baked stage colour (false = steady)		// the rows (0 = no table)
 float R_RtEmissiveLightAnimatedAverage( const idRenderLightLocal *ld );	// time-average luminance of a light's animated colour (0 = steady)
@@ -1309,7 +1310,10 @@ struct rtEmAuthEmit_t {			// a fixture's authored emission, resolved (its own fi
 	int   profile;				// 0 sqrt(cos), 1 Lambert, 2 uniform
 	bool  twoSided;				// both faces emit (a material with back faces in its model does anyway)
 };
-bool R_EmAuthFixtureEmits( const idRenderWorldLocal *world, unsigned long long fixtureId, const idMaterial *mat, rtEmAuthEmit_t *out );
+bool R_EmAuthFixtureEmits( const idRenderWorldLocal *world, unsigned long long fixtureId, const idMaterial *mat, rtEmAuthEmit_t *out, bool taggedDefault = false );
+// per-model / per-entity emitters: should this static entity's non-glow surfaces be gathered as emitters? (a model "<name>" emit
+// directive makes every entity of that model emit; an entity @x,y,z emit/off line forces one on or off). Keyed by the entity origin.
+bool R_EmAuthEntityGather( const idRenderWorldLocal *world, const char *modelName, const idVec3 &origin );
 float R_EmAuthLightAnimAverage( const idRenderWorldLocal *world, int index );
 unsigned int R_EmAuthGeneration( void );
 void R_EmAuthRegisterCommands( void );
@@ -1349,7 +1353,7 @@ int  R_RtEmissiveGetScreenLabels( const rtEmissiveScreenLabel_t **out );
 void R_RtEmissiveProbe_f( const idCmdArgs &args );		// console: name the surface under the crosshair + the table's verdict on it
 bool R_RtEmissiveHideEntity( int entityIndex );	// emitter mode (r_rtEmissiveHideFlares): this entity is a fixture's flare sprite - skip its draw surfaces
 bool R_RtEmissiveIsFlareMaterial( const idMaterial *mat );	// a flare / sprite-deformed additive material (the surface the hide skips)
-bool R_RtEmissiveHideFlareSurface( int entityIndex, const idMaterial *shader );	// the full per-surface flare-haze hide: authoring mode drops every glare sprite, else only flares on table emitters
+bool R_RtEmissiveHideFlareSurface( int entityIndex, const idRenderModel *model, const idMaterial *shader );	// the full per-surface flare-haze hide: authoring mode drops the map's own glare sprites (slot's build-time model must still match), else only flares on table emitters
 // tr_rtemissive.cpp's scene-driven entry points (the RT scene in tr_main.cpp builds the table beside
 // the scene, forgets its device handles with it and frees it when RT goes off)
 class idRenderWorldLocal;

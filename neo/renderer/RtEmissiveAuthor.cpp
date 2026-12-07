@@ -87,6 +87,16 @@ struct emAuthMaterial_t {
 	bool				emit;
 	emAuthLook_t		look;				// the default appearance of every surface of the material in this map
 };
+// per-model / per-entity emitters (the Light Editor's "this lamp emits" for a flare card with no glow stage): a model
+// emits every entity that uses it, an entity override forces one on / off. Mirror material / fixture.
+struct emAuthModel_t {
+	idStr				name;				// the render model name (models/.../foo.ase)
+	bool				emit;
+};
+struct emAuthEntity_t {
+	idStr				key;				// "@x,y,z" of the entity's spawn origin
+	int					emit;				// 1 = force on, -1 = force off, 0 = unset
+};
 struct emMapLight_t { idStr name; idVec3 origin; };
 struct emAuthLight_t;
 static bool EmAuth_LightOverridden( const emAuthLight_t &l );
@@ -96,6 +106,8 @@ struct emLightCache_t { unsigned int serial; unsigned int gen; int auth; float a
 static idList<emAuthLight_t>		s_emLights;
 static idList<emAuthFixture_t>		s_emFixtures;
 static idList<emAuthMaterial_t>		s_emMaterials;
+static idList<emAuthModel_t>		s_emModels;
+static idList<emAuthEntity_t>		s_emEntities;
 static idList<emMapLight_t>			s_emMapLights;
 static idList<emLightCache_t>		s_emLightCache;
 static idStr						s_emMap;			// world->mapName the data belongs to ("" = nothing loaded)
@@ -283,6 +295,8 @@ static bool EmAuth_ReadFileFrom( const idStr &path ) {
 	s_emLights.SetNum( 0, false );
 	s_emFixtures.SetNum( 0, false );
 	s_emMaterials.SetNum( 0, false );
+	s_emModels.SetNum( 0, false );
+	s_emEntities.SetNum( 0, false );
 	s_emGen++;
 	char *buf = NULL;
 	const int len = fileSystem->ReadFile( path, (void **)&buf );
@@ -321,6 +335,23 @@ static bool EmAuth_ReadFileFrom( const idStr &path ) {
 			for ( int k = 2; k < w.Num(); k++ ) {
 				if ( w[k].Icmp( "emit" ) == 0 ) { em.emit = true; }
 				else if ( !EmAuth_ParseLookWord( w, k, em.look ) ) { common->Warning( "%s line %d: unknown material word '%s'", path.c_str(), lineNo, w[k].c_str() ); }
+			}
+		} else if ( w[0].Icmp( "model" ) == 0 && w.Num() >= 2 ) {
+			emAuthModel_t &em = s_emModels.Alloc();
+			em.name = w[1];
+			em.emit = false;
+			for ( int k = 2; k < w.Num(); k++ ) {
+				if ( w[k].Icmp( "emit" ) == 0 ) { em.emit = true; }
+				else { common->Warning( "%s line %d: unknown model word '%s'", path.c_str(), lineNo, w[k].c_str() ); }
+			}
+		} else if ( w[0].Icmp( "entity" ) == 0 && w.Num() >= 2 ) {
+			emAuthEntity_t &e = s_emEntities.Alloc();
+			e.key = w[1];
+			e.emit = 0;
+			for ( int k = 2; k < w.Num(); k++ ) {
+				if ( w[k].Icmp( "emit" ) == 0 ) { e.emit = 1; }
+				else if ( w[k].Icmp( "off" ) == 0 ) { e.emit = -1; }
+				else { common->Warning( "%s line %d: unknown entity word '%s'", path.c_str(), lineNo, w[k].c_str() ); }
 			}
 		} else if ( w[0].Icmp( "fixture" ) == 0 && w.Num() >= 2 ) {
 			emAuthFixture_t &f = s_emFixtures.Alloc();
@@ -591,7 +622,7 @@ the lightDef index it follows (-1 = none) and its effective appearance - radianc
 profile, two-sided.
 ===================
 */
-bool R_EmAuthFixtureEmits( const idRenderWorldLocal *world, unsigned long long fixtureId, const idMaterial *mat, rtEmAuthEmit_t *out ) {
+bool R_EmAuthFixtureEmits( const idRenderWorldLocal *world, unsigned long long fixtureId, const idMaterial *mat, rtEmAuthEmit_t *out, bool taggedDefault ) {
 	out->scale = 1.0f; out->reach = 0.0f; out->followLight = -1;
 	EmAuth_Sync( world );
 	int emit = 0;
@@ -610,8 +641,76 @@ bool R_EmAuthFixtureEmits( const idRenderWorldLocal *world, unsigned long long f
 	}
 	const emAuthMaterial_t *me = EmAuth_MaterialEntry( mat );
 	if ( emit == 0 && me != NULL ) { emit = me->emit ? 1 : 0; }
+	if ( emit == 0 && taggedDefault ) { emit = 1; }			// a per-model / per-entity emitter is on by default (a fixture OFF line still wins)
 	EmAuth_ResolveLook( ownLook, me != NULL ? &me->look : NULL, out );
 	return emit > 0;
+}
+
+// --- per-model / per-entity emitters ------------------------------------------------------------------------------
+// an entity's position key, always the "@x,y,z" form (an entity, unlike a light, is not named in the .map)
+static idStr EmAuth_EntityKey( const idVec3 &o ) {
+	return va( "@%d,%d,%d", idMath::FtoiFast( floorf( o.x + 0.5f ) ), idMath::FtoiFast( floorf( o.y + 0.5f ) ), idMath::FtoiFast( floorf( o.z + 0.5f ) ) );
+}
+static int EmAuth_FindModel( const char *name ) {
+	for ( int i = 0; i < s_emModels.Num(); i++ ) { if ( s_emModels[i].name.Icmp( name ) == 0 ) { return i; } }
+	return -1;
+}
+static int EmAuth_FindEntity( const char *key ) {
+	for ( int i = 0; i < s_emEntities.Num(); i++ ) { if ( s_emEntities[i].key.Icmp( key ) == 0 ) { return i; } }
+	return -1;
+}
+// the model's / entity's entry, created on demand
+static int EmAuth_ModelIndexRef( const char *name ) {
+	const int i = EmAuth_FindModel( name );
+	if ( i >= 0 ) { return i; }
+	emAuthModel_t &m = s_emModels.Alloc(); m.name = name; m.emit = false;
+	return s_emModels.Num() - 1;
+}
+static int EmAuth_EntityIndexRef( const char *key ) {
+	const int i = EmAuth_FindEntity( key );
+	if ( i >= 0 ) { return i; }
+	emAuthEntity_t &e = s_emEntities.Alloc(); e.key = key; e.emit = 0;
+	return s_emEntities.Num() - 1;
+}
+static void EmAuth_PruneModel( int i ) {
+	if ( i >= 0 && i < s_emModels.Num() && !s_emModels[i].emit ) { s_emModels.RemoveIndex( i ); }
+}
+static void EmAuth_PruneEntity( int i ) {
+	if ( i >= 0 && i < s_emEntities.Num() && s_emEntities[i].emit == 0 ) { s_emEntities.RemoveIndex( i ); }
+}
+// shared by the console commands and the Light Editor menu. A tag decides which surfaces ENTER the table (a build-time
+// choice, unlike material emit which the gate resolves live), so both invalidate the table.
+static void EmAuth_SetModelEmit( const char *modelName, bool on ) {
+	const int idx = EmAuth_ModelIndexRef( modelName );
+	s_emModels[ idx ].emit = on;
+	EmAuth_PruneModel( idx );
+	EmAuth_Changed();
+	R_RtEmissiveInvalidate();
+}
+static void EmAuth_SetEntityEmit( const idVec3 &origin, int val ) {
+	const int idx = EmAuth_EntityIndexRef( EmAuth_EntityKey( origin ) );
+	s_emEntities[ idx ].emit = val;
+	EmAuth_PruneEntity( idx );
+	EmAuth_Changed();
+	R_RtEmissiveInvalidate();
+}
+static bool EmAuth_ModelEmits( const char *modelName ) {
+	const int mi = ( modelName != NULL ) ? EmAuth_FindModel( modelName ) : -1;
+	return mi >= 0 && s_emModels[ mi ].emit;
+}
+static int EmAuth_EntityOverride( const idVec3 &origin ) {
+	const int ei = EmAuth_FindEntity( EmAuth_EntityKey( origin ) );
+	return ( ei >= 0 ) ? s_emEntities[ ei ].emit : 0;
+}
+
+bool R_EmAuthEntityGather( const idRenderWorldLocal *world, const char *modelName, const idVec3 &origin ) {
+	EmAuth_Sync( world );
+	if ( s_emEntities.Num() > 0 ) {
+		const int ei = EmAuth_FindEntity( EmAuth_EntityKey( origin ) );
+		if ( ei >= 0 && s_emEntities[ei].emit != 0 ) { return s_emEntities[ei].emit > 0; }	// an explicit per-entity override wins
+	}
+	const int mi = ( modelName != NULL ) ? EmAuth_FindModel( modelName ) : -1;
+	return mi >= 0 && s_emModels[mi].emit;
 }
 
 // a data generation for the gather's status line (changes when anything authored changes)
@@ -643,16 +742,18 @@ static idList<glIndex_t>			s_emLookIndexes;
 static char							s_emHoverText[200];
 static int							s_emLookFrame = -1;			// tr.frameCount the gizmos were built for (none drawn from a stale frame)
 // the right-click menu (RtEmissiveAuthor.cpp R_EmAuthRightClick / Com_DrawLightEditorMenu): its target, frozen at the click
-enum { EM_MENU_NONE, EM_MENU_LIGHT, EM_MENU_SURFACE, EM_MENU_GENERAL };
+enum { EM_MENU_NONE, EM_MENU_LIGHT, EM_MENU_SURFACE, EM_MENU_GENERAL, EM_MENU_ENTITY };
 struct emMenu_t {
 	int					kind;
 	int					light;		unsigned int serial;		// EM_MENU_LIGHT
 	unsigned long long	fixture;	const idMaterial *mat;	idVec3 pos;	// EM_MENU_SURFACE
+	bool				hasEntity;	idVec3 entOrigin;			// EM_MENU_ENTITY, and a tagged EM_MENU_SURFACE: the prop under the crosshair
 	int					openFrames;								// frames since it opened (the cursor is placed on the first ones)
 	int					prevSel;	unsigned int prevSelSerial;	// the selection before the menu took it
 	int					apScope;								// the surface menu's Appearance: 0 = the material, 1 = this surface
 };
 static emMenu_t						s_emMenu = { EM_MENU_NONE };
+static idStr						s_emMenuEntModel;			// the render model of EM_MENU_ENTITY / a tagged surface (idStr can't live in the memset'd struct)
 // a two-step "follow" link armed from the menu: the next right-click picks the other end
 enum { EM_ARM_NONE, EM_ARM_PICK_LIGHT, EM_ARM_PICK_SURFACE, EM_ARM_MATCH_LIGHT };
 static int							s_emArm = EM_ARM_NONE;
@@ -1201,6 +1302,63 @@ static void EmAuth_DefaultPhysical( bool material, unsigned long long fixture, c
 	EmAuth_Changed();
 }
 
+// The static-model entity under the crosshair (for emitModel / emitEntity: a flare card that does not emit yet is not a
+// table fixture, so it cannot be hovered - trace the view ray instead, walking through world surfaces to the prop).
+static bool EmAuth_EntityUnderCrosshair( const idRenderWorldLocal *world, int *entIndex, idVec3 *origin, idStr *modelName ) {
+	if ( world == NULL ) { return false; }
+	const idVec3 dir = tr.primaryRenderView.viewaxis[0];
+	const idVec3 eye = tr.primaryRenderView.vieworg;
+	idVec3 start = eye;
+	for ( int hit = 0; hit < 8; hit++ ) {
+		modelTrace_t mt;
+		if ( !world->Trace( mt, start, eye + dir * 4096.0f, 0.0f, false, true ) || mt.entity == NULL ) {
+			return false;
+		}
+		for ( int i = 0; i < world->entityDefs.Num(); i++ ) {
+			const idRenderEntityLocal *def = world->entityDefs[i];
+			if ( def == NULL || &def->parms != mt.entity ) { continue; }
+			if ( def->parms.hModel != NULL && !def->parms.hModel->IsStaticWorldModel() && !def->parms.hModel->IsDefaultModel() ) {
+				if ( entIndex ) { *entIndex = i; }
+				if ( origin ) { *origin = def->parms.origin; }
+				if ( modelName ) { *modelName = def->parms.hModel->Name(); }
+				return true;
+			}
+			break;													// the hit is a world surface: step past it to the prop behind
+		}
+		start = mt.point + dir * 1.0f;
+	}
+	return false;
+}
+
+static void EmAuth_EmitModel_f( const idCmdArgs &args ) {
+	const idRenderWorldLocal *world = EmAuth_CmdWorld();
+	if ( world == NULL ) { return; }
+	idVec3 origin; idStr modelName;
+	if ( !EmAuth_EntityUnderCrosshair( world, NULL, &origin, &modelName ) ) { common->Printf( "emitModel: no static-model entity under the crosshair\n" ); return; }
+	const int mi = EmAuth_FindModel( modelName );
+	bool on;
+	if ( args.Argc() > 1 ) { on = idStr::Icmp( args.Argv( 1 ), "off" ) != 0 && idStr::Icmp( args.Argv( 1 ), "0" ) != 0; }
+	else { on = !( mi >= 0 && s_emModels[ mi ].emit ); }			// no argument: toggle
+	EmAuth_SetModelEmit( modelName, on );
+	common->Printf( "emitModel: every '%s' entity in this map %s\n", modelName.c_str(), on ? "EMITS" : "is back to off (per-entity lines still apply)" );
+}
+
+static void EmAuth_EmitEntity_f( const idCmdArgs &args ) {
+	const idRenderWorldLocal *world = EmAuth_CmdWorld();
+	if ( world == NULL ) { return; }
+	idVec3 origin; idStr modelName;
+	if ( !EmAuth_EntityUnderCrosshair( world, NULL, &origin, &modelName ) ) { common->Printf( "emitEntity: no static-model entity under the crosshair\n" ); return; }
+	const idStr key = EmAuth_EntityKey( origin );
+	int val = 1;
+	if ( args.Argc() > 1 ) {
+		if ( idStr::Icmp( args.Argv( 1 ), "off" ) == 0 ) { val = -1; }
+		else if ( idStr::Icmp( args.Argv( 1 ), "clear" ) == 0 || idStr::Icmp( args.Argv( 1 ), "unset" ) == 0 ) { val = 0; }
+	}
+	EmAuth_SetEntityEmit( origin, val );
+	common->Printf( "emitEntity: %s (%s) %s\n", key.c_str(), modelName.c_str(),
+		val > 0 ? "forced ON" : val < 0 ? "forced OFF" : "cleared (follows its model's setting)" );
+}
+
 static void EmAuth_EmitMaterial_f( const idCmdArgs &args ) {
 	if ( EmAuth_CmdWorld() == NULL ) { return; }
 	const idMaterial *mat = NULL; idVec3 pos;
@@ -1287,6 +1445,7 @@ static bool EmAuth_WriteFile( const idStr &path, const char *what ) {
 	f->Printf( "// DUDE emissive setup for %s (docs/rtx-light-editor.md). Emissive mode only - a map without this file is unchanged.\n", s_emMap.c_str() );
 	if ( what != NULL ) { f->Printf( "// %s\n", what ); }
 	f->Printf( "// light <\"name\" | @x,y,z> delete    material \"<name>\" [emit] [look]    fixture <idhex> [emit|off] [scale <x>] [follow \"<light>\"] [look]   (reach: older files only)\n" );
+	f->Printf( "// model \"<name>\" emit    every entity of a model emits from its own texture (a flare card with no glow stage)    entity @x,y,z [emit|off]   one entity's exception\n" );
 	f->Printf( "// look = [radiance <x> | radiance matched] [tint <r g b>] [profile tube|lambert|uniform] [twosided 0|1]  (a fixture's own, else its material's)\n" );
 	for ( int i = 0; i < s_emLights.Num(); i++ ) {
 		const emAuthLight_t &l = s_emLights[i];
@@ -1301,6 +1460,16 @@ static bool EmAuth_WriteFile( const idStr &path, const char *what ) {
 		const emAuthMaterial_t &m = s_emMaterials[i];
 		if ( !m.emit && !EmAuth_LookSet( m.look ) ) { continue; }
 		f->Printf( "material \"%s\"%s%s\n", m.name.c_str(), m.emit ? " emit" : "", EmAuth_LookWords( m.look ).c_str() );
+	}
+	for ( int i = 0; i < s_emModels.Num(); i++ ) {
+		const emAuthModel_t &m = s_emModels[i];
+		if ( !m.emit ) { continue; }
+		f->Printf( "model \"%s\" emit\n", m.name.c_str() );
+	}
+	for ( int i = 0; i < s_emEntities.Num(); i++ ) {
+		const emAuthEntity_t &e = s_emEntities[i];
+		if ( e.emit == 0 ) { continue; }
+		f->Printf( "entity %s%s\n", e.key.c_str(), e.emit > 0 ? " emit" : " off" );
 	}
 	for ( int i = 0; i < s_emFixtures.Num(); i++ ) {
 		const emAuthFixture_t &x = s_emFixtures[i];
@@ -1626,6 +1795,10 @@ bool R_EmAuthMouseButton( int button, bool down ) {
 	emMenu_t m;
 	memset( &m, 0, sizeof( m ) );
 	m.prevSel = s_emSelLight; m.prevSelSerial = s_emSelSerial;
+	// the static-model prop under the crosshair: a tagged surface shows the model / entity controls, and an un-lit flare
+	// prop (which is not a table fixture, so it cannot be hovered) gets its own menu to be tagged from
+	idVec3 entOrigin; idStr entModel;
+	const bool hasEntity = EmAuth_EntityUnderCrosshair( world, NULL, &entOrigin, &entModel );
 	if ( s_emHoverLight >= 0 && s_emHoverLight < world->lightDefs.Num() && world->lightDefs[ s_emHoverLight ] != NULL ) {
 		m.kind = EM_MENU_LIGHT;
 		m.light = s_emHoverLight;
@@ -1635,9 +1808,14 @@ bool R_EmAuthMouseButton( int button, bool down ) {
 		m.kind = EM_MENU_SURFACE;
 		m.fixture = R_RtEmissivePickFixture( &m.mat, &m.pos );
 		if ( m.fixture == 0 ) { m.fixture = s_emHoverFixture; }
+		m.hasEntity = hasEntity; m.entOrigin = entOrigin;
+	} else if ( hasEntity ) {
+		m.kind = EM_MENU_ENTITY;
+		m.hasEntity = true; m.entOrigin = entOrigin;
 	} else {
 		m.kind = EM_MENU_GENERAL;
 	}
+	s_emMenuEntModel = hasEntity ? entModel : idStr();
 	s_emMenu = m;
 	D3::ImGuiHooks::OpenWindow( D3::ImGuiHooks::D3_ImGuiWin_LightEditor );
 #endif
@@ -1819,6 +1997,47 @@ static void EmAuth_MenuAppearance( void ) {
 	}
 }
 
+// does the emitter row of this fixture come from a per-model / per-entity tag (a flare card synthesized emitter)?
+static bool EmAuth_RowTagged( unsigned long long fixtureId ) {
+	const rtEmissiveRow_t *rows = NULL;
+	const int n = R_RtEmissiveRows( &rows );
+	for ( int i = 0; i < n; i++ ) { if ( rows[i].fixtureId == fixtureId ) { return rows[i].tagged; } }
+	return false;
+}
+
+// the model-wide tag + per-entity override of the prop under the crosshair (shared by the entity menu and a tagged
+// surface menu). A tag rebuilds the table (EmAuth_SetModelEmit / SetEntityEmit), so the lamp appears / disappears live.
+static void EmAuth_MenuModelEntity( void ) {
+	if ( !s_emMenu.hasEntity || s_emMenuEntModel.Length() == 0 ) { return; }
+	ImGui::SeparatorText( "Model / entity emitter" );
+	ImGui::TextDisabled( "%s", s_emMenuEntModel.c_str() );
+	bool modelOn = EmAuth_ModelEmits( s_emMenuEntModel.c_str() );
+	if ( ImGui::Checkbox( "Every entity of this model emits (from its own texture)", &modelOn ) ) {
+		EmAuth_SetModelEmit( s_emMenuEntModel.c_str(), modelOn );
+	}
+	int ov = EmAuth_EntityOverride( s_emMenu.entOrigin );
+	ImGui::TextUnformatted( "Just this one:" );
+	ImGui::SameLine(); bool ch = ImGui::RadioButton( "as its model", &ov, 0 );
+	ImGui::SameLine(); ch |= ImGui::RadioButton( "emits##ent", &ov, 1 );
+	ImGui::SameLine(); ch |= ImGui::RadioButton( "off##ent", &ov, -1 );
+	if ( ch ) { EmAuth_SetEntityEmit( s_emMenu.entOrigin, ov ); }
+	ImGui::TextDisabled( "@%.0f %.0f %.0f", s_emMenu.entOrigin.x, s_emMenu.entOrigin.y, s_emMenu.entOrigin.z );
+}
+
+// a static-model prop that is not (yet) an emitter: a flare card lit only by a placed light. Right-clicking it opens this
+static void EmAuth_MenuEntity( idRenderWorldLocal *world ) {
+	(void)world;
+	ImGui::Text( "Prop %s", s_emMenuEntModel.c_str() );
+	const bool modelOn = EmAuth_ModelEmits( s_emMenuEntModel.c_str() );
+	const int ov = EmAuth_EntityOverride( s_emMenu.entOrigin );
+	const bool emits = ( ov != 0 ) ? ov > 0 : modelOn;
+	ImGui::TextColored( emits ? ImVec4( 0.3f, 0.95f, 0.4f, 1.0f ) : ImVec4( 0.7f, 0.7f, 0.7f, 1.0f ), "%s",
+		emits ? "Emits in emissive mode" : "Does not emit (a flare lit only by a placed light)" );
+	ImGui::TextDisabled( "A flare card has no glow stage; emitting it makes its own texture an area light." );
+	EmAuth_MenuModelEntity();
+	EmAuth_MenuFileButtons();
+}
+
 static void EmAuth_MenuSurface( idRenderWorldLocal *world ) {
 	const unsigned long long id = s_emMenu.fixture;
 	const idMaterial *mat = s_emMenu.mat;
@@ -1826,6 +2045,7 @@ static void EmAuth_MenuSurface( idRenderWorldLocal *world ) {
 	const emAuthFixture_t *f = ( fi >= 0 ) ? &s_emFixtures[ fi ] : NULL;
 	bool own;
 	const int st = EmAuth_FixtureState( world, id, mat, &own );
+	const bool tagged = EmAuth_RowTagged( id );			// a flare card the model / entity tag made emit (no glow stage of its own)
 	ImGui::Text( "Surface %s", EmAuth_ShortMaterial( mat ) );
 	ImGui::TextDisabled( "fixture %016llx at %.0f %.0f %.0f", id, s_emMenu.pos.x, s_emMenu.pos.y, s_emMenu.pos.z );
 	ImGui::TextColored( st > 0 ? ImVec4( 0.3f, 0.95f, 0.4f, 1.0f ) : st < 0 ? ImVec4( 1.0f, 0.6f, 0.2f, 1.0f ) : ImVec4( 0.7f, 0.7f, 0.7f, 1.0f ), "%s",
@@ -1837,7 +2057,7 @@ static void EmAuth_MenuSurface( idRenderWorldLocal *world ) {
 	ImGui::SameLine(); ch |= ImGui::RadioButton( "emits", &emit, 1 );
 	ImGui::SameLine(); ch |= ImGui::RadioButton( "off", &emit, -1 );
 	if ( ch ) { EmAuth_FixtureRef( id ).emit = emit; EmAuth_Changed(); if ( emit > 0 ) { EmAuth_DefaultPhysical( false, id, mat ); } }
-	if ( mat != NULL ) {
+	if ( mat != NULL && !tagged ) {						// a tagged flare's material is implicit / shared: use the model / entity controls below instead
 		bool matOn = EmAuth_MaterialEmits( mat );
 		if ( ImGui::Checkbox( "Every surface of this material in this map emits", &matOn ) ) { EmAuth_SetMaterialEmit( mat, matOn ); if ( matOn ) { EmAuth_DefaultPhysical( true, 0, mat ); } }
 	}
@@ -1878,6 +2098,7 @@ static void EmAuth_MenuSurface( idRenderWorldLocal *world ) {
 	}
 	if ( solo && st <= 0 ) { ImGui::SameLine(); ImGui::TextDisabled( "(it does not emit: the scene goes dark)" ); }
 	if ( ImGui::SmallButton( "Copy fixture id" ) ) { ImGui::SetClipboardText( va( "%016llx", id ) ); }
+	if ( tagged ) { EmAuth_MenuModelEntity(); }			// the flare's model-wide tag + its per-entity override
 	EmAuth_MenuAppearance();
 	EmAuth_MenuFileButtons();
 }
@@ -1890,8 +2111,11 @@ static void EmAuth_MenuGeneral( void ) {
 	for ( int i = 0; i < s_emFixtures.Num(); i++ ) { emitting += ( s_emFixtures[i].emit > 0 ) ? 1 : 0; }
 	ImGui::Text( "%s", s_emMap.c_str() );
 	ImGui::TextDisabled( "%s%s", EmAuth_FilePath( s_emMap ).c_str(), s_emFileFound ? "" : " (not saved yet)" );
+	int modelsOn = 0;
+	for ( int i = 0; i < s_emModels.Num(); i++ ) { modelsOn += s_emModels[i].emit ? 1 : 0; }
 	ImGui::Text( "%d lights deleted, %d materials emit, %d surfaces emit on their own", deleted, s_emMaterials.Num(), emitting );
-	ImGui::TextDisabled( "Point at a light or a glowing surface and right-click it to edit it." );
+	if ( modelsOn > 0 || s_emEntities.Num() > 0 ) { ImGui::Text( "%d models emit, %d per-entity overrides", modelsOn, s_emEntities.Num() ); }
+	ImGui::TextDisabled( "Point at a light, a glowing surface, or a prop (a flare lamp) and right-click it to edit it." );
 	if ( EmAuth_FileExists( EmAuth_RecoveryPath( s_emMap ) ) ) {
 		ImGui::TextColored( ImVec4( 1.0f, 0.75f, 0.3f, 1.0f ), "Unsaved edits from an earlier session were kept:" );
 		if ( ImGui::Button( "Recover them" ) ) { EmAuth_Recover_f( none ); }
@@ -1938,10 +2162,12 @@ void Com_DrawLightEditorMenu( void ) {
 	}
 	bool open = true;
 	const char *title = s_emMenu.kind == EM_MENU_LIGHT ? "Light Editor - light###LightEditorMenu"
-		: s_emMenu.kind == EM_MENU_SURFACE ? "Light Editor - surface###LightEditorMenu" : "Light Editor###LightEditorMenu";
+		: s_emMenu.kind == EM_MENU_SURFACE ? "Light Editor - surface###LightEditorMenu"
+		: s_emMenu.kind == EM_MENU_ENTITY ? "Light Editor - prop###LightEditorMenu" : "Light Editor###LightEditorMenu";
 	if ( ImGui::Begin( title, &open, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings ) ) {
 		if ( s_emMenu.kind == EM_MENU_LIGHT ) { EmAuth_MenuLight( world ); }
 		else if ( s_emMenu.kind == EM_MENU_SURFACE ) { EmAuth_MenuSurface( world ); }
+		else if ( s_emMenu.kind == EM_MENU_ENTITY ) { EmAuth_MenuEntity( world ); }
 		else { EmAuth_MenuGeneral(); }
 		// Esc, or a click outside (focus lost once it had it), closes it
 		const bool focused = ImGui::IsWindowFocused( ImGuiFocusedFlags_RootAndChildWindows );
@@ -1966,6 +2192,8 @@ void R_EmAuthRegisterCommands( void ) {
 	cmdSystem->AddCommand( "emitOff", EmAuth_EmitOff_f, CMD_FL_RENDERER, "emissive authoring: the surface under the crosshair does not emit (an exception to emitMaterial)" );
 	cmdSystem->AddCommand( "emitClear", EmAuth_EmitClear_f, CMD_FL_RENDERER, "emissive authoring: forget the per-surface setting of the surface under the crosshair (back to its material)" );
 	cmdSystem->AddCommand( "emitMaterial", EmAuth_EmitMaterial_f, CMD_FL_RENDERER, "emissive authoring: emitMaterial [on|off] - every surface of the material under the crosshair emits (no argument: toggle)" );
+	cmdSystem->AddCommand( "emitModel", EmAuth_EmitModel_f, CMD_FL_RENDERER, "emissive authoring: emitModel [on|off] - every entity of the model under the crosshair emits from its own texture, for a flare card with no glow stage (no argument: toggle)" );
+	cmdSystem->AddCommand( "emitEntity", EmAuth_EmitEntity_f, CMD_FL_RENDERER, "emissive authoring: emitEntity [off|clear] - force just the entity under the crosshair on (default), off, or back to its model's setting" );
 	cmdSystem->AddCommand( "emitScale", EmAuth_EmitScale_f, CMD_FL_RENDERER, "emissive authoring: emitScale <x> - brightness multiplier of the surface under the crosshair (0 = unset)" );
 	cmdSystem->AddCommand( "emitFollow", EmAuth_EmitFollow_f, CMD_FL_RENDERER, "emissive authoring: emitFollow <light> - the surface under the crosshair flickers / pulses with that placed light (no argument: stop)" );
 	cmdSystem->AddCommand( "emissiveSave", EmAuth_Save_f, CMD_FL_RENDERER, "emissive authoring: write this map's emissive/<map>.cfg to the save path" );

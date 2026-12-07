@@ -2819,7 +2819,7 @@ static void R_AddAmbientDrawsurfs( viewEntity_t *vEntity ) {
 		// the light (r_rtEmissiveHideFlares / r_rtEmissiveLighting). Per surface: a door frame model carries its flare
 		// polygon in the same mesh, and skipping the whole entity blacked the frame out (user, 2026-10-20). Authoring
 		// mode drops every glare sprite (even a door frame's decorative neon haze); the _emit sidecar lights it instead.
-		if ( R_RtEmissiveHideFlareSurface( def->index, shader ) ) {
+		if ( R_RtEmissiveHideFlareSurface( def->index, def->parms.hModel, shader ) ) {
 			continue;
 		}
 

@@ -8097,7 +8097,7 @@ static int RB_RHI_SceneEmitterRows( const idRenderWorldLocal *rw, const idVec3 &
 				// the fixtures that light the far end of a corridor (Access Hall, 2026-10-20)
 				if ( solo && row.fixtureId != soloFixture ) { continue; }			// the Light Editor's solo: another light / surface
 				rtEmAuthEmit_t ap;
-				if ( !R_EmAuthFixtureEmits( rw, row.fixtureId, row.mat, &ap ) ) { continue; }
+				if ( !R_EmAuthFixtureEmits( rw, row.fixtureId, row.mat, &ap, row.tagged ) ) { continue; }
 				{
 					float at[3];
 					if ( R_RtEmissiveRowAnimTint( i, at ) ) { ap.tint[0] *= at[0]; ap.tint[1] *= at[1]; ap.tint[2] *= at[2]; }	// an animated glow, this frame
@@ -8141,7 +8141,7 @@ static int RB_RHI_SceneEmitterRows( const idRenderWorldLocal *rw, const idVec3 &
 			for ( int k = 0; k < np; k++ ) {
 				const rtEmissiveRow_t &row = rows[ pick[k] ];
 				rtEmAuthEmit_t ap;
-				R_EmAuthFixtureEmits( rw, row.fixtureId, row.mat, &ap );
+				R_EmAuthFixtureEmits( rw, row.fixtureId, row.mat, &ap, row.tagged );
 				// a TIME-animated glow stage (a pulse, a flicker table): this frame's live / baked colour rides the tint, so the
 				// shade, the grid's proxy and the haze all follow it; its luminance joins projF.y for the R1 gradient below
 				float animLum = 1.0f;
