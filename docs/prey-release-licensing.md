@@ -95,9 +95,12 @@ the Prey game repo applied the same family of fixes and the same rewrite applies
 
 ## Still to do before the first Prey archive
 
-- Run `check_provenance.py` with the Prey refs above and fix any copied runs (prey-port.md
-  decision 5 required the ports be reference-only throughout, so this should be clean, but it is
-  the gate of record).
+- ~~Run `check_provenance.py` with the Prey refs above and fix any copied runs.~~ **Done
+  2026-12-08** (prey-port.md §7.1): the gate found decision 5 had not held for the engine-side
+  reconstructions; they were re-expressed from behaviour (portals, tip-keys, corona/beam deforms,
+  beam vertex fill), and the remaining residual (shared Doom 3 ancestry, forced game data, forced
+  vtable declarations, forced parser/plumbing idioms) is accepted as documented — the gate's
+  non-zero exit is expected and explained, not a blocker.
 - Run `q4base_licence_audit.py` on the release `prey.so` and fill the "Measured" section; rewrite
   any dhewm3-credited game-repo code that is not a one-line widening, as the Quake 4 path did.
 - Push `dude-prey` to `github.com/Inkub0/dude-prey` and tag it `v<ver>` (user action).
