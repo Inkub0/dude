@@ -98,5 +98,15 @@ if [ -f "$Q4GAME_DIR/CMakeLists.txt" ]; then
 	EXTRA_BINDS=()
 fi
 
+# ---- the Prey game library, in the same sandbox: the same compiler and glibc floor as
+# dude, and DUDE's release idlib (docs/releasing.md, docs/prey-release-licensing.md)
+PREYGAME_DIR="${PREYGAME_DIR:-$HOME/dude-prey-game}"
+if [ -f "$PREYGAME_DIR/CMakeLists.txt" ]; then
+	echo ">> building prey.so from $PREYGAME_DIR"
+	EXTRA_BINDS=(--bind "$PREYGAME_DIR" /preygame --setenv PREYGAME_DIR /preygame --setenv DUDE_BUILD build-linux-release)
+	enter /work/tools/prey/build-preygame.sh
+	EXTRA_BINDS=()
+fi
+
 echo ">> done: $ROOT/build-linux-release/dude"
 echo "   bundle-loader fallback: copy the sandbox's libvulkan.so.1 into <staging>/lib/"
