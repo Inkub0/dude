@@ -61,7 +61,14 @@ if [ -n "$(g status --porcelain -- src CMakeLists.txt README.md "$EULA")" ]; the
 	echo "package-prey.sh: WARNING game repository is dirty - not a release" >&2
 fi
 g diff --quiet "$ROOT" HEAD -- "$EULA" || die "'$EULA' differs from the SDK import ($ROOT)"
-REMOVED="$(g diff "$ROOT" HEAD -- src | grep -E '^-[^-].*(Copyright|\(c\)|id Software|Human Head)' || true)"
+# Two SDK files were replaced wholesale by DUDE adapters that carry no SDK code: precompiled.h
+# became an include shim for DUDE's headers (renamed src/idLib -> src/idlib, so the import's
+# capital-L path reads as deleted) and sys/sys_public.h a one-line redirect to DUDE's. The verbatim
+# SDK originals stay in the import commit ($ROOT), so a per-file notice "removed" from these is not a
+# stripped SDK notice - they ship none. Exclude both path forms from the scan (the Quake 4 SDK
+# shipped no per-file notices, so package-q4.sh never met this). Any other removed notice stops here.
+REPLACED=( ':(exclude)src/idLib/precompiled.h' ':(exclude)src/idlib/precompiled.h' ':(exclude)src/sys/sys_public.h' )
+REMOVED="$(g diff "$ROOT" HEAD -- src "${REPLACED[@]}" | grep -E '^-[^-].*(Copyright|\(c\)|id Software|Human Head)' || true)"
 [ -z "$REMOVED" ] || { echo "$REMOVED" >&2; die "SDK copyright notices were removed since the import"; }
 
 # --- what the library was built from: build-preygame.sh writes it next to the library
