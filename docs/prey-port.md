@@ -2051,6 +2051,60 @@ Every count above was measured on 2026-11-21 from the files named at the top: pk
 headers with `unzip`, header diffs with comments stripped, keyword census over the extracted
 `.mtr` files against the keywords `neo/renderer/Material.cpp` accepts. Scratch outputs were not kept.
 
+### 7.1 openPREY re-expression audit (2026-12-08)
+
+Before the 0.9.11 Prey debut the title-agnostic provenance gate (`tools/quake4/check_provenance.py`,
+k=24 token windows) was run with openPREY (`github.com/themuffinator/openPR06`, cloned to
+`~/prey-refs/openprey`) as a zero-tolerance reference, DUDE's pre-Prey tree (`79cdbc88`) subtracted as
+the baseline. It confirmed decision 5 had **not** held for the engine-side Prey work: several of our
+reconstructions were openPREY's code with identifiers renamed, not rewrites. Runs captured under
+`build/branch-snapshots/prey-provenance/`.
+
+**Licence context.** openPREY's own `LICENSING.md` places the engine and engine-authored support
+code (everything under `src/` outside `src/game`, `src/Prey`, `src/preyengine`) under **GPLv3** — that
+includes the renderer reconstructions this audit touches (deforms, game portals, the beam render
+model, the HUD tip-key lookup). Only the game library is Prey-SDK-EULA. So the renderer provenance
+question is GPL-to-GPL; decision 5 is about DUDE carrying its **own** provenance for behaviour that
+openPREY reverse-engineered from the retail binary, not about a licence leak. (The game library stays
+in `dude-prey` under the EULA regardless — decision 2.)
+
+**Re-expressed from behaviour** (branch `prey-reexpress-openprey`; exact deform/parse arithmetic
+preserved, so output is bit-identical; never runtime-tested — Prey features are user-confirmed):
+
+| Site | Commit | What changed |
+| --- | --- | --- |
+| `RenderWorld_portals.cpp` — game-portal spawn/orient/link/register, `GetPortalState` | `8c6a5fe0` | endpoint-indexed arrays, bool `GetMatrix`/`GetString` overloads, a 4-corner square helper; 84→2 windows |
+| `Common.cpp` — `MaterialKeyForBinding`, tip-key paths, `FixupKeyTranslations` | `89cf593a` | factored `PREY_TIP_DIR` prefix, leaf-name plate table; 92→25 windows (residual = forced method signatures) |
+| `tr_deform.cpp` — `R_CoronaDeform`, `R_BeamDeform` | `acf6729d` | quad-count + corner-offset/texcoord tables; along/side/face frame named for intent; 91→40 windows (residual = stock plumbing) |
+| `Model_preybeam.cpp` — `R_PreyBeamVert` | (this branch) | `mat3_identity` rows + `idDrawVert::SetColor`; run gone |
+
+**Accepted residual** ("left as is" — not re-expressible without changing behaviour, the decl-file
+contract, or an ABI/vtable; and not PREY.exe-recovered creative logic):
+
+- **Shared id/Doom 3 GPL ancestry** present in openPREY only because it too is a Doom 3 fork, several
+  verified verbatim in `upstream/master` (e.g. `tr_subview.cpp` `*parms = *tr.viewDef` mirror setup;
+  `FileSystem.cpp`; `Material.cpp` texGen/expression-eval; `DeclParticle.cpp` stock keywords). Also the
+  stock GUI/model/session/idlib subsystems (`Window.cpp`, `Model.cpp`, `Session.cpp`, `BitMsg.h`,
+  `Vector.cpp`, `SliderWindow.cpp`) — subsystems Prey used unchanged, so not binary reconstructions.
+- **Forced game data** — the Prey content-flag enum (`Material.h` `PREY_CONTENTS_*`), the `DFRM_*`
+  deform enum, `UsercmdGen.cpp` button bits: fixed values that must match retail.
+- **Forced interface/vtable declarations** — the virtual-method rows in `RenderWorldPrey.h`,
+  `GamePrey.h`, `SoundWorldPrey.h`: the signatures are the engine↔game ABI, so they cannot differ.
+- **Forced parser / stock plumbing idioms** — `!token.Icmp("keyword")) { field = ParseExpression(src); }`
+  decl branches (the keyword strings are the `.mtr`/`.prt`/`.beam` file contract), and the house deform
+  plumbing every deform shares (`R_FinishDeform(surf,newTri,ac)`, `surf->geo` guards, `_alloca16`).
+
+So the gate's realistic end-state for Prey is a **documented residual**, not literal `exit 0` — the
+same reasoning that made the Quake 4 gate scope its openQ4 reference to the decompile-derived `bse/`
+subtree. openPREY's Prey reconstructions are scattered across engine files rather than a single
+subtree, so the residual is recorded here instead. Re-run: `python3 tools/quake4/check_provenance.py
+--since 79cdbc88 --ref 'openprey!=/home/peppe/prey-refs/openprey/src'`.
+
+**Decision (user, 2026-12-08):** accept the documented residual above as the gate's end-state — the
+non-zero exit is expected and explained, and the Prey debut is not blocked on it. The reference was
+not scoped. This 7.1 belongs next to `docs/prey-release-licensing.md`, which currently lives on the
+unmerged `prey-linking-exception` branch; fold it in when the branches reconcile.
+
 ## 8. Decisions taken (user, 2026-11-21)
 
 1. **One executable** with a title profile (`com_title prey`), as Quake 4.

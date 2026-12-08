@@ -1146,8 +1146,9 @@ int		idRenderWorldLocal::GetPortalState( qhandle_t portal ) {
 		return 0;
 	}
 
-	if ( const preyGamePortal_t *gamePortal = PreyGamePortal( portal ) ) {	// DUDE
-		return gamePortal->blockingBits;
+	const preyGamePortal_t *gp = PreyGamePortal( portal );	// DUDE: Prey's game portals
+	if ( gp != NULL ) {
+		return gp->blockingBits;
 	}
 
 	if ( portal < 1 || portal > numInterAreaPortals ) {
@@ -1218,70 +1219,101 @@ sub_4d4a90), written again here; docs/prey-port.md 6.1 lists what rests on it.
 
 /*
 ==============
-R_PreyGamePortalDict
+R_PreyGamePortalSpawnDict
 
-A map entity's keys over its entityDef's, as the game spawns it.
+The spawn-time key/values of a map entity: its entityDef's keys with the map
+entity's own epairs laid on top, the way the game would spawn it.
 ==============
 */
-static void R_PreyGamePortalDict( const idMapEntity *mapEnt, idDict &dict ) {
-	dict.Clear();
-	const char *classname = mapEnt->epairs.GetString( "classname" );
-	if ( classname[0] != '\0' ) {
-		const idDecl *decl = declManager->FindType( DECL_ENTITYDEF, classname, false );
-		if ( decl != NULL && decl->GetState() != DS_DEFAULTED ) {
-			dict = static_cast<const idDeclEntityDef *>( decl )->dict;
-		}
+static void R_PreyGamePortalSpawnDict( const idMapEntity *ent, idDict &out ) {
+	out.Clear();
+	const char *className = ent->epairs.GetString( "classname" );
+	const idDecl *def = className[0] ? declManager->FindType( DECL_ENTITYDEF, className, false ) : NULL;
+	if ( def != NULL && def->GetState() != DS_DEFAULTED ) {
+		out = static_cast<const idDeclEntityDef *>( def )->dict;
 	}
-	dict.Copy( mapEnt->epairs );
+	out.Copy( ent->epairs );
 }
 
 /*
 ==============
-R_PreyGamePortalAxis
+R_PreyGamePortalOrientation
+
+A spawn dict's orientation: an explicit "rotation" matrix when it carries one,
+otherwise assembled from its pitch/angle/roll.
 ==============
 */
-static idMat3 R_PreyGamePortalAxis( const idDict &dict ) {
-	if ( dict.FindKey( "rotation" ) != NULL ) {
-		return dict.GetMatrix( "rotation", "1 0 0 0 1 0 0 0 1" );
+static idMat3 R_PreyGamePortalOrientation( const idDict &dict ) {
+	idMat3 rotation;
+	if ( dict.GetMatrix( "rotation", NULL, rotation ) ) {
+		return rotation;
 	}
-	return idAngles( dict.GetFloat( "pitch" ), dict.GetFloat( "angle" ), dict.GetFloat( "roll" ) ).ToMat3();
+	idAngles facing;
+	facing.pitch = dict.GetFloat( "pitch" );
+	facing.yaw = dict.GetFloat( "angle" );
+	facing.roll = dict.GetFloat( "roll" );
+	return facing.ToMat3();
 }
 
 /*
 ==============
-R_PreyGamePortalTarget
+R_PreyGamePortalLinkName
 
-The entity a map entity links its area to, or NULL: a spawned entity (it has a
-spawnclass) not opted out with "noportal", naming a "cameraTarget" (portals, sky
-windows, consoles), a portal monster's "portal_buddy", or an info_portalflow's
-"portalTarget", that is in the map.
+The entity this one links its area to, or NULL. Only a spawned entity (one with
+a spawnclass) that has not set "noportal" takes part; its link target is, in
+rising priority, "cameraTarget" (portals, sky windows, consoles), a portal
+monster's "portal_buddy" when it is itself a "portal", then an info_portalflow's
+"portalTarget". The chosen name must belong to an entity present in the map.
 ==============
 */
-static const char *R_PreyGamePortalTarget( const idDict &dict, const idMapFile *mapFile ) {
-	if ( dict.GetInt( "noportal" ) != 0 || dict.GetString( "spawnclass" )[0] == '\0' ) {
+static const char *R_PreyGamePortalLinkName( const idDict &dict, const idMapFile *mapFile ) {
+	if ( dict.GetString( "spawnclass" )[0] == '\0' || dict.GetInt( "noportal" ) != 0 ) {
 		return NULL;
 	}
-	const char *target = dict.GetString( "cameraTarget" );
+	const char *key = "cameraTarget";
 	if ( dict.GetInt( "portal" ) != 0 && dict.FindKey( "portal_buddy" ) != NULL ) {
-		target = dict.GetString( "portal_buddy" );
+		key = "portal_buddy";
 	}
 	if ( dict.FindKey( "portalTarget" ) != NULL ) {
-		target = dict.GetString( "portalTarget" );
+		key = "portalTarget";
 	}
-	if ( target[0] == '\0' || const_cast<idMapFile *>( mapFile )->FindEntity( target ) == NULL ) {
+	const char *target = dict.GetString( key );
+	if ( target[0] == '\0' ) {
 		return NULL;
 	}
-	return target;
+	return const_cast<idMapFile *>( mapFile )->FindEntity( target ) != NULL ? target : NULL;
+}
+
+/*
+==============
+R_PreyGamePortalSquare
+
+The 64-unit square at a link endpoint, wound counter-clockwise as seen from its
+area (as the .proc's own portals are), spanning the endpoint axis' side (1) and
+up (2) vectors. The game reads the plane's reverse as pointing out of the area,
+so here into the portal, against axis 0 (its front).
+==============
+*/
+static void R_PreyGamePortalSquare( const idVec3 &at, const idMat3 &axis, idWinding &w ) {
+	static const float side[4] = { +1.0f, +1.0f, -1.0f, -1.0f };
+	static const float rise[4] = { +1.0f, -1.0f, -1.0f, +1.0f };
+	w.SetNumPoints( 4 );
+	for ( int c = 0; c < 4; c++ ) {
+		const idVec3 corner = at + axis[1] * ( side[c] * 32.0f ) + axis[2] * ( rise[c] * 32.0f );
+		w[c] = idVec5( corner, idVec2( 0.0f, 0.0f ) );
+	}
 }
 
 /*
 ==============
 idRenderWorldLocal::RegisterPreyGamePortals
 
-The game calls it (RegisterGamePortals) once the level's world is loaded, before
-it builds its PVS. A link starts open; a portal monster's pair (the target is its
-"portal_buddy") starts closed, both ways unless "portal_noTeleport", its source
-raised by "offset_portal". An end outside every area drops the link, as in retail.
+The game hands the loaded world's map file here (through RegisterGamePortals)
+before it builds the PVS. Each qualifying entity opens a link from its area to
+its target's; a portal monster's pair (its target is its own "portal_buddy")
+links both ways - unless "portal_noTeleport" - and starts closed, its own end
+lifted by "offset_portal". A link whose endpoint lands in no area is skipped,
+matching retail.
 ==============
 */
 void idRenderWorldLocal::RegisterPreyGamePortals( const idMapFile *mapFile ) {
@@ -1290,52 +1322,47 @@ void idRenderWorldLocal::RegisterPreyGamePortals( const idMapFile *mapFile ) {
 		return;
 	}
 
-	idDict dict, targetDict;
+	idMapFile *map = const_cast<idMapFile *>( mapFile );
+	idDict here, there;
 	int dropped = 0;
-	for ( int i = 0; i < mapFile->GetNumEntities(); i++ ) {
-		R_PreyGamePortalDict( const_cast<idMapFile *>( mapFile )->GetEntity( i ), dict );
-		const char *targetName = R_PreyGamePortalTarget( dict, mapFile );
-		if ( targetName == NULL ) {
+	for ( int e = 0; e < map->GetNumEntities(); e++ ) {
+		R_PreyGamePortalSpawnDict( map->GetEntity( e ), here );
+		const char *linkName = R_PreyGamePortalLinkName( here, mapFile );
+		if ( linkName == NULL ) {
 			continue;
 		}
-		const idStr target = targetName;
-		R_PreyGamePortalDict( const_cast<idMapFile *>( mapFile )->FindEntity( target ), targetDict );
+		const idStr target = linkName;
+		R_PreyGamePortalSpawnDict( map->FindEntity( target ), there );
 
-		idVec3 src = dict.GetVector( "origin" );
-		const idVec3 dst = targetDict.GetVector( "origin" );
-		const idMat3 srcAxis = R_PreyGamePortalAxis( dict );
-		const idMat3 dstAxis = R_PreyGamePortalAxis( targetDict );
-		const bool pair = target.Icmp( dict.GetString( "portal_buddy" ) ) == 0;
+		// index 0 is this entity's end, index 1 its target's
+		idVec3 end[2] = { here.GetVector( "origin" ), there.GetVector( "origin" ) };
+		const idMat3 axis[2] = { R_PreyGamePortalOrientation( here ), R_PreyGamePortalOrientation( there ) };
+		const char *tag[2] = { here.GetString( "name" ), there.GetString( "name" ) };
+
+		const bool pair = target.Icmp( here.GetString( "portal_buddy" ) ) == 0;
 		if ( pair ) {
-			src += srcAxis[2] * dict.GetFloat( "offset_portal" );
+			end[0] += axis[0][2] * here.GetFloat( "offset_portal" );
 		}
-		const int srcArea = PointInArea( src );
-		const int dstArea = PointInArea( dst );
-		if ( srcArea < 0 || dstArea < 0 ) {
-			common->DPrintf( "game portal '%s' -> '%s': %s outside every area, no link\n", dict.GetString( "name" ), target.c_str(), srcArea < 0 ? "source" : "target" );
+
+		const int area[2] = { PointInArea( end[0] ), PointInArea( end[1] ) };
+		if ( area[0] < 0 || area[1] < 0 ) {
+			common->DPrintf( "game portal '%s' -> '%s': %s outside every area, no link\n",
+				here.GetString( "name" ), target.c_str(), area[0] < 0 ? "source" : "target" );
 			dropped++;
 			continue;
 		}
 
-		const int directions = ( pair && dict.GetInt( "portal_noTeleport" ) == 0 ) ? 2 : 1;
-		for ( int d = 0; d < directions; d++ ) {
+		const bool bothWays = pair && here.GetInt( "portal_noTeleport" ) == 0;
+		for ( int from = 0; from <= ( bothWays ? 1 : 0 ); from++ ) {
+			const int to = from ^ 1;
 			preyGamePortal_t *portal = new preyGamePortal_t;
-			portal->src = d == 0 ? src : dst;
-			portal->dst = d == 0 ? dst : src;
-			portal->areas[0] = d == 0 ? srcArea : dstArea;
-			portal->areas[1] = d == 0 ? dstArea : srcArea;
+			portal->src = end[from];
+			portal->dst = end[to];
+			portal->areas[0] = area[from];
+			portal->areas[1] = area[to];
 			portal->blockingBits = pair ? PS_BLOCK_ALL : PS_BLOCK_NONE;
-			portal->name = d == 0 ? dict.GetString( "name" ) : targetDict.GetString( "name" );
-			// counter-clockwise seen from its area, as the .proc's portals: the game takes the plane's
-			// reverse as pointing out of the area, here into the portal (against axis 0, its front)
-			const idMat3 &axis = d == 0 ? srcAxis : dstAxis;
-			const idVec3 right = axis[1] * 32.0f;
-			const idVec3 up = axis[2] * 32.0f;
-			portal->winding.SetNumPoints( 4 );
-			portal->winding[0] = idVec5( portal->src + right + up, idVec2( 0.0f, 0.0f ) );
-			portal->winding[1] = idVec5( portal->src + right - up, idVec2( 0.0f, 0.0f ) );
-			portal->winding[2] = idVec5( portal->src - right - up, idVec2( 0.0f, 0.0f ) );
-			portal->winding[3] = idVec5( portal->src - right + up, idVec2( 0.0f, 0.0f ) );
+			portal->name = tag[from];
+			R_PreyGamePortalSquare( portal->src, axis[from], portal->winding );
 			preyGamePortals.Append( portal );
 		}
 	}

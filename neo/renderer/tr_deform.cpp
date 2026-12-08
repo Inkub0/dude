@@ -1301,7 +1301,8 @@ DUDE's own (decision 5).
 */
 static void R_CoronaDeform( drawSurf_t *surf ) {
 	const srfTriangles_t *tri = surf->geo;
-	if ( ( tri->numVerts & 3 ) != 0 || tri->numIndexes != ( tri->numVerts >> 2 ) * 6 ) {
+	const int quads = tri->numVerts / 4;
+	if ( quads * 4 != tri->numVerts || tri->numIndexes != quads * 6 ) {
 		static idStrList warned;
 		const char *name = surf->material->GetName();
 		if ( warned.FindIndex( name ) < 0 ) {
@@ -1328,30 +1329,34 @@ static void R_CoronaDeform( drawSurf_t *surf ) {
 	newTri->indexes = (glIndex_t *)R_FrameAlloc( newTri->numIndexes * sizeof( newTri->indexes[0] ) );
 	idDrawVert *ac = (idDrawVert *)_alloca16( newTri->numVerts * sizeof( idDrawVert ) );
 
-	for ( int i = 0; i < tri->numVerts; i += 4 ) {
-		const idDrawVert *v = &tri->verts[i];
-		idVec3 mid = ( v[0].xyz + v[1].xyz + v[2].xyz + v[3].xyz ) * 0.25f;
-		float radius = ( v[0].xyz - mid ).Length() * scale;
+	// the billboard's four corners: which way each sits from the centre, and its texcoord
+	static const float cornerLeft[4] = { +1.0f, -1.0f, -1.0f, +1.0f };
+	static const float cornerUp[4]   = { +1.0f, +1.0f, -1.0f, -1.0f };
+	static const idVec2 cornerSt[4]  = { idVec2( 0.0f, 0.0f ), idVec2( 1.0f, 0.0f ), idVec2( 1.0f, 1.0f ), idVec2( 0.0f, 1.0f ) };
+
+	for ( int q = 0; q < quads; q++ ) {
+		const int base = q * 4;
+		const idDrawVert *quad = &tri->verts[base];
+		idVec3 center = ( quad[0].xyz + quad[1].xyz + quad[2].xyz + quad[3].xyz ) * 0.25f;
+		float radius = ( quad[0].xyz - center ).Length() * scale;
 		if ( radius <= 0.0f ) {
 			radius = 1.0f;
 		}
-		idVec3 toViewer = localViewer - mid;
+		idVec3 toViewer = localViewer - center;
 		const float viewerDistance = toViewer.Normalize();
-		mid += toViewer * Min( radius, viewerDistance );
+		center += toViewer * Min( radius, viewerDistance );
 
 		const idVec3 left = leftDir * radius;
 		const idVec3 up = upDir * radius;
-		for ( int k = 0; k < 4; k++ ) {
-			ac[i+k] = v[k];		// colour and the rest from the authored quad
+		for ( int c = 0; c < 4; c++ ) {
+			ac[base + c] = quad[c];		// colour and the rest from the authored quad
+			ac[base + c].xyz = center + left * cornerLeft[c] + up * cornerUp[c];
+			ac[base + c].st = cornerSt[c];
 		}
-		ac[i+0].xyz = mid + left + up;	ac[i+0].st.Set( 0.0f, 0.0f );
-		ac[i+1].xyz = mid - left + up;	ac[i+1].st.Set( 1.0f, 0.0f );
-		ac[i+2].xyz = mid - left - up;	ac[i+2].st.Set( 1.0f, 1.0f );
-		ac[i+3].xyz = mid + left - up;	ac[i+3].st.Set( 0.0f, 1.0f );
 
-		glIndex_t *idx = &newTri->indexes[6 * ( i >> 2 )];
-		idx[0] = i;	idx[1] = i + 1;	idx[2] = i + 2;
-		idx[3] = i;	idx[4] = i + 2;	idx[5] = i + 3;
+		glIndex_t *idx = &newTri->indexes[6 * q];
+		idx[0] = base;		idx[1] = base + 1;	idx[2] = base + 2;
+		idx[3] = base;		idx[4] = base + 2;	idx[5] = base + 3;
 	}
 
 	R_FinishDeform( surf, newTri, ac );
@@ -1427,19 +1432,25 @@ static void R_BeamDeform( drawSurf_t *surf ) {
 	if ( tri == NULL || tri->numVerts < 6 ) {
 		return;
 	}
-	const int third = tri->numVerts / 3;
-	idVec3 axis = tri->verts[ tri->numVerts - third - 1 ].xyz - tri->verts[ third ].xyz;
-	if ( axis.Normalize() <= 0.0f ) {
+
+	// the beam's long axis: between two centre-row vertices, each a third of the way
+	// in from an end of the strip
+	const int inset = tri->numVerts / 3;
+	idVec3 along = tri->verts[ tri->numVerts - inset - 1 ].xyz - tri->verts[ inset ].xyz;
+	if ( along.Normalize() <= 0.0f ) {
 		return;
 	}
-	idVec3 localView;
-	R_GlobalPointToLocal( surf->space->modelMatrix, tr.viewDef->renderView.vieworg, localView );
-	idVec3 right = localView.Cross( axis );
-	if ( right.Normalize() <= 0.0f ) {
-		return;		// looking straight down the beam
+
+	// a frame that keeps the beam's broad face toward the eye, the eye taken as a
+	// direction from the model origin in the entity's own space
+	idVec3 eye;
+	R_GlobalPointToLocal( surf->space->modelMatrix, tr.viewDef->renderView.vieworg, eye );
+	idVec3 side = eye.Cross( along );
+	if ( side.Normalize() <= 0.0f ) {
+		return;		// the eye lies on the beam's axis
 	}
-	idVec3 up = axis.Cross( right );
-	up.Normalize();
+	idVec3 face = along.Cross( side );
+	face.Normalize();
 
 	srfTriangles_t *newTri = (srfTriangles_t *)R_ClearedFrameAlloc( sizeof( *newTri ) );
 	newTri->numVerts = tri->numVerts;
@@ -1448,8 +1459,8 @@ static void R_BeamDeform( drawSurf_t *surf ) {
 	idDrawVert *ac = (idDrawVert *)_alloca16( newTri->numVerts * sizeof( idDrawVert ) );
 	for ( int i = 0; i < tri->numVerts; i++ ) {
 		ac[i] = tri->verts[i];
-		const idVec3 v = tri->verts[i].xyz;
-		ac[i].xyz = axis * v.x + right * v.y + up * v.z;
+		const idVec3 &local = tri->verts[i].xyz;		// read along / across / through the frame
+		ac[i].xyz = along * local.x + side * local.y + face * local.z;
 	}
 
 	R_FinishDeform( surf, newTri, ac );

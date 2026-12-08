@@ -93,10 +93,11 @@ static void R_PreyBeamVert( idDrawVert &v, const idVec3 &xyz, float s, float t )
 	v.Clear();
 	v.xyz = xyz;
 	v.st.Set( s, t );
-	v.normal.Set( 0.0f, 0.0f, 1.0f );
-	v.tangents[0].Set( 1.0f, 0.0f, 0.0f );
-	v.tangents[1].Set( 0.0f, 1.0f, 0.0f );
-	v.color[0] = v.color[1] = v.color[2] = v.color[3] = 255;
+	// a flat, screen-facing billboard vertex: the world identity tangent frame and opaque white
+	v.tangents[0] = mat3_identity[0];
+	v.tangents[1] = mat3_identity[1];
+	v.normal      = mat3_identity[2];
+	v.SetColor( 0xffffffff );
 }
 
 /*

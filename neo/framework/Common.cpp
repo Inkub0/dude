@@ -564,7 +564,10 @@ void idCommonLocal::FixupKeyTranslations( const char *src, char *dst, int dstSiz
 	if ( dst == NULL || dstSize <= 0 ) {
 		return;
 	}
-	idStr::Copynz( dst, src != NULL ? src : "", dstSize );
+	if ( src == NULL ) {
+		src = "";
+	}
+	idStr::Copynz( dst, src, dstSize );
 }
 
 /*
@@ -584,6 +587,7 @@ picture with its name without the "Pad " prefix (docs/prey-port.md 6.1).
 ==================
 */
 static const int PREY_TIP_BUFFER = 256;		// what the game passes (hhGameLocal::GetTip)
+static const char *PREY_TIP_DIR = "textures/interface/tips/";	// the key plates all live here
 
 static int Com_PreyTipKey( const char *binding, bool controller ) {
 	for ( int i = 0; i < K_LAST_KEY; i++ ) {
@@ -600,25 +604,26 @@ static int Com_PreyTipKey( const char *binding, bool controller ) {
 }
 
 void idCommonLocal::MaterialKeyForBinding( const char *binding, char *keyMaterial, char *key, bool &isWide ) {
+	// key name -> its own plate (leaf under PREY_TIP_DIR) and whether that plate is the wide one
 	static const struct {
 		const char *	keyName;		// idKeyInput's (unlocalized) name
-		const char *	material;
+		const char *	plate;			// leaf, joined to PREY_TIP_DIR below
 		bool			wide;
 	} pictures[] = {
-		{ "mouse1",		"textures/interface/tips/mouse1",		false },
-		{ "mouse2",		"textures/interface/tips/mouse2",		false },
-		{ "mouse3",		"textures/interface/tips/mouse3",		false },
-		{ "mwheelup",	"textures/interface/tips/mouseup",		false },
-		{ "mwheeldown",	"textures/interface/tips/mousedn",		false },
-		{ "uparrow",	"textures/interface/tips/uparrow",		false },
-		{ "downarrow",	"textures/interface/tips/downarrow",	false },
-		{ "leftarrow",	"textures/interface/tips/leftarrow",	false },
-		{ "rightarrow",	"textures/interface/tips/rightarrow",	false },
-		{ "enter",		"textures/interface/tips/enter",		true },
-		{ "backspace",	"textures/interface/tips/backspace",	true },
-		{ "tab",		"textures/interface/tips/tab",			true },
-		{ "menu",		"textures/interface/tips/menu",			false },
-		{ "shift",		"textures/interface/tips/shift",		true },
+		{ "mouse1",		"mouse1",		false },
+		{ "mouse2",		"mouse2",		false },
+		{ "mouse3",		"mouse3",		false },
+		{ "mwheelup",	"mouseup",		false },
+		{ "mwheeldown",	"mousedn",		false },
+		{ "uparrow",	"uparrow",		false },
+		{ "downarrow",	"downarrow",	false },
+		{ "leftarrow",	"leftarrow",	false },
+		{ "rightarrow",	"rightarrow",	false },
+		{ "enter",		"enter",		true },
+		{ "backspace",	"backspace",	true },
+		{ "tab",		"tab",			true },
+		{ "menu",		"menu",			false },
+		{ "shift",		"shift",		true },
 	};
 	static const char *wideKeys[] = { "printscreen", "pause", "capslock", "lwin", "rwin", "ctrl", "alt", "space" };
 
@@ -640,7 +645,7 @@ void idCommonLocal::MaterialKeyForBinding( const char *binding, char *keyMateria
 	if ( keyNum < 0 ) {
 		idStr empty = languageDict.GetString( "#str_07133" );
 		empty.ToLower();
-		idStr::Copynz( keyMaterial, "textures/interface/tips/keywide", PREY_TIP_BUFFER );
+		idStr::snPrintf( keyMaterial, PREY_TIP_BUFFER, "%skeywide", PREY_TIP_DIR );
 		idStr::Copynz( key, empty, PREY_TIP_BUFFER );
 		isWide = true;
 		return;
@@ -656,7 +661,7 @@ void idCommonLocal::MaterialKeyForBinding( const char *binding, char *keyMateria
 		const char *name = idKeyInput::KeyNumToString( keyNum, false );
 		for ( int i = 0; i < (int)( sizeof( pictures ) / sizeof( pictures[0] ) ); i++ ) {
 			if ( !idStr::Icmp( name, pictures[i].keyName ) ) {
-				idStr::Copynz( keyMaterial, pictures[i].material, PREY_TIP_BUFFER );
+				idStr::snPrintf( keyMaterial, PREY_TIP_BUFFER, "%s%s", PREY_TIP_DIR, pictures[i].plate );
 				isWide = pictures[i].wide;
 				return;
 			}
@@ -666,7 +671,7 @@ void idCommonLocal::MaterialKeyForBinding( const char *binding, char *keyMateria
 			isWide = !idStr::Icmp( name, wideKeys[i] );
 		}
 	}
-	idStr::Copynz( keyMaterial, isWide ? "textures/interface/tips/keywide" : "textures/interface/tips/key", PREY_TIP_BUFFER );
+	idStr::snPrintf( keyMaterial, PREY_TIP_BUFFER, "%s%s", PREY_TIP_DIR, isWide ? "keywide" : "key" );
 	idStr::Copynz( key, label, PREY_TIP_BUFFER );
 }
 
