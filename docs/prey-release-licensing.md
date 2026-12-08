@@ -47,14 +47,43 @@ tools/quake4/q4base_licence_audit.py --so build/prey.so \
 
 ## Measured: the GPL code inside prey.so
 
-**Not yet run for the 0.9.11 early build.** Run `q4base_licence_audit.py` as above on the release
-`prey.so` (release builds carry `-g`) and record the id-sdk / id-gpl / own / third split here, as
-the Quake 4 page does. The same readings to expect: most is id's GPL code whose text is also in
-the Prey SDK idlib (held under the EULA too); a smaller id-gpl remainder (mostly the GCC SIMD
-paths); the DUDE author's interface/idlib layer (covered by the section 7 permission); and the
-dhewm3 64-bit fixes the game repo applied, which should reduce to one-line `intptr_t` widenings
-once rewritten from what each fix does (see the Quake 4 page's "dhewm3 fixes rewritten" section —
-the Prey game repo applied the same family of fixes and the same rewrite applies).
+**Run 2026-12-08** on a `-g` `prey.so` (DUDE Debug build flags; the GPL-class split is a function of
+which source files contribute code, so it is identical for the shipped release build). 110 DUDE
+files produce code in `prey.so`; 13519 substantive code lines (+1747 trivial):
+
+| Class | Lines | Share | Meaning |
+| --- | --- | --- | --- |
+| id-sdk | 12003 | 88.8 % | id's code whose text is also in the Prey SDK idlib — held under the EULA too, so no conflict |
+| id-gpl | 522 | 3.9 % | id's GPL-only code not in the SDK; mostly the GCC SIMD paths (`Simd_SSE.cpp` 177, `Curve.h` 144, `Simd_SSE2.cpp` 62, `CVarSystem.h` 46, `AASFile.h` 21, …) |
+| own | 899 | 6.6 % | the DUDE author's interface/idlib layer, covered by the section 7 permission (`COPYING-PREY-EXCEPTION.txt`) |
+| third | 95 | 0.7 % | dhewm3 contributors' fixes, in DUDE's own GPL idlib (`Heap.cpp`, `Parser.cpp`, `Timer.h`, `BitMsg.h`, …) — legitimately GPL third-party inside the GPL idlib, no action |
+
+This matches the Quake 4 reading: the bulk is id code the SDK idlib also carries, a small id-gpl SIMD
+remainder (the open question below — droppable by using only the generic SIMD processor), the DUDE
+author's own layer under the exception, and dhewm3's x86_64/warning fixes as GPL third-party in the
+GPL idlib.
+
+**dhewm3 in the game repo — read and cleared (the gate of record).** The game library is under the
+Prey SDK EULA, so any dhewm3 GPL code it carries must be DUDE's own re-expression, not copied text
+(a mechanical one-line `intptr_t` widening has only one correct form and is exempt). The audit lists
+the six `dude-prey` commits whose message names dhewm3 (`git log --grep=dhewm3`); all six were read
+on 2026-12-08:
+
+- `e1b6537` (+777/−734, "64-bit event and script system"): the dhewm3-derived content is the
+  mechanical x86_64 widenings — the event-arg store `int data[]` → `intptr_t data[]`,
+  `sizeof(int/float/idVec3)` → `sizeof(intptr_t)` / the `E_EVENT_SIZEOF_VEC` alignment macro, the
+  doubled script stack — each with one correct form. The large remainder is DUDE's own "standard
+  C++" (const-correctness on reference params across ~35 Prey files, documented retail-quirk
+  reconstruction), not dhewm3 text.
+- `4c1103c`, `10a3254`: large DUDE interface/HH-idlib-layer commits that mention dhewm3 only for one
+  mechanical fix each (`idScriptVariable::LinkTo` reporting through `gameError`; `idQueue`'s offset
+  via `offsetof` instead of a pointer-to-int cast).
+- `c3373e5`, `c9d0a49`, `27d8a98`: small — event-slot save/restore sizes (`sizeof(intptr_t)` widenings
+  with DUDE comments), a script-compiler `initType` local (DUDE's own, consulting dhewm3's behaviour),
+  and the `delete` → `delete[]` correctness match.
+
+Verdict: nothing in the game repo copies dhewm3's expression; its dhewm3 debt is mechanical widenings
+and one-correct-form fixes, with the substance DUDE's own. No rewrite required for the 0.9.11 debut.
 
 ## Release rules for Prey (same as Quake 4)
 
@@ -101,7 +130,10 @@ the Prey game repo applied the same family of fixes and the same rewrite applies
   beam vertex fill), and the remaining residual (shared Doom 3 ancestry, forced game data, forced
   vtable declarations, forced parser/plumbing idioms) is accepted as documented — the gate's
   non-zero exit is expected and explained, not a blocker.
-- Run `q4base_licence_audit.py` on the release `prey.so` and fill the "Measured" section; rewrite
-  any dhewm3-credited game-repo code that is not a one-line widening, as the Quake 4 path did.
-- Push `dude-prey` to `github.com/Inkub0/dude-prey` and tag it `v<ver>` (user action).
-- Build `prey.so` / `prey.dll` for release and run `package-prey.sh` for both platforms.
+- ~~Run `q4base_licence_audit.py` on the release `prey.so` and fill the "Measured" section; rewrite
+  any dhewm3-credited game-repo code that is not a one-line widening.~~ **Done 2026-12-08** (see
+  "Measured" above): the split is id-sdk 88.8 % / id-gpl 3.9 % / own 6.6 % / third 0.7 %, and the six
+  game-repo dhewm3-mentioning commits were read and cleared — the dhewm3 debt is mechanical widenings
+  and one-correct-form fixes, the substance DUDE's own, so no rewrite was required.
+- Build `prey.so` / `prey.dll` for release and tag `dude` + `dude-prey` `v<ver>` (user action), then
+  run `package-prey.sh` for both platforms (needs `PREYDIR` for the no-retail-data check).
