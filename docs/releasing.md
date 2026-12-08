@@ -70,7 +70,7 @@ Staging layout (`dist/release-X.Y/`), one folder per platform, then zip/tar it:
 | `base/tess/doom3.cfg`, `d3xp/tess/roe.cfg`, `d3le/tess/lostmission.cfg` — the tessellation hard list (docs/tessellation.md "Hard list"; without it nothing tessellates), **loose**; take them from git | ✓ | ✓ |
 | `base/emissive/game/*.cfg` — the authored per-map emissive-lights setups behind Graphics > Lights & Atmosphere > Emissive Lights (mars_city1 since 0.9.10; admin, alphalabs1-4, enpro, mars_city2, mc_underground since 0.9.11), **loose**; take them from git, never any `.cfg.recovery` | ✓ | ✓ |
 | `base/def/*.def`, `d3xp/def/*.def`, `d3le/def/*.def` — the `g_extraLights` def overrides (since 0.9.7), **loose** (see below) | ✓ | ✓ |
-| `COPYING.txt`, `COPYING-QUAKE4-EXCEPTION.txt`, `README.md` | ✓ | ✓ |
+| `COPYING.txt`, `COPYING-QUAKE4-EXCEPTION.txt`, `COPYING-PREY-EXCEPTION.txt` (since 0.9.11), `README.md` | ✓ | ✓ |
 
 Shaders (GLSL + SPIR-V) are **embedded in the binary** since 0.9.1
 (`shaders/embed_shaders.py`, loaders fall back VFS → dev tree → embedded) — no
@@ -219,6 +219,57 @@ tools/quake4/q4base_licence_audit.py --so build/q4base.so --sdk <pristine SDK so
   They hold DUDE's numbers and choices keyed by material names, no game data.
   Optional Quake 4 PBR sidecar packs follow the baked-AO rule: published on Inkub0/dude-q4 only.
 
+### Prey game library — its own archive (since 0.9.11, EARLY BUILD)
+
+The Prey (2006) game library is built from Human Head Studios' Prey SDK and is under that SDK's
+End User License Agreement, **not** the GPL (non-commercial, Prey-only, pass on free of charge with
+the EULA attached). So, exactly like Quake 4, it never goes in the GPLv3 platform archives above —
+it gets its own archive per platform, from the separate `dude-prey` repository
+(`github.com/Inkub0/dude-prey`). The engine's permission to link against it is
+`COPYING-PREY-EXCEPTION.txt` (shipped in every platform archive, like the Quake 4 one).
+
+The engine itself already runs Prey via the `prey` title profile (`com_title prey`); it is on
+`master` from phase P5. What the archive adds is the game library `prey.so` / `prey.dll` built from
+the SDK game code.
+
+```
+# both repositories committed and tagged vX.Y, then the library from those commits; prey.so is
+# built by build-linux-release.sh in its sandbox (same glibc floor as dude) when ~/dude-prey-game
+# exists, and by build-preygame.sh directly; Windows with MinGW, like dude.exe
+./build-linux-release.sh
+tools/prey/build-preygame.sh                         # Linux prey.so from ~/dude-prey-game
+DUDE_BUILD=build-win tools/prey/build-preygame.sh    # Windows prey.dll (MinGW)
+# provenance + GPL audit for the notes (title-agnostic Q4 tools, run with Prey arguments -
+# invocations in docs/prey-release-licensing.md), then package each platform:
+PREYDIR="/path/to/Prey" tools/prey/package-prey.sh X.Y linux-x86_64 build-linux-release/prey.so
+PREYDIR="/path/to/Prey" tools/prey/package-prey.sh X.Y win64 build-win/prey.dll
+# -> dist/release-X.Y/dude-prey-X.Y-linux-x86_64.tar.gz, dude-prey-X.Y-win64.zip
+```
+
+- Rules and reasons: [prey-release-licensing.md](prey-release-licensing.md). `package-prey.sh`
+  runs the no-retail-data gate (`tools/quake4/check_no_retail_data.py`, title-agnostic) on the Prey
+  archive itself and refuses an uncommitted build, a changed EULA file or removed SDK copyright
+  notices — same guarantees as `package-q4.sh`.
+- The Prey part of the notes and the dude-prey release page carry **no donation link**.
+- Name Prey only as what DUDE runs ("runs Prey — not included"); no Prey logo or art.
+- Never attach baked AO, env probes, emissive tables or other data generated from Prey maps.
+- Unlike Quake 4, the Prey archive carries **no** DUDE data cfg: the Prey PBR sidecar pack,
+  baked AO and wide-loading pictures (`z_prey_wide_loading.pk4`) are optional packs published on
+  `Inkub0/dude-prey` only (`--latest=false`), never in the repo or the platform archives, and are
+  the user's call to publish.
+
+**Early-build status (0.9.11).** Prey is shipped as a labelled early/preview build to gather
+bug reports from early adopters: the roadhouse opening level plays end to end, and saves/loads,
+deathwalk, spirit visibility, game portals, sound, lip-sync and the glow overlay are all working;
+the rest of the campaign (phase P6) is not yet validated level by level, and shader-detail stages
+(P9) are deferred. The release notes MUST say plainly that Prey is an early build, roadhouse is the
+validated slice, and feedback/bug reports are wanted.
+
+**Still to do before the first Prey archive (user actions + the two audits):** push the `dude-prey`
+repo to `github.com/Inkub0/dude-prey` and tag both repositories `vX.Y`; build `prey.so`/`prey.dll`
+for release; run the provenance check and the GPL-class audit and fold their results into the notes
+and `docs/prey-release-licensing.md`'s "Measured" section. See that doc's "Still to do" list.
+
 ## 4. Release notes + publish (user action, never the agent)
 
 Notes template: `dist/release-0.9/notes.md` (highlights, bring-your-own-game-data —
@@ -249,3 +300,7 @@ names, `data-latest` version and date, the MB figures) when a release goes out, 
 
 Quake 4 (since 0.9.8): tag `vX.Y` in the dude-q4 repository too, push it, and attach the
 `dude-q4-X.Y-*` archives to the DUDE release (or a dude-q4 release) — the same user action.
+
+Prey (since 0.9.11): tag `vX.Y` in the dude-prey repository too, push it, and attach the
+`dude-prey-X.Y-*` archives to the DUDE release (or a dude-prey release) — the same user action.
+Prey ships as an **early build** (see the Prey game-library section in step 3).

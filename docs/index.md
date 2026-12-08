@@ -56,7 +56,7 @@
 ## Ports
 
 - `quake4-port.md` / `quake4-bse.md` / `quake4-dhewm3-audit.md` / `quake4-gpl-section7-permission.md` / `quake4-release-licensing.md` — Quake 4 port
-- `prey-port.md` — Prey port
+- `prey-port.md` / `prey-release-licensing.md` — Prey port
 
 ## Releasing / publishing
 
