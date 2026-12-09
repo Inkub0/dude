@@ -205,6 +205,7 @@ th { font-family: var(--head); color: var(--fire-1); background: var(--panel); }
 .tag.req { background: var(--fire-3); color: #1a0b03; }
 .tag.opt { background: #2c3a2a; color: var(--ok); }
 .tag.q4 { background: #3a2a1a; color: var(--fire-1); }
+.tag.prey { background: #16302e; color: #7fd6c4; }
 
 /* ---------- gallery ---------- */
 .gallery { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); }

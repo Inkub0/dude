@@ -51,7 +51,7 @@
   <h2>Before you start</h2>
   <h3>You need</h3>
   <ul>
-    <li><strong>Your own copy of the game</strong>: DOOM 3 (with or without Resurrection of Evil) and/or Quake 4, from Steam, GOG or the original discs. DUDE contains no game files.</li>
+    <li><strong>Your own copy of the game</strong>: DOOM 3 (with or without Resurrection of Evil), Quake 4 and/or Prey (2006), from Steam, GOG or the original discs. DUDE contains no game files.</li>
     <li><strong>A 64-bit Windows 10/11 or Linux PC</strong> (or a Steam Deck), with a graphics card that supports OpenGL 3.3. For the Vulkan renderer and ray tracing, see the <a href="faq.html#hardware">hardware FAQ</a>.</li>
     <li><strong>Up-to-date graphics drivers.</strong> This fixes most problems before they happen.</li>
   </ul>
@@ -68,6 +68,7 @@
       <tr><td>DOOM 3</td><td>a folder named <code>base</code> with files named <code>pak000.pk4</code> up to <code>pak008.pk4</code> inside it</td></tr>
       <tr><td>Resurrection of Evil</td><td>the same folder as DOOM 3, which also has a <code>d3xp</code> folder (with <code>pak000.pk4</code> and <code>pak001.pk4</code>)</td></tr>
       <tr><td>Quake 4</td><td>a folder named <code>q4base</code> and the file <code>Quake4.exe</code></td></tr>
+      <tr><td>Prey (2006)</td><td>a folder named <code>base</code> and the file <code>prey.exe</code> (keep it in its own folder, apart from DOOM 3, see below)</td></tr>
     </table>
   </div>
   <p class="muted">If the <code>base</code> folder holds files ending in <code>.resources</code> instead of <code>.pk4</code>, that is the BFG or Bethesda.net version. Look for the other DOOM 3 entry.</p>
@@ -82,6 +83,7 @@
     <a href="#linux">🐧 Steam on Linux</a>
     <a href="#steamos">🎮 SteamOS / Steam Deck</a>
     <a href="#quake4">⚡ Quake 4</a>
+    <a href="#prey">🛸 Prey</a>
     <a href="#lostmission">🛰️ The Lost Mission</a>
     <a href="#mods">🧩 Other mods</a>
   </div>
@@ -222,6 +224,38 @@
   <p class="muted">Forgot the add-on? DUDE tells you which file is missing and has a button that opens the download page. Multiplayer is not supported yet.</p>
 </div>
 
+<!-- ===================== PREY ===================== -->
+<div class="scenario" id="prey">
+  <h3>Prey (2006) <span class="tag prey">Early build</span></h3>
+  <p>Same idea, two downloads: DUDE itself, and the small <strong>Prey add-on</strong> (the Prey game code, which comes under Human Head's own licence and is distributed separately). Both go into your Prey folder. Prey support is an <strong>early preview</strong> in 0.9.11: the opening plays end to end, but the rest of the campaign is not checked level by level yet, so expect bugs. Please report them on <a href="https://github.com/Inkub0/dude/issues">GitHub</a>.</p>
+  <ol class="steps">
+    <li><strong>Install Prey (2006)</strong> from Steam, GOG or the disc. This is the original 2006 Prey, not the unrelated 2017 game of the same name. On Linux, turn on Steam Play first as described in <a href="#linux">Steam on Linux</a>.</li>
+    <li><strong>Open the Prey folder</strong> (Steam: right-click <strong>Prey</strong> &gt; <strong>Manage</strong> &gt; <strong>Browse local files</strong>). It contains <code>base</code> and <code>prey.exe</code>.</li>
+    <li><strong>Download both files for your system</strong> and extract them:
+      <ul>
+        <li>Windows: <a data-asset="dude-VER-win64.zip" href="https://github.com/Inkub0/dude/releases/download/v0.9.11/dude-0.9.11-win64.zip" data-asset-text>dude-0.9.11-win64.zip</a> + <a data-asset="dude-prey-VER-win64.zip" href="https://github.com/Inkub0/dude/releases/download/v0.9.11/dude-prey-0.9.11-win64.zip" data-asset-text>dude-prey-0.9.11-win64.zip</a></li>
+        <li>Linux / SteamOS: <a data-asset="dude-VER-linux-x86_64.tar.gz" href="https://github.com/Inkub0/dude/releases/download/v0.9.11/dude-0.9.11-linux-x86_64.tar.gz" data-asset-text>dude-0.9.11-linux-x86_64.tar.gz</a> + <a data-asset="dude-prey-VER-linux-x86_64.tar.gz" href="https://github.com/Inkub0/dude/releases/download/v0.9.11/dude-prey-0.9.11-linux-x86_64.tar.gz" data-asset-text>dude-prey-0.9.11-linux-x86_64.tar.gz</a></li>
+      </ul>
+    </li>
+    <li><strong>Copy the contents of both extracted folders</strong> into the Prey folder, so that <code>dude.exe</code> (or <code>dude</code>) sits right next to <code>prey.exe</code>, not in a subfolder.</li>
+    <li><strong>Make Steam's Play button start DUDE</strong>, exactly as for DOOM 3 but with the Prey folder: right-click <strong>Prey</strong> &gt; <strong>Properties</strong> &gt; <strong>General</strong> &gt; <strong>Launch Options</strong>.
+      <ul>
+        <li>Windows: paste the address of your Prey folder (from step 2) here and use the line under the box:
+          <div class="lo-builder" data-exe="dude.exe">
+        <label for="lo-prey">Your Prey folder:</label>
+        <input id="lo-prey" type="text" spellcheck="false" autocomplete="off" placeholder="C:\Program Files (x86)\Steam\steamapps\common\Prey">
+        <code class="cmdline">"C:\Program Files (x86)\Steam\steamapps\common\Prey\dude.exe" %command%</code>
+      </div></li>
+        <li>Linux / SteamOS: <code class="cmdline">env -u LD_LIBRARY_PATH ./dude # %command%</code></li>
+      </ul></li>
+    <li><strong>Play:</strong> press <strong>Play</strong> on Prey in Steam, or start <code>dude.exe</code> / <code>dude</code> from the Prey folder. DUDE sees <code>prey.exe</code> and runs Prey.</li>
+  </ol>
+  <div class="warn">
+    <p><strong>Never copy Prey's files into DOOM 3's folder</strong> (or the other way round). Prey and DOOM 3 both use a <code>base</code> folder with the same file names, so mixing them would overwrite each other's files. Keep one copy of DUDE in each game's own folder instead; DUDE stops with a message if it finds more than one game in one place.</p>
+  </div>
+  <p class="muted">Forgot the add-on? DUDE tells you which file is missing and has a button that opens the download page.</p>
+</div>
+
 <!-- ===================== LOST MISSION ===================== -->
 <div class="scenario" id="lostmission">
   <h3>The Lost Mission</h3>
@@ -278,7 +312,7 @@
 <footer>
   <div class="inner">
     <p>DUDE is free software under the GNU GPLv3, a fork of <a href="https://github.com/dhewm/dhewm3">dhewm3</a>, itself based on id Software's DOOM 3 GPL source release. No game data is included: bring your own copy of the game.</p>
-    <p>DOOM, Quake and Quake 4 are trademarks of their owners (id Software / ZeniMax Media). DUDE is an independent, non-commercial project, not affiliated with, endorsed or sponsored by id Software, ZeniMax Media, Microsoft, Raven Software or Activision.</p>
+    <p>DOOM, Quake, Quake 4 and Prey are trademarks of their respective owners (id Software / ZeniMax Media / Bethesda Softworks). DUDE is an independent, non-commercial project, not affiliated with, endorsed or sponsored by id Software, ZeniMax Media, Microsoft, Bethesda Softworks, Raven Software, Human Head Studios, 3D Realms or Activision.</p>
   </div>
 </footer>
 
