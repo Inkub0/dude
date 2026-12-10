@@ -185,6 +185,14 @@ UBO_BINDING(0) uniform RenderParams {
 	                             // 3 shadow mode colour). w = skin penumbra scattering on a skin / flesh
 	                             // interaction draw (r_skinShadowScatter * 3, 0 = off).
 	                             // Appended LAST.
+	vec4 u_crtParms;             // DUDE CRT monitor post (r_postCrt): x = mode (0 off / 1 aperture grille /
+	                             // 2 shadow mask / 3 slot mask), y = scanline strength, z = mask strength,
+	                             // w = scanline period in physical display pixels (whole number, grid-locked).
+	                             // 0 = off. Appended LAST.
+	vec4 u_crtParms2;            // DUDE CRT extras: x = barrel curvature (0 = flat), y = vignette strength,
+	                             // z = brightness boost (1 = none), w = mask sharpness. Appended LAST.
+	vec4 u_crtParms3;            // DUDE CRT horizontal beam bleed: x = glow strength (0 = off), y = glow width
+	                             // in display pixels (tap spacing). zw spare. Appended LAST.
 };
 
 // DUDE light-aware AO (r_aoLightAware, docs/ssao-gtao.md "Light-aware AO"): how far a light direction L lies inside the

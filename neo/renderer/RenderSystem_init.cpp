@@ -297,6 +297,21 @@ idCVar r_postFilmGrain( "r_postFilmGrain", "0.05", CVAR_RENDERER | CVAR_ARCHIVE 
 idCVar r_postFilmGrainSize( "r_postFilmGrainSize", "1.5", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "film grain cell size in pixels (1 = per-pixel, 1.5-2 = coarser filmic clumps)", 1.0f, 4.0f );
 idCVar r_postChromaticAberration( "r_postChromaticAberration", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "chromatic aberration strength (0 = off, ~0.1..0.35, max 0.5); off by default — opt-in taste effect", 0.0f, 0.5f );
 
+// DUDE CRT monitor post (r_postCrt, docs/crt-post.md): a clean-room aperture-grille / shadow-mask /
+// slot-mask + scanline simulation of a 1990s colour CRT, applied as the outermost display transform
+// over the finished frame (scene + HUD). opengl3/Vulkan only; off by default (opt-in taste effect),
+// off = bit-identical. Pairs with a low internal resolution for a period-accurate look.
+idCVar r_postCrt( "r_postCrt", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "CRT monitor post-process: 0 = off, 1 = aperture grille (Trinitron/PVM), 2 = shadow mask, 3 = slot mask. Full-frame over scene + HUD; off = bit-identical", 0, 3 );
+idCVar r_postCrtScanline( "r_postCrtScanline", "0.5", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "CRT scanline darkening (needs r_postCrt): 0 = none, 1 = full", 0.0f, 1.0f );
+idCVar r_postCrtMask( "r_postCrtMask", "0.4", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "CRT phosphor-mask strength (needs r_postCrt): 0 = none, 1 = full", 0.0f, 1.0f );
+idCVar r_postCrtScanlinePixels( "r_postCrtScanlinePixels", "4", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "CRT scanline spacing as a whole number of PHYSICAL display pixels (needs r_postCrt): the beam period is snapped to this many pixels so scanlines land exactly on the panel grid (no beating/bleeding). 2-3 = dense, 4-6 = chunky; at 1440p 4 ~= 360 lines", 1.0f, 64.0f );
+idCVar r_postCrtCurvature( "r_postCrtCurvature", "0.01", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "CRT barrel curvature (needs r_postCrt): 0 = flat glass, ~0.05..0.2 = tube bulge (black bezel at the edges)", 0.0f, 0.5f );
+idCVar r_postCrtVignette( "r_postCrtVignette", "0.2", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "CRT corner vignette (needs r_postCrt): 0 = off", 0.0f, 1.0f );
+idCVar r_postCrtBrightness( "r_postCrtBrightness", "1.33", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "CRT brightness boost to counter mask/scanline darkening (needs r_postCrt): 1 = none", 0.5f, 3.0f );
+idCVar r_postCrtMaskSharp( "r_postCrtMaskSharp", "0.3", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "CRT aperture-grille stripe sharpness (needs r_postCrt): 0 = soft, 1 = crisp", 0.0f, 1.0f );
+idCVar r_postCrtGlow( "r_postCrtGlow", "0.25", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "CRT horizontal beam bleed (needs r_postCrt): bright colours smear sideways into their neighbours like a real electron beam's finite bandwidth. 0 = off. On Vulkan the smear is in HDR before the tonemap (highlights bloom then roll off)", 0.0f, 1.0f );
+idCVar r_postCrtGlowWidth( "r_postCrtGlowWidth", "2.5", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "CRT beam-bleed width (needs r_postCrt + r_postCrtGlow): horizontal tap spacing in display pixels; wider = the smear reaches further", 0.5f, 6.0f );
+
 // DUDE post-resolve antialiasing over the finished 3D view (before 2D/GUI, HUD
 // unaffected). Separate from the hardware MSAA in r_multiSamples. GL3/Vulkan only.
 // 1 = FXAA: one cheap pass; its subpixel low-pass (r_fxaaStrength) also damps the

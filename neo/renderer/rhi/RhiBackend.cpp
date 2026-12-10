@@ -78,6 +78,17 @@ RHI *GetRHI() {
 extern idCVar r_postFilmGrain;
 extern idCVar r_postFilmGrainSize;
 extern idCVar r_postChromaticAberration;
+// DUDE CRT monitor post (r_postCrt): folded into the resolve on VK, a standalone swap pass on GL
+extern idCVar r_postCrt;
+extern idCVar r_postCrtScanline;
+extern idCVar r_postCrtMask;
+extern idCVar r_postCrtScanlinePixels;
+extern idCVar r_postCrtCurvature;
+extern idCVar r_postCrtVignette;
+extern idCVar r_postCrtBrightness;
+extern idCVar r_postCrtMaskSharp;
+extern idCVar r_postCrtGlow;
+extern idCVar r_postCrtGlowWidth;
 extern idCVar r_rhiAA;
 extern idCVar r_fxaaStrength;
 extern idCVar r_hdrTonemap;
@@ -661,6 +672,38 @@ static bool RB_RHI_DisplayTransformBypassed() {
 	return r_pbrDebugView.GetInteger() > 0 && R_BackendSupportsEnhancements();
 }
 
+/*
+=============
+RB_RHI_FillCrtParms
+
+Fill a RenderParams' crtParms/crtParms2 from the r_postCrt* cvars. Shared by the
+Vulkan resolve fold (RB_RHI_HdrResolve) and the GL standalone pass (RB_RHI_CrtPass).
+Returns false (leaving the slots untouched) when CRT is off, so the effect off is
+bit-identical. See crt.glsl for what each slot means.
+=============
+*/
+static bool RB_RHI_FillCrtParms( rhi::RenderParams &parms ) {
+	const int mode = r_postCrt.GetInteger();
+	if ( mode <= 0 ) {
+		return false;
+	}
+	parms.crtParms[0] = (float)mode;
+	parms.crtParms[1] = r_postCrtScanline.GetFloat();
+	parms.crtParms[2] = r_postCrtMask.GetFloat();
+	// scanline spacing in PHYSICAL display pixels, snapped to a whole pixel so the beam
+	// period lands exactly on the panel grid — no beating / bleeding (gl_FragCoord is
+	// display pixels at the resolve/swap). < 1 would disable scanlines in the shader.
+	float scanlinePx = (float)idMath::Ftoi( r_postCrtScanlinePixels.GetFloat() + 0.5f );
+	parms.crtParms[3] = scanlinePx < 1.0f ? 1.0f : scanlinePx;
+	parms.crtParms2[0] = r_postCrtCurvature.GetFloat();
+	parms.crtParms2[1] = r_postCrtVignette.GetFloat();
+	parms.crtParms2[2] = r_postCrtBrightness.GetFloat();
+	parms.crtParms2[3] = r_postCrtMaskSharp.GetFloat();
+	parms.crtParms3[0] = r_postCrtGlow.GetFloat();
+	parms.crtParms3[1] = r_postCrtGlowWidth.GetFloat();
+	return true;
+}
+
 static void RB_RHI_GammaBrightness( rhi::RHI *r ) {
 	if ( !r_gammaInShader.GetBool() ) {
 		return;		// hardware-gamma path (GLimp_SetGamma) handles it
@@ -708,6 +751,90 @@ static void RB_RHI_GammaBrightness( rhi::RHI *r ) {
 
 	// fullscreen NDC quad (identity mvp), st 0..1 with GL bottom-left origin
 	// matching the framebuffer copy
+	rhi::BufferHandle vb, ib, ub;
+	int vertOfs, idxOfs;
+	RB_RHI_AllocFullscreenQuad( r, &vb, &vertOfs, &ib, &idxOfs );
+	int uniOfs = r->AllocUniforms( &parms, sizeof( parms ), &ub );
+
+	// the last view left its own viewport/scissor; cover the whole framebuffer
+	r->SetViewport( 0, 0, w, h );
+	r->SetScissor( 0, 0, w, h );
+	backEnd.currentScissor.x1 = 0;
+	backEnd.currentScissor.y1 = 0;
+	backEnd.currentScissor.x2 = w - 1;
+	backEnd.currentScissor.y2 = h - 1;
+
+	rhi::gl3ActiveTexture( GL_TEXTURE0 );
+	backEnd.glState.currenttmu = 0;
+	globalImages->currentRenderImage->Bind();
+
+	rhi::PipelineDesc pd;
+	pd.stateBits = GLS_DEPTHFUNC_ALWAYS | GLS_DEPTHMASK;
+	pd.shader = prog;
+	pd.vertexLayout = rhi::VL_DRAWVERT;
+	pd.cullType = CT_TWO_SIDED;
+	r->BindPipeline( pd );
+
+	rhi::DrawArgs da;
+	memset( &da, 0, sizeof( da ) );
+	da.vertexBuffer = vb;
+	da.vertexOffset = vertOfs;
+	da.indexBuffer = ib;
+	da.firstIndex = idxOfs / (int)sizeof( glIndex_t );
+	da.indexCount = 6;
+	da.uniformBuffer = ub;
+	da.uniformOffset = uniOfs;
+	da.uniformSize = sizeof( parms );
+	r->Draw( da );
+
+	backEnd.pc.c_drawElements++;
+}
+
+/*
+=============
+RB_RHI_CrtPass
+
+DUDE CRT monitor post (r_postCrt): the outermost display transform over the finished
+frame (3D + 2D/GUI/console), a clean-room aperture-grille / shadow-mask / slot-mask +
+scanline simulation (shaders/crt.*). GL ONLY — like RB_RHI_GammaBrightness it snapshots
+the backbuffer and redraws it, which the GL backend can do in place. On Vulkan the scene
+image isn't sampleable in place, so the same effect is folded into RB_RHI_HdrResolve's
+tail instead. Runs at swap, after gamma and before the capture (so screenshots match).
+mode 0 = exact passthrough: skipped entirely, so off is bit-identical.
+=============
+*/
+static void RB_RHI_CrtPass( rhi::RHI *r ) {
+	if ( r_postCrt.GetInteger() <= 0 ) {
+		return;		// off → exact passthrough, skip the copy+draw entirely
+	}
+	// Vulkan folds CRT into the resolve (RB_RHI_HdrResolve); this standalone pass is GL-only.
+	if ( rhi::GetActiveBackendType() == rhi::BT_VULKAN ) {
+		return;
+	}
+
+	rhi::ShaderHandle prog = r->LoadShader( "crt" );
+	if ( !prog ) {
+		return;
+	}
+
+	int w = glConfig.vidWidth;
+	int h = glConfig.vidHeight;
+
+	// snapshot the finished frame (3D + 2D/GUI/console) into the oversized POT
+	// _currentRender texture, then re-post it onto the framebuffer through the CRT
+	globalImages->currentRenderImage->CopyFramebuffer( 0, 0, w, h, true );
+
+	int potW = globalImages->currentRenderImage->uploadWidth;
+	int potH = globalImages->currentRenderImage->uploadHeight;
+
+	rhi::RenderParams parms;
+	memset( &parms, 0, sizeof( parms ) );
+	RB_RHI_IdentityMvp( parms.mvpMatrix );
+	parms.screenCorrection[0] = potW > 0 ? (float)w / potW : 1.0f;
+	parms.screenCorrection[1] = potH > 0 ? (float)h / potH : 1.0f;
+	RB_RHI_FillCrtParms( parms );
+
+	// fullscreen NDC quad (identity mvp), st 0..1 with GL bottom-left origin
 	rhi::BufferHandle vb, ib, ub;
 	int vertOfs, idxOfs;
 	RB_RHI_AllocFullscreenQuad( r, &vb, &vertOfs, &ib, &idxOfs );
@@ -920,7 +1047,7 @@ static void RB_RHI_HdrBeginFrame( rhi::RHI *r, const emptyCommand_t *cmds ) {
 		&& ( r_gamma.GetFloat() != 1.0f || r_brightness.GetFloat() != 1.0f );
 	const bool ldrPostWanted = vkMode && !wantHdr
 		&& ( r_postFilmGrain.GetFloat() > 0.0f || r_postChromaticAberration.GetFloat() > 0.0f
-		     || gammaWanted || r_rhiAA.GetInteger() > 0 );
+		     || gammaWanted || r_rhiAA.GetInteger() > 0 || r_postCrt.GetInteger() > 0 );
 
 	if ( !wantHdr && !ldrPostWanted ) {
 		return;		// off → the frame stays on the backbuffer exactly as before
@@ -1232,7 +1359,11 @@ static void RB_RHI_HdrResolve( rhi::RHI *r ) {
 	// a second AA over the temporally-resolved image only softens it.
 	// (the AA passes read the scene buffer: not on a frame that ended in the composite - FSR2 ran,
 	// or a crop-view frame under sub-native FSR2 drew there from the start)
-	if ( !rbFsrRanThisFrame && !rbHdrCompositeActive && RB_RHI_HdrResolveSmaaFused( r, w, h ) ) {
+	// CRT post (r_postCrt) folds into the main resolve body below, not the fused SMAA
+	// resolve — skip the fused fast path when CRT is on so the fold runs. Opt-in, so this
+	// only diverges when CRT is active; off = the fused path is taken exactly as before.
+	if ( !rbFsrRanThisFrame && !rbHdrCompositeActive && r_postCrt.GetInteger() <= 0
+	     && RB_RHI_HdrResolveSmaaFused( r, w, h ) ) {
 		return;
 	}
 
@@ -1317,6 +1448,14 @@ static void RB_RHI_HdrResolve( rhi::RHI *r ) {
 		parms.windowCoord[0] = 0.0f;	// no eye adaptation (and none of its low-light grain / desaturation)
 		parms.windowCoord[1] = 0.0f;
 		parms.color[3] = 0.0f;			// no bloom
+	}
+
+	// DUDE CRT monitor post (r_postCrt), Vulkan: folded in here — the scene image can't be
+	// sampled in place for a standalone pass, and the HUD has already composited into the
+	// source buffer, so this is the one full-frame (scene + HUD) point on VK. GL leaves these
+	// zero (RB_RHI_CrtPass runs at swap instead); off = the crtParms stay the memset zero above.
+	if ( rhi::GetActiveBackendType() == rhi::BT_VULKAN && !RB_RHI_DisplayTransformBypassed() ) {
+		RB_RHI_FillCrtParms( parms );
 	}
 
 	// fullscreen NDC quad, st 0..1 (the HDR target is exact screen size, so no NPOT correction)
@@ -4689,6 +4828,10 @@ void RB_RHI_ExecuteBackEndCommands( const emptyCommand_t *cmds ) {
 			// (core has no fixed-function/hardware gamma); before the capture
 			// and the ImGui overlay so screenshots match what's on screen
 			RB_RHI_GammaBrightness( r );
+			// DUDE CRT monitor post (r_postCrt), GL: the outermost pass over the finished
+			// frame (scene + HUD), after gamma and before the capture so screenshots match.
+			// Vulkan folds this into RB_RHI_HdrResolve instead. No-op when r_postCrt is 0.
+			RB_RHI_CrtPass( r );
 			if ( rbCaptureDest ) {
 				// back buffer still holds the finished frame; front-buffer
 				// reads after swap are undefined under compositors

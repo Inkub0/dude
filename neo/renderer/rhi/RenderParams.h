@@ -210,6 +210,20 @@ struct RenderParams {
 								// r_occlusionMapDirect share; above 0 that share fades where this light reaches the occluded
 								// spot (GTAO bent cone, parallax self-shadow). y = 1: baked / sidecar AO on direct light as
 								// micro-shadows (r_aoMicroShadows). Interaction draws + restir_di_apply. zw spare.
+
+	float	crtParms[4];		// DUDE CRT monitor post (r_postCrt, docs/crt-post.md): x = mode (0 off, 1 aperture
+								// grille, 2 shadow mask, 3 slot mask), y = scanline strength (0..1), z = phosphor-mask
+								// strength (0..1), w = scanline period in PHYSICAL display pixels (whole number, so the
+								// beam lands on the pixel grid — no beating/bleeding; r_postCrtScanlinePixels). Outermost
+								// display transform over the finished frame (scene + HUD): folded into the HDR resolve
+								// on Vulkan, a standalone swap-time pass on GL. 0 = off. Appended LAST.
+	float	crtParms2[4];		// DUDE CRT extras: x = barrel curvature (0 = flat glass), y = corner vignette (0..1),
+								// z = brightness boost countering mask/scanline darkening (1 = none), w = aperture
+								// stripe sharpness (0 soft .. 1 crisp). Appended LAST.
+	float	crtParms3[4];		// DUDE CRT horizontal beam bleed: x = glow strength (0 = off; bright colours smear
+								// sideways into neighbours, the brighter the more), y = glow width in display pixels
+								// (tap spacing). On VK the bleed is done in HDR before the tonemap (highlights bloom
+								// then roll off); on GL in display space. zw spare. Appended LAST.
 };
 
 // window depth -> view z for a view, from its projection matrix (column-major GL layout):
@@ -223,8 +237,8 @@ inline void FillDepthParms( RenderParams &p, const float *proj ) {
 	}
 }
 
-// 4 mat4 (256) + 65 vec4 (1040) = 1296 bytes, zero padding
-static_assert( sizeof( RenderParams ) == 1296, "RenderParams must match the std140 layout of renderparms.glsl" );
+// 4 mat4 (256) + 68 vec4 (1088) = 1344 bytes, zero padding
+static_assert( sizeof( RenderParams ) == 1344, "RenderParams must match the std140 layout of renderparms.glsl" );
 
 } // namespace rhi
 
