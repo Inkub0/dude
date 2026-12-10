@@ -12,6 +12,8 @@
 #     q4base/pbr/pbr_materials.cfg     DUDE's PBR material table for Quake 4 (GPLv3 DUDE data, from
 #                                      git HEAD); here, not in DUDE's archive, so only Quake 4
 #                                      players get a q4base/ folder
+#     q4base/tess/quake4.cfg           DUDE's tessellation hard list for Quake 4 (GPLv3 DUDE data,
+#                                      from git HEAD); q4base/-only, same as the PBR table
 #
 # DUDE's own archives stay GPL-only and never carry the SDK files; this one carries no DUDE (GPL)
 # code except inside q4base itself, whose GPL parts are DUDE's idlib at the commit in BUILDINFO.
@@ -106,6 +108,14 @@ git -C "$DUDE" show HEAD:q4base/pbr/pbr_materials.cfg > "$STAGE/q4base/pbr/pbr_m
 	die "no q4base/pbr/pbr_materials.cfg in DUDE's HEAD"
 git -C "$DUDE" diff --quiet HEAD -- q4base/pbr/pbr_materials.cfg ||
 	echo "package-q4.sh: WARNING q4base/pbr/pbr_materials.cfg has uncommitted changes - packaged HEAD's" >&2
+# DUDE's tessellation hard list for Quake 4 (docs/tessellation.md "Hard list", GitHub #38): it
+# decides which Quake 4 surfaces DUDE may tessellate; without it Quake 4 tessellates nothing.
+# Taken from git like the PBR table above.
+mkdir -p "$STAGE/q4base/tess"
+git -C "$DUDE" show HEAD:q4base/tess/quake4.cfg > "$STAGE/q4base/tess/quake4.cfg" ||
+	die "no q4base/tess/quake4.cfg in DUDE's HEAD"
+git -C "$DUDE" diff --quiet HEAD -- q4base/tess/quake4.cfg ||
+	echo "package-q4.sh: WARNING q4base/tess/quake4.cfg has uncommitted changes - packaged HEAD's" >&2
 
 if [ "$PLAT" = win64 ]; then EXE=dude.exe; else EXE=./dude; fi
 cat > "$STAGE/README-QUAKE4.txt" <<EOF
@@ -153,6 +163,11 @@ q4base/pbr/pbr_materials.cfg is not part of the library: it is DUDE's PBR materi
 Quake 4 (GPLv3, like DUDE; https://github.com/Inkub0/dude, tag $TAG). It holds DUDE's own
 roughness/metalness settings, listed by the names of the game's materials, and contains no
 game data. Copy it with the rest: it lands in q4base/pbr/, where DUDE reads it.
+
+q4base/tess/quake4.cfg is likewise DUDE data, not part of the library: DUDE's tessellation hard
+list for Quake 4 (GPLv3; https://github.com/Inkub0/dude, tag $TAG). It names which of the game's
+surfaces DUDE may tessellate and contains no game data. Copy it with the rest: it lands in
+q4base/tess/, where DUDE reads it.
 
 Quake and Quake 4 are trademarks of their owners (id Software / ZeniMax Media).
 DUDE is an independent, non-commercial project and is not affiliated with, endorsed or
