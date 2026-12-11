@@ -2580,6 +2580,20 @@ static CVarOption postProcessOptions[] = {
 		ImGui::EndDisabled();
 	} ),
 	CVarOption( "r_postChromaticAberration", "Chromatic Aberration", OT_FLOAT, 0.0f, 0.5f ),
+	// Motion blur (docs/motion-blur.md): the on/off toggle only; the shutters, radius and taps are in
+	// Debugging -> Post & Temporal -> Motion Blur. Vulkan only - it reads the velocity buffer.
+	CVarOption( "r_motionBlur", []( idCVar& cvar ) {
+		const bool isVulkan = glConfig.rhiBackend && !glConfig.coreProfile;
+		ImGui::BeginDisabled( !isVulkan );
+		bool on = cvar.GetBool();
+		if ( ImGui::Checkbox( "Motion Blur", &on ) ) {
+			cvar.SetBool( on );
+		}
+		AddCVarOptionTooltips( cvar, "Film-style motion blur: whatever moves on screen streaks along its own motion -\n"
+			"turning, strafing, monsters, debris; the sky follows the camera. Your weapon stays\n"
+			"sharp. Needs the Vulkan renderer. (Tuning: Debugging -> Post & Temporal -> Motion Blur.)" );
+		ImGui::EndDisabled();	// !isVulkan
+	} ),
 	// Weapon-reload depth of field: the on/off toggle (tuning sliders are in Debug -> Depth of Field).
 	CVarOption( "r_dof", "Weapon-Reload Depth of Field", OT_BOOL ),
 };
@@ -6259,6 +6273,38 @@ static void DrawDbgGroup_Geometry()
 	}
 }
 
+static void DrawDbgGroup_MotionBlur()
+{
+	// Motion blur (r_motionBlur, docs/motion-blur.md). The on/off switch also sits in Graphics ->
+	// Post-Processing; every tuning slider lives only here. None of them reallocates anything (the tile
+	// grid is sized by the radius ceiling), so they drag without a hitch. Vulkan only.
+	const bool isVulkan = glConfig.rhiBackend && !glConfig.coreProfile;
+	if ( BeginSettingsGroup( "Motion Blur", &r_motionBlur ) ) {
+		if ( !isVulkan ) {
+			SettingsNoteDisabled( "Requires the Vulkan backend (the blur reads the velocity buffer)." );
+		}
+		ImGui::BeginDisabled( !isVulkan );
+
+		CvarSliderF( "Camera Shutter (fps)", r_motionBlurCameraFps, 0.0f, 240.0f, "%.0f", "blur from camera motion (turning, "
+			"strafing, the sky) = a 180-degree shutter at this frame rate, an exposure of 1 / (2 x this) s. Fixed in time, so the "
+			"streaks look the same at any game frame rate. Lower = longer. 0 = no camera blur. Default 90." );
+
+		CvarSliderF( "Object Shutter (fps)", r_motionBlurObjectFps, 0.0f, 240.0f, "%.0f", "blur from objects' own motion "
+			"(monsters, debris, animated limbs), on top of the camera's, at this 180-degree shutter frame rate. Lower = longer. "
+			"0 = no object blur. Default 48." );
+
+		CvarSliderF( "Max Radius", r_motionBlurMaxRadius, 0.005f, 0.05f, "%.3f", "the longest streak reaches this far each "
+			"way from a pixel, as a share of the screen height (0.03 = 32 px at 1080p). Caps very fast turns and low frame "
+			"rates. Default 0.03." );
+
+		CvarSliderI( "Taps per Pixel", r_motionBlurSamples, 4, 32, "colour samples along each streak. More = smoother long "
+			"streaks (less visible stepping), more GPU time (the 'mblur' scope in r_vkGpuTime). Default 16." );
+
+		ImGui::EndDisabled();	// !isVulkan
+		EndSettingsGroup();
+	}
+}
+
 static void DrawDbgGroup_MotionVectors()
 {
 	// FSR temporal pipeline (docs/fsr-temporal-pipeline.md). Motion vectors + jitter are the
@@ -6990,6 +7036,7 @@ static void DrawDbgTab_PostTemporal()
 {
 	DrawDbgGroup_EyeAdaptation();
 	DrawDbgGroup_DepthOfField();
+	DrawDbgGroup_MotionBlur();
 	DrawDbgGroup_MotionVectors();
 	DrawDbgGroup_FrameInterpolation();
 	DrawDbgGroup_FirstPersonBody();

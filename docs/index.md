@@ -42,6 +42,7 @@
 - `binary-model-cache.md` — binary model cache
 - `volumetric-lighting.md` / `volumetric-raster-plan.md` — volumetrics
 - `fsr-temporal-pipeline.md` — FSR2
+- `motion-blur.md` — velocity-buffer motion blur (r_motionBlur)
 - `hdr-pipeline.md` — HDR
 - `skin-shading.md` — skin shading
 - `tessellation.md` — tessellation

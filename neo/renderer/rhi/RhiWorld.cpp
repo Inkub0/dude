@@ -5716,10 +5716,15 @@ static void RB_RHI_ResetRtMovingTrack();		// defined with the moving-light track
 // freed by GL3Backend::Shutdown in one sweep over the whole table — this only forgets
 // the handles + their cached sizes/validity so each buffer is lazily recreated against
 // the new context. Driven by RB_RHI_Shutdown (RhiBackend.cpp).
-// DUDE sub-native FSR2: the chromatic-aberration pass's own display-size capture of the upscaled
-// composite (RB_RHI_ChromaticAberration), so _currentRender stays at the render size all frame
+// DUDE sub-native FSR2: the scene-only post passes' own display-size capture of the upscaled composite
+// (RB_RHI_CaptureSceneForPost: chromatic aberration, motion blur), so _currentRender stays at the render size all frame
 static rhi::ImageHandle	rhiChromaCompositeCap = 0;
 static int				rhiChromaCapW = 0, rhiChromaCapH = 0;
+// DUDE motion blur (RB_RHI_MotionBlurPrepare / RB_RHI_MotionBlur): the per-pixel blur vectors, the per-row tile
+// maxima, the tile maxima and the neighbour maxima (all RGBA16F)
+static rhi::RenderTargetHandle rhiMbPrepRT = 0, rhiMbRowRT = 0, rhiMbTileRT = 0, rhiMbNeighbourRT = 0;
+static int				rhiMbPrepW = 0, rhiMbPrepH = 0, rhiMbRowW = 0, rhiMbRowH = 0;
+static int				rhiMbTileW = 0, rhiMbTileH = 0, rhiMbNbW = 0, rhiMbNbH = 0;
 // DUDE: Prey's glow overlay (RB_RHI_PreyGlowBegin/End): the reduced 256x256 glow and the blur's ping-pong
 static const int		PREY_GLOW_SIZE = 256;
 static rhi::RenderTargetHandle rhiPreyGlowRT[2] = { 0, 0 };
@@ -5727,6 +5732,8 @@ static rhi::RenderTargetHandle rhiPreyGlowRT[2] = { 0, 0 };
 void RB_RHI_ResetWorldTargets( void ) {
 	rhiPreyGlowRT[0] = rhiPreyGlowRT[1] = 0;							// Prey's glow overlay targets
 	rhiChromaCompositeCap = 0;	rhiChromaCapW = rhiChromaCapH = 0;		// the backend freed the image
+	rhiMbPrepRT = rhiMbRowRT = rhiMbTileRT = rhiMbNeighbourRT = 0;		// motion blur targets
+	rhiMbPrepW = rhiMbPrepH = rhiMbRowW = rhiMbRowH = rhiMbTileW = rhiMbTileH = rhiMbNbW = rhiMbNbH = 0;
 	rhiShadowMap = 0;			rhiShadowMapSize = 0;
 	rhiShadowCube = 0;			rhiShadowCubeSize = 0;	rhiShadowCubeDyn = 0;	rhiShadowCubeDynScale = 1.0f;
 	for ( int i = 0; i < SHADOW_NTIERS; i++ ) {
@@ -6489,8 +6496,8 @@ static bool RB_RHI_NormalPrepassWants( rhi::RHI *r, const viewDef_t *viewDef, bo
 	// depth-merged pass carries the RG16F attachment too (docs/ssao-normal-merge.md, 2026-09-16),
 	// so velocity rides the merge by default; the standalone 3-MRT target is only the fallback.
 	// r_fsr (C2) implies them: FSR2 is unusable without a velocity buffer, and MV/jitter are
-	// internal infrastructure, not user-facing toggles (plan section E).
-	velWants = ( ( r_motionVectors.GetBool() || r_fsr.GetBool() )
+	// internal infrastructure, not user-facing toggles (plan section E). r_motionBlur reads them too.
+	velWants = ( ( r_motionVectors.GetBool() || r_fsr.GetBool() || r_motionBlur.GetBool() )
 		&& rhi::GetActiveBackendType() == rhi::BT_VULKAN ) || wantAlbedo;
 	if ( !ssaoWants && !ssrWants && !velWants ) {
 		return false;
@@ -13103,6 +13110,50 @@ void RB_RHI_PreyGlowEnd( rhi::RHI *r, const viewDef_t *viewDef ) {
 
 /*
 ===================
+RB_RHI_CaptureSceneForPost
+
+The snapshot a scene-only post pass (chromatic aberration, motion blur) reads while it draws back
+over the one live scene target: _currentRender at the view rect, or - sub-native FSR2, `composite`
+- the passes' own exact-size capture of the display-size composite. The composite is display-size
+while _currentRender was just captured at the (smaller) render size by DoF / haze / smoke this
+same frame, so sharing it would reallocate the capture image on every frame; the upscaled passes
+keep their own snapshot, forgotten with the world targets on vid_restart (the backend frees the
+image). potW/potH = the capture's allocated size (the NPOT correction). The _currentRender handle
+may be 0 on GL3 (the caller binds the idImage there); false = no composite capture.
+===================
+*/
+static bool RB_RHI_CaptureSceneForPost( rhi::RHI *r, const idScreenRect &vp, bool composite,
+                                        rhi::ImageHandle &srcImg, int &potW, int &potH ) {
+	const int w = vp.x2 - vp.x1 + 1;
+	const int h = vp.y2 - vp.y1 + 1;
+	potW = w;
+	potH = h;
+	if ( composite ) {
+		if ( rhiChromaCompositeCap != 0 && ( rhiChromaCapW != w || rhiChromaCapH != h ) ) {
+			r->RetireImage( rhiChromaCompositeCap );
+			rhiChromaCompositeCap = 0;
+		}
+		if ( rhiChromaCompositeCap == 0 ) {
+			rhiChromaCompositeCap = r->CreateCaptureImage( w, h, false, true );
+			rhiChromaCapW = w;
+			rhiChromaCapH = h;
+		}
+		if ( rhiChromaCompositeCap == 0 ) {
+			return false;
+		}
+		r->CopyFramebufferToImage( rhiChromaCompositeCap, 0, 0, vp.x1, vp.y1, w, h, false );
+		srcImg = rhiChromaCompositeCap;
+		return true;
+	}
+	globalImages->currentRenderImage->CopyFramebuffer( vp.x1, vp.y1, w, h, true );
+	potW = globalImages->currentRenderImage->uploadWidth  > 0 ? globalImages->currentRenderImage->uploadWidth  : w;
+	potH = globalImages->currentRenderImage->uploadHeight > 0 ? globalImages->currentRenderImage->uploadHeight : h;
+	srcImg = globalImages->currentRenderImage->rhiHandle;
+	return true;
+}
+
+/*
+===================
 RB_RHI_ChromaticAberration
 
 DUDE chromatic aberration (r_postChromaticAberration) as a SCENE-ONLY pass at the
@@ -13151,30 +13202,8 @@ void RB_RHI_ChromaticAberration( rhi::RHI *r, const viewDef_t *viewDef, const id
 	// measurement) so the pass reads-and-writes the one live scene target
 	rhi::ImageHandle srcImg = 0;
 	int potW = w, potH = h;
-	if ( rectOverride ) {
-		// sub-native FSR2: the composite is display-size while _currentRender was just captured at
-		// the (smaller) render size by DoF / haze / smoke this same frame -- sharing it would
-		// reallocate the capture image on every frame. The upscaled pass keeps its own exact-size
-		// snapshot; forgotten with the world targets on vid_restart (the backend frees the image).
-		if ( rhiChromaCompositeCap != 0 && ( rhiChromaCapW != w || rhiChromaCapH != h ) ) {
-			r->RetireImage( rhiChromaCompositeCap );
-			rhiChromaCompositeCap = 0;
-		}
-		if ( rhiChromaCompositeCap == 0 ) {
-			rhiChromaCompositeCap = r->CreateCaptureImage( w, h, false, true );
-			rhiChromaCapW = w;
-			rhiChromaCapH = h;
-		}
-		if ( rhiChromaCompositeCap == 0 ) {
-			return;
-		}
-		r->CopyFramebufferToImage( rhiChromaCompositeCap, 0, 0, vp.x1, vp.y1, w, h, false );
-		srcImg = rhiChromaCompositeCap;
-	} else {
-		globalImages->currentRenderImage->CopyFramebuffer( vp.x1, vp.y1, w, h, true );
-		potW = globalImages->currentRenderImage->uploadWidth  > 0 ? globalImages->currentRenderImage->uploadWidth  : w;
-		potH = globalImages->currentRenderImage->uploadHeight > 0 ? globalImages->currentRenderImage->uploadHeight : h;
-		srcImg = globalImages->currentRenderImage->rhiHandle;
+	if ( !RB_RHI_CaptureSceneForPost( r, vp, rectOverride != NULL, srcImg, potW, potH ) ) {
+		return;
 	}
 
 	rhi::RenderParams parms;
@@ -13522,6 +13551,254 @@ rhi::ImageHandle RB_RHI_Bloom( rhi::RHI *r, rhi::ImageHandle sceneImg, const flo
 
 /*
 ===================
+RB_RHI_MotionBlurPrepare / RB_RHI_MotionBlur
+
+DUDE motion blur (r_motionBlur, docs/motion-blur.md): every pixel streaks along its own screen
+motion, read from the per-object velocity buffer (R1/A2). The motion is split into the camera's
+share and the object's own, each exposed for a 180-degree shutter at its own frame rate
+(r_motionBlurCameraFps / r_motionBlurObjectFps): a fixed exposure TIME, so a streak keeps its
+length on screen at any game frame rate. Vulkan only, as the velocity MRT is. A reconstruction
+filter after McGuire et al. 2012 (motionblur.frag), split in two around FSR2:
+
+  Prepare - before FSR2, at the render size, while the scene depth is still the frame's: the
+  per-pixel blur vector (motionblur_prep: camera + object shares through their shutters, the sky's
+  camera-rotation motion, the weapon mask, linear depth), then the longest vector per tile (a row pass and a column pass)
+  and per 3x3 tile neighbourhood (motionblur_tile). The tile edge is the r_motionBlurMaxRadius
+  CEILING, fixed, so the grid only changes with the view size: the sliders never reallocate.
+  Gather - after FSR2, on the display image: motionblur.frag over a scene snapshot, drawn back into
+  the live target before eye adaptation and bloom measure the scene and before the HUD lands.
+
+Primary view only (a portal-sky map's sky view is composited into the main view and blurred with
+it there). Skipped on a camera cut or teleport, and on a turn so fast the screen centre left the
+previous view (a cinematic shot change keeps the origin, so the teleport test misses it):
+blurring along that "motion" would smear the new shot's first frame.
+===================
+*/
+static const float	MB_TILE_FRAC = 0.05f;		// tile edge as a share of the view height = r_motionBlurMaxRadius' ceiling
+static int			rhiMbPreparedFrame = -1;	// tr.frameCount of the last prepare: the gather runs only on that frame
+static float		rhiMbTileU = 0.0f, rhiMbTileV = 0.0f, rhiMbAspect = 1.0f;
+
+// a turn that carried the screen centre out of the previous frame's view: view-space forward
+// (0,0,-1,0) through the reprojection (GL column-major) lands at clip = -column 2
+static bool RB_RHI_MotionBlurCameraJumped( const float reproj[16] ) {
+	const float cw = -reproj[11];
+	if ( cw <= 1e-6f ) {
+		return true;
+	}
+	return idMath::Fabs( -reproj[8] / cw ) > 1.0f || idMath::Fabs( -reproj[9] / cw ) > 1.0f;
+}
+
+void RB_RHI_MotionBlurPrepare( rhi::RHI *r, const viewDef_t *viewDef ) {
+	if ( !r_motionBlur.GetBool() || ( r_motionBlurCameraFps.GetFloat() <= 0.0f && r_motionBlurObjectFps.GetFloat() <= 0.0f )
+	     || !R_BackendSupportsEnhancements()
+	     || rhi::GetActiveBackendType() != rhi::BT_VULKAN ) {
+		return;
+	}
+	if ( viewDef != tr.primaryView || !viewDef->viewEntitys || viewDef->isSubview || !viewDef->isWindowView ) {
+		return;
+	}
+	if ( !rhiNormalReadyThisView || !rhiNormalVelThisView || !rhiNormalResultRT ) {
+		return;		// no velocity this view
+	}
+	const rhi::ImageHandle velImg = r->GetRenderTargetImage3( rhiNormalResultRT );
+	const rhi::ImageHandle nrmImg = r->GetRenderTargetImage( rhiNormalResultRT );
+	if ( !velImg || !nrmImg ) {
+		return;
+	}
+	const float p00 = viewDef->unjitteredProjectionMatrix[0];
+	const float p11 = viewDef->unjitteredProjectionMatrix[5];
+	if ( idMath::Fabs( p00 ) < 1e-6f || idMath::Fabs( p11 ) < 1e-6f ) {
+		return;
+	}
+
+	// the shared camera reprojection (current view space -> previous clip) for the sky, and the cut
+	// verdict. Stage this frame as well, so "previous" keeps advancing with no other temporal consumer.
+	float reproj[16];
+	bool prevUsable = false;
+	const bool haveInv = RB_RHI_TemporalReproj( viewDef, reproj, &prevUsable );
+	RB_RHI_TemporalStageCur( viewDef );
+	// "previous" is only last frame's if this ran last frame too: after frames without it (a menu, a
+	// worldless or crop-view frame) with no other temporal consumer staging, the camera history is that old
+	// and its one-frame "motion" a smear (FSR2 guards its own history the same way)
+	static int mbPrevFrame = -100;
+	const bool consecutive = ( mbPrevFrame == tr.frameCount - 1 );
+	mbPrevFrame = tr.frameCount;
+	// the frame interval the velocities span, to turn a fixed exposure into a share of this frame's motion.
+	// Low-passed (~10 frames) over consecutive frames only, so a menu or loading gap never reads as one long frame
+	// and the millisecond clock's rounding averages out.
+	static int   mbPrevMs = 0;
+	static float mbFrameMs = 1000.0f / 60.0f;
+	const int nowMs = Sys_Milliseconds();
+	if ( consecutive ) {
+		const float dt = idMath::ClampFloat( 1.0f, 100.0f, (float)( nowMs - mbPrevMs ) );
+		mbFrameMs += ( dt - mbFrameMs ) * 0.1f;
+	}
+	mbPrevMs = nowMs;
+	if ( !consecutive || !haveInv || !prevUsable || RB_RHI_MotionBlurCameraJumped( reproj ) ) {
+		return;
+	}
+	// half the streak per unit of this frame's motion, per share: a 180-degree shutter at F fps is open
+	// 1 / (2F) s, which covers ( 1 / (2F) ) / frameTime of the frame's motion; halved, as the streak is
+	// centred on the pixel. 0 fps = that share off. 90 fps camera at a 90 fps game = 0.25 (half the frame).
+	const float camFps = r_motionBlurCameraFps.GetFloat();
+	const float objFps = r_motionBlurObjectFps.GetFloat();
+	const float frameS = mbFrameMs * 0.001f;
+	const float halfCam = ( camFps > 0.0f ) ? idMath::ClampFloat( 0.0f, 8.0f, 0.25f / ( camFps * frameS ) ) : 0.0f;
+	const float halfObj = ( objFps > 0.0f ) ? idMath::ClampFloat( 0.0f, 8.0f, 0.25f / ( objFps * frameS ) ) : 0.0f;
+
+	const rhi::ShaderHandle prepProg = r->LoadShader( "motionblur_prep" );
+	const rhi::ShaderHandle tileProg = r->LoadShader( "motionblur_tile" );
+	if ( !prepProg || !tileProg ) {
+		return;
+	}
+
+	const int w = viewDef->viewport.x2 - viewDef->viewport.x1 + 1;
+	const int h = viewDef->viewport.y2 - viewDef->viewport.y1 + 1;
+	if ( w < 1 || h < 1 ) {
+		return;
+	}
+	const float aspect = (float)w / (float)h;
+	const int tilesX = Max( 1, (int)ceilf( aspect / MB_TILE_FRAC - 0.001f ) );
+	const int tilesY = Max( 1, (int)ceilf( 1.0f / MB_TILE_FRAC - 0.001f ) );
+	if ( !RB_RHI_EnsureRT( r, rhiMbPrepRT, rhiMbPrepW, rhiMbPrepH, rhi::IF_RGBA16F, w, h )
+	     || !RB_RHI_EnsureRT( r, rhiMbRowRT, rhiMbRowW, rhiMbRowH, rhi::IF_RGBA16F, tilesX, h )
+	     || !RB_RHI_EnsureRT( r, rhiMbTileRT, rhiMbTileW, rhiMbTileH, rhi::IF_RGBA16F, tilesX, tilesY )
+	     || !RB_RHI_EnsureRT( r, rhiMbNeighbourRT, rhiMbNbW, rhiMbNbH, rhi::IF_RGBA16F, tilesX, tilesY ) ) {
+		return;
+	}
+
+	r->GpuScopeBegin( "mblur.tiles" );
+
+	// the sealed scene depth (weapon included): sky / far plane and the linear depth the gather compares
+	globalImages->currentDepthImage->CopyDepthbuffer( viewDef->viewport.x1, viewDef->viewport.y1, w, h, true );
+	const int depPotW = globalImages->currentDepthImage->uploadWidth  > 0 ? globalImages->currentDepthImage->uploadWidth  : w;
+	const int depPotH = globalImages->currentDepthImage->uploadHeight > 0 ? globalImages->currentDepthImage->uploadHeight : h;
+
+	RB_RHI_ForgetTexBinds();
+
+	// 1: the per-pixel half-streak vectors
+	rhi::RenderParams parms;
+	memset( &parms, 0, sizeof( parms ) );
+	RB_RHI_IdentityMvp( parms.mvpMatrix );
+	rhi::FillDepthParms( parms, viewDef->projectionMatrix );
+	parms.depthTexRecip[0] = 1.0f / (float)depPotW;			// gl_FragCoord -> _currentDepth
+	parms.depthTexRecip[1] = 1.0f / (float)depPotH;
+	parms.localParam0[0] = halfCam;
+	parms.localParam0[1] = halfObj;
+	parms.localParam0[2] = idMath::ClampFloat( 0.005f, MB_TILE_FRAC, r_motionBlurMaxRadius.GetFloat() );
+	parms.localParam0[3] = aspect;
+	parms.localParam1[0] = 1.0f / p00;
+	parms.localParam1[1] = 1.0f / p11;
+	parms.localParam1[2] = viewDef->jitter[0] / (float)w;	// this frame's projection jitter, GL +Y-up uv (the velocity
+	parms.localParam1[3] = viewDef->jitter[1] / (float)h;	// write's cancellation convention); 0 without r_fsr
+	parms.windowCoord[0] = -1.0f;			// Vulkan (the pass is VK-only): the quad's v runs down the screen
+	parms.windowCoord[1] = (float)h;
+	memcpy( parms.prevMvpMatrix, reproj, sizeof( reproj ) );
+	r->BeginTargetPass( rhiMbPrepRT, NULL );
+	RB_RHI_BindRTImage( r, 1, nrmImg );
+	RB_RHI_BindUnit( 2, globalImages->currentDepthImage );
+	RB_RHI_DrawFullscreen( r, prepProg, parms, velImg );
+	r->EndPass();
+
+	// 2-4: the longest vector per tile row span, per tile, per 3x3 tiles. One tile spans the same
+	// number of texels on both axes (tileU * w == tileV * h == MB_TILE_FRAC * h).
+	const float span = MB_TILE_FRAC * (float)h;
+	memset( &parms, 0, sizeof( parms ) );
+	RB_RHI_IdentityMvp( parms.mvpMatrix );
+	parms.localParam0[1] = span;
+
+	parms.localParam0[0] = 0.0f;
+	parms.localParam1[0] = (float)tilesX;
+	parms.localParam1[1] = (float)h;
+	r->BeginTargetPass( rhiMbRowRT, NULL );
+	RB_RHI_DrawFullscreen( r, tileProg, parms, r->GetRenderTargetImage( rhiMbPrepRT ) );
+	r->EndPass();
+
+	parms.localParam0[0] = 1.0f;
+	parms.localParam1[1] = (float)tilesY;
+	r->BeginTargetPass( rhiMbTileRT, NULL );
+	RB_RHI_DrawFullscreen( r, tileProg, parms, r->GetRenderTargetImage( rhiMbRowRT ) );
+	r->EndPass();
+
+	parms.localParam0[0] = 2.0f;
+	r->BeginTargetPass( rhiMbNeighbourRT, NULL );
+	RB_RHI_DrawFullscreen( r, tileProg, parms, r->GetRenderTargetImage( rhiMbTileRT ) );
+	r->EndPass();
+
+	r->GpuScopeEnd();
+
+	// direct binds above; EndPass restored the frame target's pass, put its viewport + scissor back
+	RB_RHI_ForgetTexBinds();
+	RB_RHI_SetViewViewportScissor( r, viewDef, w, h );
+
+	rhiMbPreparedFrame = tr.frameCount;
+	rhiMbTileU  = MB_TILE_FRAC / aspect;
+	rhiMbTileV  = MB_TILE_FRAC;
+	rhiMbAspect = aspect;
+}
+
+// `rectOverride`: the display-size composite's rect once sub-native FSR2 switched the frame target
+// to it (as RB_RHI_ChromaticAberration takes it); NULL = the view's viewport
+void RB_RHI_MotionBlur( rhi::RHI *r, const viewDef_t *viewDef, const idScreenRect *rectOverride ) {
+	if ( rhiMbPreparedFrame != tr.frameCount || viewDef != tr.primaryView ) {
+		return;		// no prepare this frame (off, no velocity, a cut, ...)
+	}
+	rhiMbPreparedFrame = -1;			// one gather per prepare
+	const rhi::ShaderHandle prog = r->LoadShader( "motionblur" );
+	const rhi::ImageHandle prepImg = r->GetRenderTargetImage( rhiMbPrepRT );
+	const rhi::ImageHandle nbImg   = r->GetRenderTargetImage( rhiMbNeighbourRT );
+	if ( !prog || !prepImg || !nbImg ) {
+		return;
+	}
+
+	const idScreenRect vp = rectOverride ? *rectOverride : viewDef->viewport;
+	const int w = vp.x2 - vp.x1 + 1;
+	const int h = vp.y2 - vp.y1 + 1;
+	if ( w < 1 || h < 1 ) {
+		return;
+	}
+
+	r->GpuScopeBegin( "mblur" );
+
+	rhi::ImageHandle srcImg = 0;
+	int potW = w, potH = h;
+	if ( !RB_RHI_CaptureSceneForPost( r, vp, rectOverride != NULL, srcImg, potW, potH ) ) {
+		r->GpuScopeEnd();
+		return;
+	}
+
+	rhi::RenderParams parms;
+	memset( &parms, 0, sizeof( parms ) );
+	RB_RHI_IdentityMvp( parms.mvpMatrix );
+	parms.screenCorrection[0] = (float)w / potW;		// viewport uv -> the capture (NPOT)
+	parms.screenCorrection[1] = (float)h / potH;
+	parms.localParam0[0] = rhiMbTileU;
+	parms.localParam0[1] = rhiMbTileV;
+	parms.localParam0[2] = rhiMbAspect;
+	parms.localParam0[3] = (float)h;					// target pixels per view-height unit
+	parms.localParam1[0] = (float)idMath::ClampInt( 4, 32, r_motionBlurSamples.GetInteger() );
+	parms.localParam1[1] = 1.0f / (float)w;
+	parms.localParam1[2] = 1.0f / (float)h;
+
+	r->SetViewport( tr.viewportOffset[0] + vp.x1, tr.viewportOffset[1] + vp.y1, w, h );
+	r->SetScissor( tr.viewportOffset[0] + vp.x1, tr.viewportOffset[1] + vp.y1, w, h );
+	backEnd.currentScissor = viewDef->scissor;
+
+	RB_RHI_ForgetTexBinds();
+	if ( !rectOverride ) {
+		RB_RHI_BindUnit( 0, globalImages->currentRenderImage );
+	}
+	RB_RHI_BindRTImage( r, 1, prepImg );
+	RB_RHI_BindRTImage( r, 2, nbImg );
+	RB_RHI_DrawFullscreen( r, prog, parms, srcImg );
+
+	// direct binds above; forget the tmu cache so later 2D/GUI binds re-issue
+	RB_RHI_ForgetTexBinds();
+	r->GpuScopeEnd();
+}
+
+/*
+===================
 RB_RHI_MotionVectorDebugOverlay
 
 r_mvDebug visualization (docs/fsr-temporal-pipeline.md R1/A2): blit the velocity MRT over the
@@ -13543,8 +13820,8 @@ rhi::RenderTargetHandle RB_RHI_VelocityTargetThisView( void ) {
 
 void RB_RHI_MotionVectorDebugOverlay( rhi::RHI *r, const viewDef_t *viewDef ) {
 	const int mode = r_mvDebug.GetInteger();
-	if ( mode <= 0 || !( r_motionVectors.GetBool() || r_fsr.GetBool() ) || !R_BackendSupportsEnhancements() ) {
-		return;		// velocity is produced by r_motionVectors OR implied by r_fsr (C2)
+	if ( mode <= 0 || !( r_motionVectors.GetBool() || r_fsr.GetBool() || r_motionBlur.GetBool() ) || !R_BackendSupportsEnhancements() ) {
+		return;		// velocity is produced by r_motionVectors OR implied by r_fsr (C2) / r_motionBlur
 	}
 	if ( rhi::GetActiveBackendType() != rhi::BT_VULKAN
 	     || !rhiNormalReadyThisView || !rhiNormalVelThisView || !rhiNormalResultRT ) {

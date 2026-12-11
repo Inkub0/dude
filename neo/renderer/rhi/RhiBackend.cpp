@@ -4430,7 +4430,21 @@ static void RB_RHI_DrawViewPost( rhi::RHI *r, viewDef_t *viewDef ) {
 		// weapon, on both backends and under HDR. Zero cost unless a reload is easing
 		// r_weaponReloadFocus above 0 (idPlayerView writes it).
 		RB_RHI_DepthOfField( r, viewDef );
+		// DUDE motion blur (r_motionBlur, VK): the blur vectors + tiles at the render size, while the scene depth is
+		// still the frame target's. No-op unless on and the velocity buffer exists for this view.
+		RB_RHI_MotionBlurPrepare( r, viewDef );
 		RB_RHI_DrawViewFsr2( r, viewDef );
+		// sub-native FSR2: the frame target is now the display-size composite, so the scene-only passes
+		// below cover THAT rect (the view's viewport is the smaller render size)
+		idScreenRect compositeRect;
+		compositeRect.x1 = 0;
+		compositeRect.y1 = 0;
+		compositeRect.x2 = rhiHdrCompW - 1;
+		compositeRect.y2 = rhiHdrCompH - 1;
+		// ... and the gather, after FSR2 (AMD places motion blur after the upscale: a clean temporal input and
+		// the blur at display resolution) and BEFORE the eye-adapt / bloom measurement, so bloom sees the
+		// streaked highlights as a lens would. Linear HDR, before the HUD composite. No-op without a prepare.
+		RB_RHI_MotionBlur( r, viewDef, rbHdrCompositeActive ? &compositeRect : NULL );
 		// HDR eye adaptation (Phase B1): measure the SCENE luminance HERE — end of the primary
 		// 3D view, before the HUD / console / menus are composited into the HDR buffer — so the
 		// adapted exposure tracks the world, not the UI. The resolve samples rbEyeExposureImg.
@@ -4448,14 +4462,7 @@ static void RB_RHI_DrawViewPost( rhi::RHI *r, viewDef_t *viewDef ) {
 		// pre-HUD via RB_RHI_PostProcess above. Runs after FSR (clean temporal input) and the
 		// eye-adapt/bloom measurement (clean scene luminance). No-op at strength 0.
 		if ( rbHdrActiveThisFrame ) {
-			// sub-native FSR2: the frame target is now the display-size composite, so the pass
-			// covers THAT rect (the view's viewport is the smaller render size)
-			idScreenRect compositeRect;
-			compositeRect.x1 = 0;
-			compositeRect.y1 = 0;
-			compositeRect.x2 = rhiHdrCompW - 1;
-			compositeRect.y2 = rhiHdrCompH - 1;
-			RB_RHI_ChromaticAberration( r, viewDef, rbHdrCompositeActive ? &compositeRect : NULL );
+			RB_RHI_ChromaticAberration( r, viewDef, rbHdrCompositeActive ? &compositeRect : NULL );	// rect: see above
 		}
 		// r_mvDebug: overlay the per-object velocity buffer (R1/A2; VK-only, no-op otherwise)
 		RB_RHI_MotionVectorDebugOverlay( r, viewDef );
