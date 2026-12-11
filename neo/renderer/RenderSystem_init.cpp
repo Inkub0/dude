@@ -312,6 +312,18 @@ idCVar r_postCrtMaskSharp( "r_postCrtMaskSharp", "0.3", CVAR_RENDERER | CVAR_ARC
 idCVar r_postCrtGlow( "r_postCrtGlow", "0.25", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "CRT horizontal beam bleed (needs r_postCrt): bright colours smear sideways into their neighbours like a real electron beam's finite bandwidth. 0 = off. On Vulkan the smear is in HDR before the tonemap (highlights bloom then roll off)", 0.0f, 1.0f );
 idCVar r_postCrtGlowWidth( "r_postCrtGlowWidth", "2.5", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "CRT beam-bleed width (needs r_postCrt + r_postCrtGlow): horizontal tap spacing in display pixels; wider = the smear reaches further", 0.5f, 6.0f );
 
+// DUDE VHS tape post (r_postVhs, docs/vhs-post.md): a clean-room model of a worn VHS recording over
+// the finished frame (scene + HUD), applied BEFORE the CRT monitor (the tape is the signal, the tube
+// shows it). opengl3/Vulkan only; off by default (opt-in taste effect), off = bit-identical.
+idCVar r_postVhs( "r_postVhs", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "VHS tape post-process: 0 = off, 1 = on. The finished frame (scene + HUD) as a worn VHS recording: smeared lagging colour, soft luma with edge halos, line jitter, head-switching tear, a rolling tracking band, snow and dropouts. Runs before the CRT monitor (r_postCrt); off = bit-identical", 0, 1 );
+idCVar r_postVhsLines( "r_postVhsLines", "480", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "VHS vertical resolution in lines (needs r_postVhs): 480 = an NTSC frame, 240 = one field (chunkier); 0 = the display's own rows", 0.0f, 1080.0f );
+idCVar r_postVhsBleed( "r_postVhsBleed", "0.7", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "VHS colour bleed (needs r_postVhs): how wide colour smears sideways and how far it lags to the right of its object (the format's low-resolution colour-under). 0 = least the format allows", 0.0f, 1.0f );
+idCVar r_postVhsSharpen( "r_postVhsSharpen", "0.7", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "VHS edge sharpening (needs r_postVhs): the deck's detail enhancer, which rings as light / dark halos beside edges. 0 = off", 0.0f, 1.0f );
+idCVar r_postVhsSaturation( "r_postVhsSaturation", "0.9", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "VHS colour saturation (needs r_postVhs): worn tape loses colour. 1 = unchanged, 0 = black and white", 0.0f, 1.5f );
+idCVar r_postVhsNoise( "r_postVhsNoise", "0.5", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "VHS tape noise (needs r_postVhs): snow along the lines plus colour noise (hue wobble, blotches). 0 = clean", 0.0f, 1.0f );
+idCVar r_postVhsTracking( "r_postVhsTracking", "0.3", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "VHS tracking errors (needs r_postVhs): line jitter, a slow skew, the head-switching tear along the bottom and a noisy band that rolls down the picture now and then. 0 = a perfectly locked deck", 0.0f, 1.0f );
+idCVar r_postVhsDropouts( "r_postVhsDropouts", "0.05", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "VHS dropouts (needs r_postVhs): short white streaks where oxide has shed from the tape. 0 = none", 0.0f, 1.0f );
+
 // DUDE post-resolve antialiasing over the finished 3D view (before 2D/GUI, HUD
 // unaffected). Separate from the hardware MSAA in r_multiSamples. GL3/Vulkan only.
 // 1 = FXAA: one cheap pass; its subpixel low-pass (r_fxaaStrength) also damps the
