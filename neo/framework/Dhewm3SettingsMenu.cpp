@@ -2596,6 +2596,22 @@ static CVarOption postProcessOptions[] = {
 	} ),
 	// Weapon-reload depth of field: the on/off toggle (tuning sliders are in Debug -> Depth of Field).
 	CVarOption( "r_dof", "Weapon-Reload Depth of Field", OT_BOOL ),
+	// CRT monitor emulation: the on/off + mask-type selector only. All the look knobs
+	// (scanlines, mask, beam bleed, brightness, curvature, vignette) live in Debugging -> CRT Monitor.
+	CVarOption( "r_postCrt", []( idCVar& cvar ) {
+		ImGui::SeparatorText( "CRT Monitor" );
+		int sel = idMath::ClampInt( 0, 3, cvar.GetInteger() );
+		if ( ImGui::Combo( "CRT Monitor##crtmode", &sel,
+				"Off\0Aperture Grille (Trinitron / PVM)\0Shadow Mask\0Slot Mask\0" ) ) {
+			cvar.SetInteger( sel );
+		}
+		AddCVarOptionTooltips( cvar, "A 1990s colour-CRT look over the whole frame (scene + HUD): phosphor mask,\n"
+			"scanlines and horizontal beam bleed. Pick the mask type, or Off. Pairs well with a\n"
+			"low internal resolution. Fine-tuning (scanlines, mask, beam bleed, brightness,\n"
+			"curvature, vignette) lives in Debugging -> CRT Monitor.\n"
+			"opengl3 / Vulkan; off = the frame is unchanged." );
+		CvarResetButton( cvar );
+	} ),
 };
 
 // Particles: a plain collapsible category (soft particles + depth capture + smoke blend
@@ -6078,6 +6094,88 @@ static void DrawDbgGroup_DepthOfField()
 	}
 }
 
+static void DrawDbgGroup_Crt()
+{
+	// CRT monitor emulation (r_postCrt) fine-tuning. The on/off + mask-type selector lives in
+	// Graphics -> Post-Processing; these are the look knobs. Read live (no restart). opengl3 / Vulkan.
+	if ( BeginSettingsGroup( "CRT Monitor", &NamedCvar( "r_postCrt" ) ) ) {
+
+		const bool backendOk = R_BackendSupportsEnhancements();
+		if ( !backendOk ) {
+			SettingsNoteDisabled( "Needs the opengl3 or Vulkan backend." );
+		}
+		ImGui::BeginDisabled( !backendOk );
+
+		if ( SettingsRow( "Scanline Strength", "r_postCrtScanline" ) ) {
+			float v = cvarSystem->GetCVarFloat( "r_postCrtScanline" );
+			if ( ImGui::SliderFloat( "Scanline Strength", &v, 0.0f, 1.0f, "%.2f" ) ) { cvarSystem->SetCVarFloat( "r_postCrtScanline", v ); }
+			CvarTipNamed( "r_postCrtScanline", "how dark the gaps between scanlines get. 0 = none, 1 = full." );
+			if ( RowResetButton( "reset##crtscan" ) ) { NamedCvar( "r_postCrtScanline" ).Reset(); }
+		}
+
+		if ( SettingsRow( "Scanline Spacing (px)", "r_postCrtScanlinePixels" ) ) {
+			int v = idMath::Ftoi( cvarSystem->GetCVarFloat( "r_postCrtScanlinePixels" ) );
+			if ( ImGui::SliderInt( "Scanline Spacing (px)", &v, 1, 16 ) ) { cvarSystem->SetCVarFloat( "r_postCrtScanlinePixels", (float)v ); }
+			CvarTipNamed( "r_postCrtScanlinePixels", "scanline spacing in WHOLE physical display pixels - snapped to the pixel grid so "
+				"lines never beat / bleed against the panel. 2-3 = dense, 4-6 = chunky." );
+			if ( RowResetButton( "reset##crtscanpx" ) ) { NamedCvar( "r_postCrtScanlinePixels" ).Reset(); }
+		}
+
+		if ( SettingsRow( "Mask Strength", "r_postCrtMask" ) ) {
+			float v = cvarSystem->GetCVarFloat( "r_postCrtMask" );
+			if ( ImGui::SliderFloat( "Mask Strength", &v, 0.0f, 1.0f, "%.2f" ) ) { cvarSystem->SetCVarFloat( "r_postCrtMask", v ); }
+			CvarTipNamed( "r_postCrtMask", "phosphor-mask strength. 0 = none, 1 = full." );
+			if ( RowResetButton( "reset##crtmask" ) ) { NamedCvar( "r_postCrtMask" ).Reset(); }
+		}
+
+		if ( SettingsRow( "Mask Sharpness", "r_postCrtMaskSharp" ) ) {
+			float v = cvarSystem->GetCVarFloat( "r_postCrtMaskSharp" );
+			if ( ImGui::SliderFloat( "Mask Sharpness", &v, 0.0f, 1.0f, "%.2f" ) ) { cvarSystem->SetCVarFloat( "r_postCrtMaskSharp", v ); }
+			CvarTipNamed( "r_postCrtMaskSharp", "aperture-grille stripe sharpness. 0 = soft, 1 = crisp." );
+			if ( RowResetButton( "reset##crtsharp" ) ) { NamedCvar( "r_postCrtMaskSharp" ).Reset(); }
+		}
+
+		if ( SettingsRow( "Beam Bleed", "r_postCrtGlow" ) ) {
+			float v = cvarSystem->GetCVarFloat( "r_postCrtGlow" );
+			if ( ImGui::SliderFloat( "Beam Bleed", &v, 0.0f, 1.0f, "%.2f" ) ) { cvarSystem->SetCVarFloat( "r_postCrtGlow", v ); }
+			CvarTipNamed( "r_postCrtGlow", "horizontal beam bleed: bright colours smear sideways into their neighbours like a real "
+				"electron beam. 0 = off. On Vulkan the smear is in HDR before the tonemap (highlights bloom then roll off)." );
+			if ( RowResetButton( "reset##crtglow" ) ) { NamedCvar( "r_postCrtGlow" ).Reset(); }
+		}
+
+		if ( SettingsRow( "Beam Bleed Width", "r_postCrtGlowWidth" ) ) {
+			float v = cvarSystem->GetCVarFloat( "r_postCrtGlowWidth" );
+			if ( ImGui::SliderFloat( "Beam Bleed Width", &v, 0.5f, 6.0f, "%.2f" ) ) { cvarSystem->SetCVarFloat( "r_postCrtGlowWidth", v ); }
+			CvarTipNamed( "r_postCrtGlowWidth", "how far the beam bleed reaches, in display pixels." );
+			if ( RowResetButton( "reset##crtglowwidth" ) ) { NamedCvar( "r_postCrtGlowWidth" ).Reset(); }
+		}
+
+		if ( SettingsRow( "Brightness Boost", "r_postCrtBrightness" ) ) {
+			float v = cvarSystem->GetCVarFloat( "r_postCrtBrightness" );
+			if ( ImGui::SliderFloat( "Brightness Boost", &v, 0.5f, 3.0f, "%.2f" ) ) { cvarSystem->SetCVarFloat( "r_postCrtBrightness", v ); }
+			CvarTipNamed( "r_postCrtBrightness", "boost to counter the light the mask and scanlines remove. 1 = none." );
+			if ( RowResetButton( "reset##crtbright" ) ) { NamedCvar( "r_postCrtBrightness" ).Reset(); }
+		}
+
+		if ( SettingsRow( "Curvature", "r_postCrtCurvature" ) ) {
+			float v = cvarSystem->GetCVarFloat( "r_postCrtCurvature" );
+			if ( ImGui::SliderFloat( "Curvature", &v, 0.0f, 0.5f, "%.2f" ) ) { cvarSystem->SetCVarFloat( "r_postCrtCurvature", v ); }
+			CvarTipNamed( "r_postCrtCurvature", "barrel curvature of the glass. 0 = flat; the edges bow out to a black bezel." );
+			if ( RowResetButton( "reset##crtcurve" ) ) { NamedCvar( "r_postCrtCurvature" ).Reset(); }
+		}
+
+		if ( SettingsRow( "Vignette", "r_postCrtVignette" ) ) {
+			float v = cvarSystem->GetCVarFloat( "r_postCrtVignette" );
+			if ( ImGui::SliderFloat( "Vignette", &v, 0.0f, 1.0f, "%.2f" ) ) { cvarSystem->SetCVarFloat( "r_postCrtVignette", v ); }
+			CvarTipNamed( "r_postCrtVignette", "corner darkening. 0 = off." );
+			if ( RowResetButton( "reset##crtvig" ) ) { NamedCvar( "r_postCrtVignette" ).Reset(); }
+		}
+
+		ImGui::EndDisabled();
+		EndSettingsGroup();
+	}
+}
+
 static void DrawDbgGroup_EyeAdaptation()
 {
 	// HDR eye adaptation (Phase B1) fine-tuning. The on/off toggle lives in
@@ -7037,6 +7135,7 @@ static void DrawDbgTab_PostTemporal()
 	DrawDbgGroup_EyeAdaptation();
 	DrawDbgGroup_DepthOfField();
 	DrawDbgGroup_MotionBlur();
+	DrawDbgGroup_Crt();
 	DrawDbgGroup_MotionVectors();
 	DrawDbgGroup_FrameInterpolation();
 	DrawDbgGroup_FirstPersonBody();

@@ -22,6 +22,7 @@
 
 #include "renderparms.glsl"
 #include "tonemap.glsl"
+#include "crt.glsl"
 
 SAMPLER_BINDING(0) uniform sampler2D u_hdrScene;
 SAMPLER_BINDING(1) uniform sampler2D u_adaptedExposure;   // 1x1 eye-adaptation exposure (Phase B1)
@@ -41,10 +42,33 @@ float hash12( vec2 p ) {
 void main() {
 	vec2 uv = var_TexCoord;
 
+	// DUDE CRT monitor post (r_postCrt), Vulkan: folded into the resolve because the
+	// VK scene image is not sampleable in place for a standalone pass. Barrel curvature
+	// warps the scene sample position (outside the tube is black bezel); curvature 0
+	// skips the warp so the fetch stays exact. The mask/scanline shade is the very last
+	// step below. The backend only fills u_crtParms on Vulkan, so this whole block is a
+	// no-op on GL (GL runs RB_RHI_CrtPass at swap instead) and when r_postCrt is 0.
+	bool crtOn = u_crtParms.x > 0.5;
+	if ( crtOn && u_crtParms2.x > 0.0 ) {
+		uv = DudeCrtWarp( uv, u_crtParms2.x );
+		if ( any( lessThan( uv, vec2( 0.0 ) ) ) || any( greaterThan( uv, vec2( 1.0 ) ) ) ) {
+			fragColor = vec4( 0.0, 0.0, 0.0, 1.0 );
+			return;
+		}
+	}
+
 	// Chromatic aberration used to be folded in here; it now runs as a scene-only pass before the
 	// HUD (RB_RHI_ChromaticAberration), so the resolve is a straight fetch and localParam0.w is free
 	// for the DUDE white-hot tint.
 	vec3 color = dudeFiniteColor( texture( u_hdrScene, uv ).rgb );	// an overflowed pixel stays white
+
+	// DUDE CRT horizontal beam bleed, done HERE in HDR (before exposure/tonemap) so bright
+	// highlights smear sideways and then roll off like real phosphor bloom. No-op off VK / off.
+	if ( crtOn && u_crtParms3.x > 0.0 ) {
+		float texW = float( textureSize( u_hdrScene, 0 ).x );
+		vec3 hblur = DudeCrtHorizBlur( u_hdrScene, uv, ( texW > 0.0 ) ? 1.0 / texW : 0.0, u_crtParms3.y );
+		color = DudeCrtBleed( color, hblur, u_crtParms3.x );
+	}
 
 	// HDR bloom (Phase C): add the half-res glow into the linear scene BEFORE exposure/tonemap, so
 	// it's exposed and rolled off by the curve like real light. u_color.w = strength; 0 = off. The
@@ -115,6 +139,12 @@ void main() {
 		} else if ( dR.x < halfW && dR.y < halfH ) {
 			color = vec3( ( e.g + 9.0 ) / 12.0 );
 		}
+	}
+
+	// DUDE CRT: the outermost "display" transform — phosphor mask + scanline beam over
+	// the finished, tonemapped frame (scene + HUD). No-op unless the backend filled it.
+	if ( crtOn ) {
+		color = DudeCrtShade( color, uv, gl_FragCoord.xy, u_crtParms, u_crtParms2 );
 	}
 
 	fragColor = vec4( color, 1.0 );
