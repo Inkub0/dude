@@ -254,6 +254,10 @@ void RB_RHI_VolumetricLighting( rhi::RHI *r, const viewDef_s *viewDef );
 // HUD / FPS counter. Split out of the swap-time resolve for the resolve-folded frames
 // (Vulkan always; GL3 + r_hdr); GL3 without HDR uses RB_RHI_PostProcess instead.
 void RB_RHI_ChromaticAberration( rhi::RHI *r, const viewDef_s *viewDef, const idScreenRect *rectOverride = NULL );	// DUDE sub-native FSR2: rect of the display-size composite once the frame target switched to it
+// DUDE motion blur (r_motionBlur, docs/motion-blur.md; VK): Prepare builds the blur vectors + tiles at the render
+// size BEFORE FSR2; MotionBlur gathers over the (upscaled) scene after it, before eye-adapt/bloom and the HUD
+void RB_RHI_MotionBlurPrepare( rhi::RHI *r, const viewDef_s *viewDef );
+void RB_RHI_MotionBlur( rhi::RHI *r, const viewDef_s *viewDef, const idScreenRect *rectOverride = NULL );	// rectOverride: as RB_RHI_ChromaticAberration's
 // HDR eye adaptation (Phase B1): measure scene luminance, update the adapted exposure,
 // return the 1x1 exposure image for the resolve to sample (0 = use the static r_hdrExposure).
 // uvRect: the part of sceneImg the scene fills (offset.xy, scale.zw); NULL = all of it.
