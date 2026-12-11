@@ -43,6 +43,7 @@
 - `volumetric-lighting.md` / `volumetric-raster-plan.md` — volumetrics
 - `fsr-temporal-pipeline.md` — FSR2
 - `motion-blur.md` — velocity-buffer motion blur (r_motionBlur)
+- `vhs-post.md` / `crt-post.md` — worn VHS tape (r_postVhs), then the CRT monitor (r_postCrt)
 - `hdr-pipeline.md` — HDR
 - `skin-shading.md` — skin shading
 - `tessellation.md` — tessellation

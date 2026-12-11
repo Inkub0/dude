@@ -1464,6 +1464,7 @@ extern idCVar r_dofBlurRadius;			// DUDE: DoF max world blur radius (pixels)
 extern idCVar r_dofFocusStart;			// DUDE: DoF scene raw-depth where the blur begins
 extern idCVar r_dofFocusEnd;			// DUDE: DoF scene raw-depth where the blur maxes
 extern idCVar r_motionBlur;				// DUDE: velocity-buffer motion blur master toggle (VK; joins ComputeGfxCfgSignature)
+extern idCVar r_postVhs;				// DUDE: VHS tape post master toggle (allocates the VK post-resolve target; joins ComputeGfxCfgSignature)
 extern idCVar r_motionBlurCameraFps;	// DUDE: motion blur camera share = a 180-degree shutter at this fps (0 = off)
 extern idCVar r_motionBlurObjectFps;	// DUDE: motion blur object share = a 180-degree shutter at this fps (0 = off)
 extern idCVar r_motionBlurMaxRadius;	// DUDE: motion blur half-streak cap, share of the view height

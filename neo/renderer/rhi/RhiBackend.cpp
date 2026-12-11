@@ -89,6 +89,15 @@ extern idCVar r_postCrtBrightness;
 extern idCVar r_postCrtMaskSharp;
 extern idCVar r_postCrtGlow;
 extern idCVar r_postCrtGlowWidth;
+// DUDE VHS tape post (r_postVhs): a swap-time pass before the CRT on GL; on VK the resolve writes
+// rhiVhsRT and the VHS pass (with the CRT on top) writes the backbuffer
+extern idCVar r_postVhsLines;
+extern idCVar r_postVhsBleed;
+extern idCVar r_postVhsSharpen;
+extern idCVar r_postVhsSaturation;
+extern idCVar r_postVhsNoise;
+extern idCVar r_postVhsTracking;
+extern idCVar r_postVhsDropouts;
 extern idCVar r_rhiAA;
 extern idCVar r_fxaaStrength;
 extern idCVar r_hdrTonemap;
@@ -704,6 +713,38 @@ static bool RB_RHI_FillCrtParms( rhi::RenderParams &parms ) {
 	return true;
 }
 
+/*
+=============
+RB_RHI_VhsWanted / RB_RHI_FillVhsParms
+
+DUDE VHS tape post (r_postVhs, docs/vhs-post.md). The pass is its own draw with its own shader
+(vhs.frag), so its knobs ride the general slots instead of growing RenderParams:
+  localParam0 = ( on, vertical lines, snow, tracking )
+  localParam1 = ( dropouts, colour bleed, edge sharpening, saturation )
+  windowCoord = ( time in seconds, 1 if the quad's uv.y 0 is the screen's TOP, -, - )
+topDown: Vulkan post passes sampling a colour target cancel the scene flip, so their quad's
+uv.y = 0 is the top of the screen; on GL it is the bottom. The head-switching tear must sit at
+the bottom of the picture, so the shader needs to know.
+=============
+*/
+static bool RB_RHI_VhsWanted() {
+	return r_postVhs.GetInteger() > 0 && R_BackendSupportsEnhancements();
+}
+
+static void RB_RHI_FillVhsParms( rhi::RenderParams &parms, bool topDown ) {
+	parms.localParam0[0] = 1.0f;
+	parms.localParam0[1] = r_postVhsLines.GetFloat();
+	parms.localParam0[2] = r_postVhsNoise.GetFloat();
+	parms.localParam0[3] = r_postVhsTracking.GetFloat();
+	parms.localParam1[0] = r_postVhsDropouts.GetFloat();
+	parms.localParam1[1] = r_postVhsBleed.GetFloat();
+	parms.localParam1[2] = r_postVhsSharpen.GetFloat();
+	parms.localParam1[3] = r_postVhsSaturation.GetFloat();
+	// the tape's clock: wraps every 10 minutes, which keeps float precision fine for the field hash
+	parms.windowCoord[0] = (float)( Sys_Milliseconds() % 600000 ) * 0.001f;
+	parms.windowCoord[1] = topDown ? 1.0f : 0.0f;
+}
+
 static void RB_RHI_GammaBrightness( rhi::RHI *r ) {
 	if ( !r_gammaInShader.GetBool() ) {
 		return;		// hardware-gamma path (GLimp_SetGamma) handles it
@@ -792,47 +833,29 @@ static void RB_RHI_GammaBrightness( rhi::RHI *r ) {
 
 /*
 =============
-RB_RHI_CrtPass
+RB_RHI_SwapPostPass
 
-DUDE CRT monitor post (r_postCrt): the outermost display transform over the finished
-frame (3D + 2D/GUI/console), a clean-room aperture-grille / shadow-mask / slot-mask +
-scanline simulation (shaders/crt.*). GL ONLY — like RB_RHI_GammaBrightness it snapshots
-the backbuffer and redraws it, which the GL backend can do in place. On Vulkan the scene
-image isn't sampleable in place, so the same effect is folded into RB_RHI_HdrResolve's
-tail instead. Runs at swap, after gamma and before the capture (so screenshots match).
-mode 0 = exact passthrough: skipped entirely, so off is bit-identical.
+GL only: snapshot the finished frame (3D + 2D/GUI/console) into the oversized POT
+_currentRender texture and redraw it onto the framebuffer through prog, with parms (the
+caller's effect knobs; the screen-correction into the POT copy is filled here). Shared by the
+swap-time VHS and CRT passes, modelled on RB_RHI_GammaBrightness. On Vulkan the scene image
+isn't sampleable in place, so those effects run at the resolve instead.
 =============
 */
-static void RB_RHI_CrtPass( rhi::RHI *r ) {
-	if ( r_postCrt.GetInteger() <= 0 ) {
-		return;		// off → exact passthrough, skip the copy+draw entirely
-	}
-	// Vulkan folds CRT into the resolve (RB_RHI_HdrResolve); this standalone pass is GL-only.
-	if ( rhi::GetActiveBackendType() == rhi::BT_VULKAN ) {
-		return;
-	}
-
-	rhi::ShaderHandle prog = r->LoadShader( "crt" );
-	if ( !prog ) {
-		return;
-	}
-
+static void RB_RHI_SwapPostPass( rhi::RHI *r, rhi::ShaderHandle prog, rhi::RenderParams &parms ) {
 	int w = glConfig.vidWidth;
 	int h = glConfig.vidHeight;
 
 	// snapshot the finished frame (3D + 2D/GUI/console) into the oversized POT
-	// _currentRender texture, then re-post it onto the framebuffer through the CRT
+	// _currentRender texture, then re-post it onto the framebuffer through the effect
 	globalImages->currentRenderImage->CopyFramebuffer( 0, 0, w, h, true );
 
 	int potW = globalImages->currentRenderImage->uploadWidth;
 	int potH = globalImages->currentRenderImage->uploadHeight;
 
-	rhi::RenderParams parms;
-	memset( &parms, 0, sizeof( parms ) );
 	RB_RHI_IdentityMvp( parms.mvpMatrix );
 	parms.screenCorrection[0] = potW > 0 ? (float)w / potW : 1.0f;
 	parms.screenCorrection[1] = potH > 0 ? (float)h / potH : 1.0f;
-	RB_RHI_FillCrtParms( parms );
 
 	// fullscreen NDC quad (identity mvp), st 0..1 with GL bottom-left origin
 	rhi::BufferHandle vb, ib, ub;
@@ -876,6 +899,61 @@ static void RB_RHI_CrtPass( rhi::RHI *r ) {
 
 /*
 =============
+RB_RHI_VhsPass
+
+DUDE VHS tape post (r_postVhs), GL: the finished frame (scene + HUD) as a worn VHS recording
+(shaders/vhs.*). Runs at swap BEFORE RB_RHI_CrtPass, so the CRT shows the tape. On Vulkan the
+resolve feeds the same shader instead (RB_RHI_HdrResolve). Off = skipped entirely.
+=============
+*/
+static void RB_RHI_VhsPass( rhi::RHI *r ) {
+	if ( !RB_RHI_VhsWanted() || rhi::GetActiveBackendType() == rhi::BT_VULKAN ) {
+		return;
+	}
+	rhi::ShaderHandle prog = r->LoadShader( "vhs" );
+	if ( !prog ) {
+		return;
+	}
+	rhi::RenderParams parms;
+	memset( &parms, 0, sizeof( parms ) );
+	RB_RHI_FillVhsParms( parms, false );		// GL: the quad's uv.y 0 is the bottom; crtParms stay 0 (CRT is its own pass)
+	RB_RHI_SwapPostPass( r, prog, parms );
+}
+
+/*
+=============
+RB_RHI_CrtPass
+
+DUDE CRT monitor post (r_postCrt): the outermost display transform over the finished
+frame (3D + 2D/GUI/console), a clean-room aperture-grille / shadow-mask / slot-mask +
+scanline simulation (shaders/crt.*). GL ONLY — like RB_RHI_GammaBrightness it snapshots
+the backbuffer and redraws it, which the GL backend can do in place. On Vulkan the scene
+image isn't sampleable in place, so the same effect is folded into RB_RHI_HdrResolve's
+tail instead. Runs at swap, after gamma and the VHS pass, before the capture (so screenshots
+match). mode 0 = exact passthrough: skipped entirely, so off is bit-identical.
+=============
+*/
+static void RB_RHI_CrtPass( rhi::RHI *r ) {
+	if ( r_postCrt.GetInteger() <= 0 ) {
+		return;		// off → exact passthrough, skip the copy+draw entirely
+	}
+	// Vulkan folds CRT into the resolve (RB_RHI_HdrResolve); this standalone pass is GL-only.
+	if ( rhi::GetActiveBackendType() == rhi::BT_VULKAN ) {
+		return;
+	}
+
+	rhi::ShaderHandle prog = r->LoadShader( "crt" );
+	if ( !prog ) {
+		return;
+	}
+	rhi::RenderParams parms;
+	memset( &parms, 0, sizeof( parms ) );
+	RB_RHI_FillCrtParms( parms );
+	RB_RHI_SwapPostPass( r, prog, parms );
+}
+
+/*
+=============
 RB_RHI_HdrBeginFrame / RB_RHI_HdrResolve
 
 HDR render pipeline (r_hdr, docs/hdr-pipeline.md). When enabled, the whole frame
@@ -899,6 +977,12 @@ static bool						rbHdrCropFrame = false;			// the frame's world view went into a
 static bool						rbHdrCropMetered = false;		// that crop view's eye adaptation / bloom are measured
 static bool						rbHdrRtFloat = false;			// rhiHdrRT is RGBA16F (HDR) vs RGBA8 (off-HDR post) — recreate on change
 static bool						rbHdrAaFloat = false;			// rhiHdrAaRT is RGBA16F vs RGBA8 — must track rhiHdrRT's format
+// DUDE VHS tape post (r_postVhs), Vulkan: the display-size target the resolve writes its finished,
+// display-referred frame into, which the VHS pass then reads (a tape needs its neighbours along the
+// line, and the backbuffer can't be sampled). RGBA16F so the resolve's dither survives. Exists only
+// while r_postVhs is on.
+static rhi::RenderTargetHandle	rhiVhsRT = 0;
+static int						rhiVhsW = 0, rhiVhsH = 0;
 static rhi::ImageHandle			rbEyeExposureImg = 0;			// B1 eye-adapt: 1x1 adapted exposure, measured at end of the primary 3D view, sampled by the resolve
 static rhi::ImageHandle			rbBloomImg = 0;					// Phase C bloom: half-res glow, produced at end of the primary 3D view, added by the resolve
 static bool						rbHdrActiveThisFrame = false;	// scene post-target bound *right now* (view pass)
@@ -1047,7 +1131,8 @@ static void RB_RHI_HdrBeginFrame( rhi::RHI *r, const emptyCommand_t *cmds ) {
 		&& ( r_gamma.GetFloat() != 1.0f || r_brightness.GetFloat() != 1.0f );
 	const bool ldrPostWanted = vkMode && !wantHdr
 		&& ( r_postFilmGrain.GetFloat() > 0.0f || r_postChromaticAberration.GetFloat() > 0.0f
-		     || gammaWanted || r_rhiAA.GetInteger() > 0 || r_postCrt.GetInteger() > 0 );
+		     || gammaWanted || r_rhiAA.GetInteger() > 0 || r_postCrt.GetInteger() > 0
+		     || r_postVhs.GetInteger() > 0 );
 
 	if ( !wantHdr && !ldrPostWanted ) {
 		return;		// off → the frame stays on the backbuffer exactly as before
@@ -1117,6 +1202,19 @@ static void RB_RHI_HdrBeginFrame( rhi::RHI *r, const emptyCommand_t *cmds ) {
 	if ( wantAa && !rhiHdrAaRT ) {
 		rhiHdrAaRT = r->CreateRenderTarget( wantHdr ? rhi::IF_RGBA16F : rhi::IF_RGBA8, w, h );
 		rbHdrAaFloat = wantHdr;
+	}
+
+	// DUDE VHS (r_postVhs), Vulkan: the display-size target the resolve writes for the VHS pass.
+	// Freed when VHS turns off, on resize, on context loss. Creation failing just leaves VHS off.
+	const bool wantVhs = vkMode && RB_RHI_VhsWanted();
+	if ( rhiVhsRT && ( !wantVhs || rhiVhsW != dw || rhiVhsH != dh || r->GetRenderTargetImage( rhiVhsRT ) == 0 ) ) {
+		r->DestroyRenderTarget( rhiVhsRT );
+		rhiVhsRT = 0;
+	}
+	if ( wantVhs && !rhiVhsRT ) {
+		rhiVhsRT = r->CreateRenderTarget( rhi::IF_RGBA16F, dw, dh );
+		rhiVhsW = dw;
+		rhiVhsH = dh;
 	}
 
 	// DUDE: a crop-view frame (Quake 4's double vision; WORLD_SCENE_CROP) never runs FSR2 - that
@@ -1330,6 +1428,64 @@ static bool RB_RHI_HdrResolveSmaaFused( rhi::RHI *r, int w, int h ) {
 	return true;
 }
 
+/*
+=============
+RB_RHI_HdrVhs
+
+DUDE VHS tape post (r_postVhs), Vulkan: the last draw of the frame. The resolve has written the
+finished, display-referred frame (scene + HUD, tonemapped, gamma'd, grained) into rhiVhsRT; this
+reads it through the tape model (vhs.frag) onto the backbuffer and applies the CRT monitor on top
+in the same pass when r_postCrt is on - tape first, then the tube, as on GL. Called by
+RB_RHI_HdrResolve with the backbuffer bound again.
+=============
+*/
+static void RB_RHI_HdrVhs( rhi::RHI *r, int w, int h ) {
+	rhi::ShaderHandle prog = r->LoadShader( "vhs" );		// cached; the resolve already checked it loads
+	if ( !prog ) {
+		return;
+	}
+	r->SetViewport( 0, 0, w, h );
+	r->SetScissor( 0, 0, w, h );
+	backEnd.currentScissor.x1 = 0;
+	backEnd.currentScissor.y1 = 0;
+	backEnd.currentScissor.x2 = w - 1;
+	backEnd.currentScissor.y2 = h - 1;
+
+	rhi::RenderParams parms;
+	memset( &parms, 0, sizeof( parms ) );
+	RB_RHI_IdentityMvp( parms.mvpMatrix );
+	parms.screenCorrection[0] = 1.0f;		// exact-size source
+	parms.screenCorrection[1] = 1.0f;
+	RB_RHI_FillVhsParms( parms, true );		// a VK post pass sampling a colour target: uv.y 0 = the top
+	RB_RHI_FillCrtParms( parms );			// the CRT shows the tape (0 = off)
+
+	rhi::BufferHandle vb, ib, ub;
+	int vertOfs, idxOfs;
+	RB_RHI_AllocFullscreenQuad( r, &vb, &vertOfs, &ib, &idxOfs );
+	int uniOfs = r->AllocUniforms( &parms, sizeof( parms ), &ub );
+
+	rhi::PipelineDesc pd;
+	pd.stateBits = GLS_DEPTHFUNC_ALWAYS | GLS_DEPTHMASK;
+	pd.shader = prog;
+	pd.vertexLayout = rhi::VL_DRAWVERT;
+	pd.cullType = CT_TWO_SIDED;
+	r->BindPipeline( pd );
+
+	rhi::DrawArgs da;
+	memset( &da, 0, sizeof( da ) );
+	da.vertexBuffer = vb;
+	da.vertexOffset = vertOfs;
+	da.indexBuffer = ib;
+	da.firstIndex = idxOfs / (int)sizeof( glIndex_t );
+	da.indexCount = 6;
+	da.uniformBuffer = ub;
+	da.uniformOffset = uniOfs;
+	da.uniformSize = sizeof( parms );
+	da.textures[0] = r->GetRenderTargetImage( rhiVhsRT );
+	r->Draw( da );
+	backEnd.pc.c_drawElements++;
+}
+
 static void RB_RHI_HdrResolve( rhi::RHI *r ) {
 	if ( !rbHdrActiveThisFrame ) {
 		return;
@@ -1362,7 +1518,13 @@ static void RB_RHI_HdrResolve( rhi::RHI *r ) {
 	// CRT post (r_postCrt) folds into the main resolve body below, not the fused SMAA
 	// resolve — skip the fused fast path when CRT is on so the fold runs. Opt-in, so this
 	// only diverges when CRT is active; off = the fused path is taken exactly as before.
-	if ( !rbFsrRanThisFrame && !rbHdrCompositeActive && r_postCrt.GetInteger() <= 0
+	// DUDE VHS (r_postVhs), Vulkan: the resolve draws into rhiVhsRT and the VHS pass (with the CRT on
+	// top) writes the backbuffer - so, like CRT, it needs the main resolve body, not the fused one.
+	// Not under r_pbrDebugView, which shows the stored values untouched.
+	const bool vhsVk = rhi::GetActiveBackendType() == rhi::BT_VULKAN && RB_RHI_VhsWanted() && rhiVhsRT != 0
+		&& r->GetRenderTargetImage( rhiVhsRT ) != 0 && !RB_RHI_DisplayTransformBypassed()
+		&& r->LoadShader( "vhs" ) != 0;		// checked up front: once the resolve writes rhiVhsRT, the pass must run
+	if ( !rbFsrRanThisFrame && !rbHdrCompositeActive && r_postCrt.GetInteger() <= 0 && !vhsVk
 	     && RB_RHI_HdrResolveSmaaFused( r, w, h ) ) {
 		return;
 	}
@@ -1454,7 +1616,8 @@ static void RB_RHI_HdrResolve( rhi::RHI *r ) {
 	// sampled in place for a standalone pass, and the HUD has already composited into the
 	// source buffer, so this is the one full-frame (scene + HUD) point on VK. GL leaves these
 	// zero (RB_RHI_CrtPass runs at swap instead); off = the crtParms stay the memset zero above.
-	if ( rhi::GetActiveBackendType() == rhi::BT_VULKAN && !RB_RHI_DisplayTransformBypassed() ) {
+	// Under VHS the CRT moves to the VHS pass below, after the tape.
+	if ( rhi::GetActiveBackendType() == rhi::BT_VULKAN && !RB_RHI_DisplayTransformBypassed() && !vhsVk ) {
 		RB_RHI_FillCrtParms( parms );
 	}
 
@@ -1463,6 +1626,11 @@ static void RB_RHI_HdrResolve( rhi::RHI *r ) {
 	int vertOfs, idxOfs;
 	RB_RHI_AllocFullscreenQuad( r, &vb, &vertOfs, &ib, &idxOfs );
 	int uniOfs = r->AllocUniforms( &parms, sizeof( parms ), &ub );
+
+	// VHS: the finished frame goes to the tape's source target instead of the backbuffer
+	if ( vhsVk ) {
+		r->BeginTargetPass( rhiVhsRT, NULL );
+	}
 
 	rhi::PipelineDesc pd;
 	pd.stateBits = GLS_DEPTHFUNC_ALWAYS | GLS_DEPTHMASK;
@@ -1491,6 +1659,11 @@ static void RB_RHI_HdrResolve( rhi::RHI *r ) {
 	r->Draw( da );
 
 	backEnd.pc.c_drawElements++;
+
+	if ( vhsVk ) {
+		r->EndPass();		// back to the frame target (the backbuffer)
+		RB_RHI_HdrVhs( r, w, h );
+	}
 }
 
 /*
@@ -1524,6 +1697,8 @@ void RB_RHI_Shutdown( void ) {
 	rhiHdrCompositeRT = 0;
 	rhiHdrCompW = rhiHdrCompH = 0;
 	rbHdrCompositeActive = false;
+	rhiVhsRT = 0;
+	rhiVhsW = rhiVhsH = 0;
 
 	// SMAA edge/weight/scene targets + LUTs (this file's statics). On GL3 the LUTs
 	// are raw GL names GL3Backend::Shutdown() doesn't track, so delete them here
@@ -4838,6 +5013,8 @@ void RB_RHI_ExecuteBackEndCommands( const emptyCommand_t *cmds ) {
 			// DUDE CRT monitor post (r_postCrt), GL: the outermost pass over the finished
 			// frame (scene + HUD), after gamma and before the capture so screenshots match.
 			// Vulkan folds this into RB_RHI_HdrResolve instead. No-op when r_postCrt is 0.
+			// The VHS tape (r_postVhs) comes first: the tape is the signal, the CRT shows it.
+			RB_RHI_VhsPass( r );
 			RB_RHI_CrtPass( r );
 			if ( rbCaptureDest ) {
 				// back buffer still holds the finished frame; front-buffer

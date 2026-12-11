@@ -2596,6 +2596,21 @@ static CVarOption postProcessOptions[] = {
 	} ),
 	// Weapon-reload depth of field: the on/off toggle (tuning sliders are in Debug -> Depth of Field).
 	CVarOption( "r_dof", "Weapon-Reload Depth of Field", OT_BOOL ),
+	// VHS tape: the on/off toggle only; the look knobs live in Debugging -> Post & Temporal -> VHS Tape.
+	// Listed before the CRT because it runs before it: the tape is the signal, the CRT shows it.
+	CVarOption( "r_postVhs", []( idCVar& cvar ) {
+		ImGui::SeparatorText( "VHS Tape" );
+		bool on = cvar.GetInteger() > 0;
+		if ( ImGui::Checkbox( "VHS Tape", &on ) ) {
+			cvar.SetInteger( on ? 1 : 0 );
+		}
+		AddCVarOptionTooltips( cvar, "The whole frame (scene + HUD) as a worn VHS recording: smeared colour lagging\n"
+			"behind objects, soft picture with edge halos, jittery lines, the tear along the bottom,\n"
+			"a tracking band that rolls through now and then, snow and dropouts. Runs before the\n"
+			"CRT Monitor below, so the two combine like a tape played on an old TV. Fine-tuning\n"
+			"lives in Debugging -> Post & Temporal -> VHS Tape.\n"
+			"opengl3 / Vulkan; off = the frame is unchanged." );
+	} ),
 	// CRT monitor emulation: the on/off + mask-type selector only. All the look knobs
 	// (scanlines, mask, beam bleed, brightness, curvature, vignette) live in Debugging -> CRT Monitor.
 	CVarOption( "r_postCrt", []( idCVar& cvar ) {
@@ -6094,6 +6109,64 @@ static void DrawDbgGroup_DepthOfField()
 	}
 }
 
+// one VHS look slider (all 0..max floats, read live)
+static void VhsSlider( const char *label, const char *cvarName, float maxV, const char *fmt, const char *tip, const char *resetId )
+{
+	if ( SettingsRow( label, cvarName ) ) {
+		float v = cvarSystem->GetCVarFloat( cvarName );
+		if ( ImGui::SliderFloat( label, &v, 0.0f, maxV, fmt ) ) { cvarSystem->SetCVarFloat( cvarName, v ); }
+		CvarTipNamed( cvarName, tip );
+		if ( RowResetButton( resetId ) ) { NamedCvar( cvarName ).Reset(); }
+	}
+}
+
+static void DrawDbgGroup_Vhs()
+{
+	// VHS tape (r_postVhs, docs/vhs-post.md) fine-tuning. The on/off toggle lives in Graphics ->
+	// Post-Processing; these are the look knobs. Read live (no restart). opengl3 / Vulkan.
+	if ( BeginSettingsGroup( "VHS Tape", &NamedCvar( "r_postVhs" ) ) ) {
+
+		const bool backendOk = R_BackendSupportsEnhancements();
+		if ( !backendOk ) {
+			SettingsNoteDisabled( "Needs the opengl3 or Vulkan backend." );
+		}
+		ImGui::BeginDisabled( !backendOk );
+
+		if ( SettingsRow( "VHS Tape", "r_postVhs" ) ) {
+			bool on = cvarSystem->GetCVarInteger( "r_postVhs" ) > 0;
+			if ( ImGui::Checkbox( "VHS Tape##vhsdbg", &on ) ) { cvarSystem->SetCVarInteger( "r_postVhs", on ? 1 : 0 ); }
+			CvarTipNamed( "r_postVhs", "the finished frame as a worn VHS recording, before the CRT Monitor." );
+		}
+
+		ImGui::BeginDisabled( cvarSystem->GetCVarInteger( "r_postVhs" ) <= 0 );
+
+		if ( SettingsRow( "Vertical Lines", "r_postVhsLines" ) ) {
+			int v = idMath::Ftoi( cvarSystem->GetCVarFloat( "r_postVhsLines" ) );
+			if ( ImGui::SliderInt( "Vertical Lines", &v, 0, 1080, v > 0 ? "%d" : "display" ) ) { cvarSystem->SetCVarFloat( "r_postVhsLines", (float)v ); }
+			CvarTipNamed( "r_postVhsLines", "vertical resolution of the tape picture: 480 = an NTSC frame, 240 = one field "
+				"(chunkier). 0 = the display's own rows." );
+			if ( RowResetButton( "reset##vhslines" ) ) { NamedCvar( "r_postVhsLines" ).Reset(); }
+		}
+		VhsSlider( "Colour Bleed", "r_postVhsBleed", 1.0f, "%.2f", "how wide colour smears sideways and how far it lags to "
+			"the right of its object. 0 = the least the format allows.", "reset##vhsbleed" );
+		VhsSlider( "Edge Sharpening", "r_postVhsSharpen", 1.0f, "%.2f", "the deck's detail enhancer: light / dark halos "
+			"ringing beside edges. 0 = off.", "reset##vhssharp" );
+		VhsSlider( "Saturation", "r_postVhsSaturation", 1.5f, "%.2f", "colour saturation; worn tape loses colour. "
+			"1 = unchanged, 0 = black and white.", "reset##vhssat" );
+		VhsSlider( "Tape Noise", "r_postVhsNoise", 1.0f, "%.2f", "snow along the lines plus colour noise (hue wobble, "
+			"blotches). 0 = clean.", "reset##vhsnoise" );
+		VhsSlider( "Tracking Errors", "r_postVhsTracking", 1.0f, "%.2f", "line jitter, a slow skew, the head-switching "
+			"tear along the bottom and a noisy band rolling down the picture now and then. 0 = a perfectly locked deck.",
+			"reset##vhstrack" );
+		VhsSlider( "Dropouts", "r_postVhsDropouts", 1.0f, "%.2f", "short white streaks where oxide has shed from the tape. "
+			"0 = none.", "reset##vhsdrop" );
+
+		ImGui::EndDisabled();	// r_postVhs off
+		ImGui::EndDisabled();	// !backendOk
+		EndSettingsGroup();
+	}
+}
+
 static void DrawDbgGroup_Crt()
 {
 	// CRT monitor emulation (r_postCrt) fine-tuning. The on/off + mask-type selector lives in
@@ -7135,6 +7208,7 @@ static void DrawDbgTab_PostTemporal()
 	DrawDbgGroup_EyeAdaptation();
 	DrawDbgGroup_DepthOfField();
 	DrawDbgGroup_MotionBlur();
+	DrawDbgGroup_Vhs();		// before the CRT, as in the frame
 	DrawDbgGroup_Crt();
 	DrawDbgGroup_MotionVectors();
 	DrawDbgGroup_FrameInterpolation();

@@ -3300,6 +3300,7 @@ uint64_t VulkanBackend::ComputeGfxCfgSignature() const {
 	mixB( r_hdr ); mixB( r_fsr ); mixB( r_ssao ); mixB( r_ssr ); mixB( r_shadowMapping );
 	mixB( r_volumetrics ); mixB( r_motionVectors ); mixB( r_gpuSkinning );
 	mixB( r_motionBlur );		// forces the velocity prepass + allocates the motion blur targets (its sliders resize nothing)
+	mixB( r_postVhs );			// allocates the display-size target the resolve writes for the VHS pass (its sliders resize nothing)
 	mixI( r_rhiAA ); mixI( r_shadowMapSize ); mixI( r_shadowMapPointSize );
 	mixI( r_shadowMapPointLimit ); mixI( r_shadowMapCacheMB );	// change the cube set / cache budget -> evict + (re)alloc cubes
 	// RT scene / RT passes (toggling any builds or tears the TLAS + NRD / RT targets)
