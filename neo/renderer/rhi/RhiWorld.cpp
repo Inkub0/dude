@@ -10540,6 +10540,7 @@ static void RB_RHI_ReStirDIGatherParms( const diPassCtx_t &c, rhi::RenderParams 
 	parms.localParam1[0] = (float)( tr.frameCount & 0xFFFF );			// RNG decorrelation per frame
 	parms.texGen0S[0] = (float)idMath::ClampInt( 1, 16, r_rtEmissiveSamples.GetInteger() );	// emitter area samples averaged per shade (far-field, restir_di_shade.glsl)
 	parms.texGen0S[1] = r_rtEmissiveCheapTarget.GetBool() ? 1.0f : 0.0f;	// emitter candidates weighed analytically (diTargetLight)
+	parms.texGen0S[2] = (float)idMath::ClampInt( 0, 511, r_rtDiGatherProfile.GetInteger() );	// DIAG: restir_di_prof's removal bits (0 in every other program)
 	parms.texGen0S[3] = 0.0f;	// restir_di.frag diOpaqueZero: ALWAYS 0 (an exact late re-derivation the shader compiler cannot merge away)
 	parms.localParam1[2] = cbParity;									// checkerboard parity (0 = off)
 	// gather runs at rw x rh: gl_FragCoord -> [0,1] uv is 1/rw, -> the full-res depth tc carries the (w/rw)
@@ -11247,7 +11248,9 @@ static void RB_RHI_ReStirDIPass( rhi::RHI *r, const viewDef_t *viewDef ) {
 	// emitter area shade in the candidate loop, the material read before it - only compiled into restir_di_full, so the program
 	// everybody runs does not carry their registers (2026-11-03). Either debug A/B off -> the full-target program.
 	const bool diFullTarget = !r_rtEmissiveCheapTarget.GetBool() || !r_rtReStirDICheapTarget.GetBool();
-	rhi::ShaderHandle prog = r->LoadShader( diFullTarget ? "restir_di_full" : "restir_di" );	// fresh 1-spp gather -> radiance
+	// DIAG r_rtDiGatherProfile: the default program with removable pieces (restir_di_prof.frag DI_PROFILE), cheap targets only
+	const bool diProfile = !diFullTarget && r_rtDiGatherProfile.GetInteger() != 0;
+	rhi::ShaderHandle prog = r->LoadShader( diFullTarget ? "restir_di_full" : diProfile ? "restir_di_prof" : "restir_di" );	// fresh 1-spp gather -> radiance
 	if ( !prog ) {
 		return;
 	}
