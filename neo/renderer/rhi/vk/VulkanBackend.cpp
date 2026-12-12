@@ -7966,7 +7966,9 @@ recording here.
 bool VulkanBackend::NrdCreate( int w, int h ) {
 	const bool wantSigma = r_nrdSigma.GetBool();
 	const bool wantRelax = r_rtReStirDI.GetBool();		// R6: DI is ReLAX-only, so the ReLAX pair joins the instance whenever DI is on
-	const bool wantGiSep = wantRelax && r_rtReStirDIGiSeparate.GetBool();	// the separate bounce's own RELAX_DIFFUSE_SH
+	// the separate bounce's own RELAX_DIFFUSE_SH - only when the bounce can exist (RT GI on) in SH mode, so the default-on cvar
+	// costs no history pool while DI runs without GI (r_rtgi + r_rtReStirDISH are in ComputeGfxCfgSignature: a flip rebuilds)
+	const bool wantGiSep = wantRelax && r_rtReStirDIGiSeparate.GetBool() && r_rtgi.GetBool() && r_rtReStirDISH.GetBool();
 	if ( nrdInstance != NULL && nrdW == w && nrdH == h && nrdSigma == wantSigma && nrdRelax == wantRelax && nrdGiSep == wantGiSep ) {
 		return true;
 	}

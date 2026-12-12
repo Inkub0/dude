@@ -165,7 +165,7 @@ exclusive until DI gets its own NRD instance (fine while DI is debug-only).
 | `r_rtReStirDIGradientReset` | 0.2 | **R1** exact relative change that resets ReLAX history outright (`IN_DISOCCLUSION_THRESHOLD_MIX`). |
 | `r_rtReStirDIBoost` | 3 | **R3a** K picks + K rays on clustered YOUNG pixels (revealed from behind an occluder / entered the screen / held a few frames); 0 or 1 = off, 2..4 = K. Default 3 since 2026-11-03 (user tuning; 2 since 2026-10-12). |
 | `r_rtReStirDIBoostHistory` | 2 | **R3a** NRD-history trigger: frames below which a pixel is boosted (stays until 2x, capped at `r_rtReStirDIHistory`); 0 = off, only true disocclusion + screen entry (held 4 frames). 0.9.7 shipped 4 (with `r_rtReStirDIBoostConfidence` 0.3, a low-confidence trigger) for the shadow-smear fix: +1.9 ms at Path Tracing for no visible gain once the gradient fix had stopped the smear. Back to 2 on 2026-10-29, the confidence trigger removed, configs on 4 migrated by config schema 4 (docs/rtx-sigma-shadows.md, M1). |
-| `r_rtReStirDIGiSeparate` | 0 | the GI bounce (with `r_rtgi`) denoised on its OWN ReLAX SH instead of inside the DI buffer; see "Separate GI denoise" below. Rebuilds NRD (gfx signature). SH mode only. |
+| `r_rtReStirDIGiSeparate` | 1 | the GI bounce (with `r_rtgi`) denoised on its OWN ReLAX SH instead of inside the DI buffer; see "Separate GI denoise" below. Rebuilds NRD (gfx signature). SH mode only. |
 | `r_rtReStirDIGiHistoryMs` / `GiFastMs` / `GiAtrous` | 2000 / 500 / 4 | the separate bounce's ReLAX history / fast history (ms) and A-trous passes; every other ReLAX knob is DI's. |
 | `r_rtReStirDIGiPrepass` / `GiPhi` / `GiFastClamp` / `GiFirefly` | 30 / 2.0 / 2.5 / 1 | the separate bounce's prepass blur, luminance edge stopping, fast-history clamp and anti-firefly (NRD defaults / the calming test): DI's 12 / 0.6 / 1.7 / 0 left it boiling "a little less" (user, 2026-12-12). |
 
@@ -1256,7 +1256,7 @@ small: boosted (young, disoccluded) pixels read darker than the plain gather in 
 uses the main loop's target. Gate (user, 2026-10-27): no dark fringe at disocclusions, Vulkan validation (only the known NRD
 messages) and ASAN clean - merged.
 
-## Separate GI denoise (2026-12-12, `feat/rtx-restir-di-gi-separate`, default OFF, user test pending)
+## Separate GI denoise (2026-12-12, `feat/rtx-restir-di-gi-separate`, default ON, user-validated)
 
 **Symptom:** boiling under strong lights in emissive mode, with the denoise otherwise clean. **Bisect (user, 2026-12-12):**
 `r_rtgi 0` removes it; `r_rtgiLightScale 0` (no light at the bounce hits) removes it; `r_rtgiEmissive 0`, `r_rtgiShadow 0`,
@@ -1292,5 +1292,9 @@ second dispatch costs too much even trimmed, the fallback is A (combined only wh
 **First user test (2026-12-12, defaults restored):** separate on = boiling "a little less", fireflies "sensibly less", flickering
 lights fine - not gone. Alone the bounce is far noisier for its brightness than DI + bounce were, so DI's luminance edge
 stopping (phi 0.6) stopped the A-trous at its own noise, and the calming test had the fast clamp at 2.5 (a leftover). The bounce
-got its own prepass / phi / fast clamp / anti-firefly (30 / 2.0 / 2.5 / on). Retest pending.
+got its own prepass / phi / fast clamp / anti-firefly (30 / 2.0 / 2.5 / on). Retest: boiling gone.
+
+**Validated (user, 2026-12-12):** with the bounce-only knobs the boiling is gone ("really satisfied"); flickering lights fine.
+**Default ON** (user decision, an exception to the opt-in rule): inert unless ReSTIR DI + RT GI + SH run, and NRD only adds the
+second ReLAX's history pool in that case. Exposed in the settings menu, DI Denoiser -> Separate GI Denoise.
 

@@ -5919,7 +5919,7 @@ static void DrawDbgGroup_DIDenoiser()
 			"BOILS under strong lights, worst in Emissive Mode. Same look otherwise (added back before the bump-detail resolve "
 			"and the specular reshade); DI's own response is unchanged; the bounce lags a light change a little more. Costs a "
 			"second ReLAX dispatch (r_vkGpuTime: restir.di.denoise.gi + restir.di.gicopy). Needs RT GI + SH Bump Detail. "
-			"Toggling rebuilds the denoiser (a short hitch). (r_rtReStirDIGiSeparate)" );
+			"Toggling rebuilds the denoiser (a short hitch). Default on. (r_rtReStirDIGiSeparate)" );
 		ImGui::EndDisabled();
 		if ( !giSepPossible && !s_rows.filtering ) { ImGui::SameLine(); SettingsNoteDisabled( "(needs RT GI + SH Bump Detail)" ); }
 		ImGui::BeginDisabled( !giSepPossible || !r_rtReStirDIGiSeparate.GetBool() );
