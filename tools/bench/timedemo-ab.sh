@@ -14,6 +14,11 @@
 #   set tiers  : the per-pass GPU profile of every tier, one RELEASE build (build-linux-release/dude): A / B Path Tracing
 #                Nightmare (emissive mode / placed lights), C RTX hybrid Nightmare, D raster Nightmare, E raster Medium
 #                (CPU-bound probe); Vulkan throughout. 2 rounds are enough
+#   set spikes : what the slow (1%-low) frames spend their time on - r_frameTrace per-frame rows + r_vkGpuTime 4, one RELEASE
+#                build: A Path Tracing emissive mode, B placed lights, C raster Nightmare (control). Then
+#                tools/bench/frametrace_spikes.py <result dir>. WARMUPS=1 ... spikes 1 is enough
+#   set gatherprof : the ReSTIR DI gather's cost split in emissive mode (r_rtDiGatherProfile bits, the image is wrong):
+#                A = nothing removed, B-I = one piece each. One RELEASE build, 2 rounds
 #   set m1     : ReSTIR DI boost knob split at Path Tracing Nightmare (4 variants)
 #   set serial : the light-serial fix, two BINARIES at Path Tracing Nightmare - A = build/dude-noserialfix, B = build/dude
 #   set load   : the timeDemo's map load - A = like a level load (com_timeDemoLevelLoad 1, the default), B = the old
@@ -314,8 +319,38 @@ case "$SET" in
 		DESC[D]="raster Nightmare, Vulkan";                            ARGS[D]="+set dude_rtx 0 +dudePreset 5";    BINV[D]="$RB"
 		DESC[E]="raster Medium, Vulkan (CPU-bound probe)";             ARGS[E]="+set dude_rtx 0 +dudePreset 2";    BINV[E]="$RB"
 		;;
+	spikes)
+		# 2026-12-12: what the 1%-low frames spend their time on (r_frameTrace: one CSV row per frame - wall time, the CPU
+		# frontend steps, every CPU wait on the GPU, events, camera turn, and at r_vkGpuTime 4 every GPU pass down to the NRD
+		# dispatches). tools/bench/frametrace_spikes.py <run dir or OUT> reads them. One release build; C is the control.
+		PRESET=5; RTX=2; SEED_EMISSIVE=1
+		RB="$REPO/build-linux-release/dude"
+		TR="+set r_frameTrace 1 +set r_vkGpuTime 4"
+		NAMES=( A B C )
+		DESC[A]="Path Tracing Nightmare, emissive mode (as played)";   ARGS[A]="+set r_rtEmissiveLighting 1 $TR";   BINV[A]="$RB"
+		DESC[B]="Path Tracing Nightmare, placed lights only";          ARGS[B]="$TR";                               BINV[B]="$RB"
+		DESC[C]="raster Nightmare, Vulkan (control)";                  ARGS[C]="+set dude_rtx 0 +dudePreset 5 $TR"; BINV[C]="$RB"
+		;;
+	gatherprof)
+		# 2026-12-12: the ReSTIR DI gather's cost split in emissive mode, ported to today's gather: r_rtDiGatherProfile bits each
+		# REMOVE one piece (restir_di_prof; the image is wrong - timing only). A = the profile program removing nothing (256),
+		# the reference every other variant compares to. Read restir.di.gather (and boost) per variant. 2 rounds are enough.
+		PRESET=5; RTX=2; SEED_EMISSIVE=1
+		RB="$REPO/build-linux-release/dude"
+		EM="+set r_rtEmissiveLighting 1"
+		NAMES=( A B C D E F G H I )
+		DESC[A]="profile program, nothing removed (256)";       ARGS[A]="$EM +set r_rtDiGatherProfile 256";  BINV[A]="$RB"
+		DESC[B]="no GI block (bounce + cache update)";          ARGS[B]="$EM +set r_rtDiGatherProfile 1";    BINV[B]="$RB"
+		DESC[C]="no emitter rows at the bounce hit";            ARGS[C]="$EM +set r_rtDiGatherProfile 2";    BINV[C]="$RB"
+		DESC[D]="no tail serve (hit never reads the cache)";    ARGS[D]="$EM +set r_rtDiGatherProfile 4";    BINV[D]="$RB"
+		DESC[E]="no DI shadow ray";                             ARGS[E]="$EM +set r_rtDiGatherProfile 8";    BINV[E]="$RB"
+		DESC[F]="one DI candidate only";                        ARGS[F]="$EM +set r_rtDiGatherProfile 16";   BINV[F]="$RB"
+		DESC[G]="no cache update";                              ARGS[G]="$EM +set r_rtDiGatherProfile 32";   BINV[G]="$RB"
+		DESC[H]="no placed lights at the bounce hit";           ARGS[H]="$EM +set r_rtDiGatherProfile 64";   BINV[H]="$RB"
+		DESC[I]="no dominant shadow ray at the bounce hit";     ARGS[I]="$EM +set r_rtDiGatherProfile 128";  BINV[I]="$RB"
+		;;
 	*)
-		sed -n '2,40p' "$0"
+		sed -n '2,46p' "$0"
 		exit 1
 		;;
 esac
