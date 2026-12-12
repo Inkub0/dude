@@ -22,6 +22,9 @@
 //                           (the overlay is about the denoiser's field, weapon pixels included).
 //   u_screenCorrection.xy = 1 / (rw, rh)  - the reduced-res DI texel in the view's 0..1 uv (the 2x2 footprint)
 //   u_depthTexRecip.xy    = (w/uploadW, h/uploadH)  - view uv -> depth tc (the POT depth image)
+//   u_localParam1.z       = r_rtReStirDIGiSeparate, mode 0 only: the separately denoised / copied GI bounce (unit 9, same res as
+//                           u_src) is ADDED, so views 1 / 2 still show direct + bounce as in combined mode. 0 = none, 1 = YCoCg
+//                           (its ReLAX SH0), 2 = linear (the raw copy)
 
 #include "renderparms.glsl"
 
@@ -40,6 +43,19 @@ vec3 nrdYCoCgToLinear( vec3 c ) {
 	if ( u_localParam1.y > 0.5 ) { return max( c, vec3( 0.0 ) ); }	// R2: the source is already linear (ReLAX)
 	float t = c.x - c.z;
 	return max( vec3( t + c.y, c.x + c.z, t - c.y ), vec3( 0.0 ) );
+}
+
+SAMPLER_BINDING(9) uniform sampler2D u_giSrc;		// the separate bounce (u_localParam1.z), black otherwise
+
+// u_src at t (decoded) + the separate bounce when there is one
+vec3 diSrcAt( vec2 t ) {
+	vec3 v = nrdYCoCgToLinear( texture( u_src, t ).rgb );
+	if ( u_localParam1.z > 0.5 ) {
+		vec3 g = texture( u_giSrc, t ).rgb;
+		if ( u_localParam1.z < 1.5 ) { float q = g.x - g.z; g = vec3( q + g.y, g.x + g.z, q - g.y ); }	// ReLAX SH0: YCoCg
+		v += max( g, vec3( 0.0 ) );
+	}
+	return v;
 }
 
 float linDepth( float raw ) { return -1.0 / ( min( raw, 0.9994 ) * depth_consts.x + depth_consts.y ); }	// positive linear view depth
@@ -106,12 +122,12 @@ void main() {
 			float dw  = exp( -abs( d0 - dk ) / max( d0, 1.0 ) * u_localParam0.y );	// relative depth (scale-invariant)
 			float nw  = pow( max( dot( n0, nk ), 0.0 ), u_localParam0.z );
 			float wk  = bw[k] * dw * nw;
-			sum  += nrdYCoCgToLinear( texture( u_src, gUV ).rgb ) * wk;
+			sum  += diSrcAt( gUV ) * wk;
 			wsum += wk;
 		}
-		gi = ( wsum > 1.0e-4 ) ? sum / wsum : nrdYCoCgToLinear( texture( u_src, uv ).rgb );	// degenerate: fall back to bilinear
+		gi = ( wsum > 1.0e-4 ) ? sum / wsum : diSrcAt( uv );	// degenerate: fall back to bilinear
 	} else {
-		gi = nrdYCoCgToLinear( texture( u_src, uv ).rgb );			// plain bilinear (the sampler upscales)
+		gi = diSrcAt( uv );											// plain bilinear (the sampler upscales)
 	}
 	fragColor = vec4( gi, 1.0 );
 }

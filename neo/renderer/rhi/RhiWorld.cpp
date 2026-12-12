@@ -502,6 +502,13 @@ static int   rhiReStirDIW = 0, rhiReStirDIH = 0;
 static bool  rhiReStirDIRanThisView = false;		// DI gather produced this view (debug-overlay gate)
 static bool  rhiReStirDIDenoisedThisView = false;	// the shared REBLUR_DIFFUSE denoise ran for DI this view -> GetRtgiOutputImage is the denoised DI
 static int  rhiReStirDIHistFrames = 0;					// R0: the ReBLUR history length handed to NRD this view (debug view 4's ramp)
+// r_rtReStirDIGiSeparate (docs/rtx-restir-di.md "Separate GI denoise"): the gather stored its bounce apart this view (side record),
+// restir_di_gicopy.frag laid it out in rhiReStirDIGiRT (the RTGI MRT layout: SH0 att0, SH1 att2) and channel 1 denoised it
+static rhi::RenderTargetHandle rhiReStirDIGiRT = 0;
+static int   rhiReStirDIGiW = 0, rhiReStirDIGiH = 0;
+static bool  rhiReStirDIGiSepThisView = false;			// the bounce is NOT in the DI buffer this view: the apply must add rhiReStirDIGiRT / its denoise
+static bool  rhiReStirDIGiDenoisedThisView = false;		// GetRtgiBounceImage / Sh1Image hold this view's denoised bounce
+static bool  rhiReStirDIGiPrevValid = false;			// the bounce denoised last frame (else its history restarts)
 static void RB_RHI_RtgiFogCoefs( const viewDef_t *viewDef, float &strength, float &coef );	// defined with RB_RHI_RtgiApply below
 // ReSTIR DI world-only G-buffer: when DI lights the scene, the normal + depth prepasses run in two phases - the
 // WORLD first, the DI chain on that (depth / normals / albedo / velocity without the weapon), then the view weapon
@@ -5764,6 +5771,7 @@ void RB_RHI_ResetWorldTargets( void ) {
 	rhiReStirDIYoungRT[0] = rhiReStirDIYoungRT[1] = 0;	rhiReStirDIYoungW = rhiReStirDIYoungH = 0;	rhiReStirDIYoungValid = false;
 	s_diLightMapBuf = 0;	s_diLightMapAddr = 0;
 	rhiReStirDIGiBuf = 0;	rhiReStirDIGiAddr = 0;	rhiReStirDIGiCells = 0;	// the boost's GI side buffer
+	rhiReStirDIGiRT = 0;	rhiReStirDIGiW = rhiReStirDIGiH = 0;	rhiReStirDIGiPrevValid = false;	// the separate bounce's NRD input
 	s_sceneLightSlotFrame[0] = s_sceneLightSlotFrame[1] = s_sceneLightSlotFrame[2] = -1;
 	rhiRtaoVelRT = 0;			rhiRtaoVelW = rhiRtaoVelH = 0;
 	rhiRtBlurRayRT = rhiRtBlurPingRT = rhiRtBlurMaskRT = rhiRtBlurTileRT[0] = rhiRtBlurTileRT[1] = 0;
@@ -10680,7 +10688,7 @@ static void RB_RHI_ReStirDIBoostParms( rhi::RHI *r, const viewDef_t *viewDef, bo
 }
 
 // R3a boost: the per-texel side record buffer -> b.boostRun, its address in u_texGen0T
-static void RB_RHI_ReStirDIBoostSide( rhi::RHI *r, int rw, int rh, diBoost_t &b, rhi::RenderParams &parms ) {
+static void RB_RHI_ReStirDIBoostSide( rhi::RHI *r, int rw, int rh, bool giSepWant, diBoost_t &b, rhi::RenderParams &parms ) {
 	// The R3a boost's SIDE RECORD per texel (rhiReStirDIGiBuf, restir_di.frag DI_BOOST_SIDE_FLOATS): the plain gather writes it
 	// for the clustered-young texels - the GI term it added (2026-11-02: the boost re-traced the whole bounce to rebuild it,
 	// 2.4 ms of a 3.8 ms boost) and, since 2026-11-03, its candidate loop's result: the RIS numerator, its pick and the boost's
@@ -10688,15 +10696,17 @@ static void RB_RHI_ReStirDIBoostSide( rhi::RHI *r, int rw, int rh, diBoost_t &b,
 	// the K picks from it: no candidate loop, no bounce. u_texGen0T = ( address lo, hi, row stride, cells ) bit-cast, all 0 =
 	// off; the boost needs the record, so no buffer = no boost this frame.
 	// FragmentStorageBarrier on both sides: this gather's writes after last frame's boost reads, the boost's reads after them.
+	// The separate bounce (r_rtReStirDIGiSeparate, giSepWant) rides the same record: the gather stores [0..5] + [10] for EVERY texel
+	// and restir_di_gicopy.frag reads them, so the buffer is needed with the boost off too.
 	b.diGiSide = false;
-	if ( b.boostWant ) {
+	if ( b.boostWant || giSepWant ) {
 		const int cells = rw * rh;
 		if ( rhiReStirDIGiBuf != 0 && rhiReStirDIGiCells != cells ) {
 			r->DestroyBuffer( rhiReStirDIGiBuf );
 			rhiReStirDIGiBuf = 0;	rhiReStirDIGiAddr = 0;	rhiReStirDIGiCells = 0;
 		}
 		if ( rhiReStirDIGiBuf == 0 && cells > 0 ) {
-			rhiReStirDIGiBuf   = RB_RHI_CreateDeviceBuffer( r, cells * 40, rhiReStirDIGiAddr );	// restir_di.frag DI_BOOST_SIDE_FLOATS 10
+			rhiReStirDIGiBuf   = RB_RHI_CreateDeviceBuffer( r, cells * 44, rhiReStirDIGiAddr );	// restir_di.frag DI_BOOST_SIDE_FLOATS 11
 			rhiReStirDIGiCells = ( rhiReStirDIGiBuf != 0 ) ? cells : 0;
 		}
 		b.diGiSide = rhiReStirDIGiAddr != 0 && rhiReStirDIGiCells == cells;
@@ -11043,7 +11053,37 @@ static rhi::RenderTargetHandle RB_RHI_ReStirDIGuides( rhi::RHI *r, const diPassC
 }
 
 // the NRD ReLAX denoise of the gather (the shared GI slot) -> rhiReStirDIDenoisedThisView
-static void RB_RHI_ReStirDIDenoise( rhi::RHI *r, const diPassCtx_t &c, rhi::ImageHandle diConfImg, rhi::RenderTargetHandle diGuideRT, rhi::ImageHandle nrdVel, int diMainF, bool diCut ) {
+// r_rtReStirDIGiSeparate: the gather's side record -> rhiReStirDIGiRT (restir_di_gicopy.frag), texel for texel at the gather res
+static bool RB_RHI_ReStirDIGiCopy( rhi::RHI *r, const diPassCtx_t &c ) {
+	if ( rhiReStirDIGiAddr == 0 || rhiReStirDIGiCells != c.rw * c.rh ) {
+		return false;
+	}
+	if ( !RB_RHI_EnsureRTWith( r, rhiReStirDIGiRT, rhiReStirDIGiW, rhiReStirDIGiH, c.rw, c.rh, false,
+			[&]() { return r->CreateRenderTargetRtgiMrt( c.rw, c.rh ); } ) ) {
+		return false;
+	}
+	rhi::ShaderHandle prog = r->LoadShader( "restir_di_gicopy" );
+	if ( !prog ) {
+		return false;
+	}
+	rhi::RenderParams gp;
+	memset( &gp, 0, sizeof( gp ) );
+	RB_RHI_IdentityMvp( gp.mvpMatrix );
+	gp.localParam0[0] = c.cbActive ? 1.0f : 0.0f;		// checkerboard: black the untraced right half
+	gp.localParam0[1] = 1.0f / (float)c.rw;
+	unsigned int gs[4] = { (unsigned int)( rhiReStirDIGiAddr & 0xFFFFFFFFull ), (unsigned int)( rhiReStirDIGiAddr >> 32 ),
+	                       (unsigned int)c.rw, (unsigned int)rhiReStirDIGiCells };
+	memcpy( gp.texGen0T, gs, sizeof( gs ) );
+	r->FragmentStorageBarrier();						// the gather's (fragment) record writes before these reads
+	r->GpuScopeBegin( "restir.di.gicopy" );
+	r->BeginTargetPass( rhiReStirDIGiRT, NULL );
+	RB_RHI_DrawFullscreen( r, prog, gp, 0 );
+	r->EndPass();
+	r->GpuScopeEnd();
+	return true;
+}
+
+static void RB_RHI_ReStirDIDenoise( rhi::RHI *r, const diPassCtx_t &c, rhi::ImageHandle diConfImg, rhi::RenderTargetHandle diGuideRT, rhi::ImageHandle nrdVel, int diMainF, bool diCut, bool giSep ) {
 	const viewDef_t *viewDef = c.viewDef;
 	const int rw = c.rw;
 	const int rh = c.rh;
@@ -11110,6 +11150,37 @@ static void RB_RHI_ReStirDIDenoise( rhi::RHI *r, const diPassCtx_t &c, rhi::Imag
 	r->GpuScopeBegin( "restir.di.denoise" );			// r_vkGpuTime 2: NRD REBLUR_DIFFUSE dispatches
 	rhiReStirDIDenoisedThisView = r->RtaoDenoise( da );	// -> GetRtgiOutputImage holds the denoised DI
 	r->GpuScopeEnd();
+
+	// r_rtReStirDIGiSeparate: the bounce on its OWN ReLAX SH (channel 1) - the same guides, motion, checkerboard, edge stopping
+	// and forced resets as DI (the gradient's disocclusion mix: a light that really changed changes its bounce too), but its own,
+	// longer history. No confidence input: the gradient measures the DIRECT light's change. Only after DI denoised (the
+	// instance, the guides and the velocity staging are known good).
+	if ( giSep && rhiReStirDIDenoisedThisView && rhiReStirDIGiRT != 0 ) {
+		da.channel    = 1;
+		da.rayRT      = rhiReStirDIGiRT;
+		da.shAtt      = 2;								// the RTGI MRT layout: SH0 att0, SH1 att2 (restir_di_gicopy.frag)
+		da.confImage  = 0;
+		da.validation = false;
+		int giMainF = 0, giFastUnused = 0;
+		RB_RHI_NrdHistoryFrames( 63, r_rtReStirDIGiHistoryMs.GetFloat(), 0, giMainF, giFastUnused );
+		da.maxAccumFrames = giMainF;
+		da.fastFrames = r_rtReStirDIRelaxFast.GetInteger();
+		if ( r_rtReStirDIGiFastMs.GetFloat() > 0.0f ) {
+			const float fps = 1000.0f / RB_RHI_SmoothedFrameMs();
+			da.fastFrames = Max( 1, (int)( r_rtReStirDIGiFastMs.GetFloat() * 0.001f * fps + 0.5f ) );
+		}
+		da.relaxAtrous = r_rtReStirDIGiAtrous.GetInteger();
+		// the spatial / clamp knobs DI tuned for its clean, snappy direct signal are too tight for the sparse bounce (user test
+		// 2026-12-12: separate + DI's knobs = "a little less" boiling; the calming test had the clamp at 2.5): its own
+		da.relaxPrepass      = r_rtReStirDIGiPrepass.GetFloat();
+		da.relaxPhiLuminance = r_rtReStirDIGiPhi.GetFloat();
+		da.fastClampSigma    = r_rtReStirDIGiFastClamp.GetFloat();
+		da.relaxAntiFirefly  = r_rtReStirDIGiFirefly.GetBool();
+		da.reset = !rhiReStirDIGiPrevValid || diCut;
+		r->GpuScopeBegin( "restir.di.denoise.gi" );		// r_vkGpuTime 2: the second ReLAX dispatch
+		rhiReStirDIGiDenoisedThisView = r->RtaoDenoise( da );
+		r->GpuScopeEnd();
+	}
 }
 
 static void RB_RHI_ReStirDIPass( rhi::RHI *r, const viewDef_t *viewDef ) {
@@ -11118,6 +11189,8 @@ static void RB_RHI_ReStirDIPass( rhi::RHI *r, const viewDef_t *viewDef ) {
 		? globalImages->worldDepthImage : globalImages->currentDepthImage;
 	rhiReStirDIRanThisView = false;
 	rhiReStirDIDenoisedThisView = false;	// reset on every early-out (the debug overlay gates on it)
+	rhiReStirDIGiSepThisView = false;		// (the separate bounce: decided at the gather, below)
+	rhiReStirDIGiDenoisedThisView = false;
 	rhiReStirDIApplyThisView = false;		// Stage D: set below only when DI will light this view (the forward loop + apply key off it)
 	rhiReStirDIAppliedThisView = false;
 	// ray_query in restir_di.frag (Stage 2 visibility) pipelines only on RT hardware, so gate on it here
@@ -11254,7 +11327,14 @@ static void RB_RHI_ReStirDIPass( rhi::RHI *r, const viewDef_t *viewDef ) {
 	if ( rhiRtLightGrid.readyThisView && rhiRtLightGrid.filledThisFrame ) {	// never hand a consumer an UNFILLED grid (garbage indices)
 		RB_RHI_LightGridPack( parms, rhiRtLightGrid.parms );
 	}
-	RB_RHI_ReStirDIBoostSide( r, rw, rh, boost, parms );
+	// r_rtReStirDIGiSeparate: the bounce gets its own denoise (SH mode only - its NRD input is an SH pair - and only with the side
+	// record, which carries it to the copy pass); otherwise it stays combined, exactly as before
+	const bool giSepWant = combineGI && shMode && r_rtReStirDIGiSeparate.GetBool();
+	RB_RHI_ReStirDIBoostSide( r, rw, rh, giSepWant, boost, parms );
+	const bool giSep = giSepWant && boost.diGiSide;
+	if ( giSep ) { parms.specularParms[0] = 2.0f; }		// restir_di.frag: combine on (> 0.5) + SEPARATE (> 1.5)
+	rhiReStirDIGiSepThisView = giSep;
+	rhiReStirDIGiDenoisedThisView = false;
 	RB_RHI_ReStirDIBindGatherInputs( r, c, boost, diPrevSide, nrdVel );
 	RB_RHI_ReStirDIGatherDraw( r, c, boost, prog, parms );
 	rhiReStirDIRanThisView = true;
@@ -11262,6 +11342,9 @@ static void RB_RHI_ReStirDIPass( rhi::RHI *r, const viewDef_t *viewDef ) {
 	rhiReStirDIGatherPrevValid = true;				// R1: the MRT now holds this frame's side data for next frame's gradient
 	rhiReStirDILastWritten = ( rhiReStirDIRT == rhiReStirDIPairRT[1] ) ? 1 : 0;	// next gather writes the other of the pair
 	rhiReStirDIPrevCb = cbParity;
+	if ( giSep && !RB_RHI_ReStirDIGiCopy( r, c ) ) {
+		rhiReStirDIGiSepThisView = false;		// no NRD input: the bounce of this view is lost (one frame), never mis-added
+	}
 
 	const rhi::ImageHandle diGradConfImg = RB_RHI_ReStirDIGradient( r, c, parms, diPrevSideValid, diPrevSide, diPrevCb, nrdVel, diMainF );
 	// RT irradiance cache: resolve AFTER the gather (its accumulation atomics) and the gradient (its C3 cell resets),
@@ -11283,8 +11366,9 @@ static void RB_RHI_ReStirDIPass( rhi::RHI *r, const viewDef_t *viewDef ) {
 		rhi::ImageHandle diConfImg = diGradConfImg;					// R1: the gradient confidence (0 = none this frame)
 
 		const rhi::RenderTargetHandle diGuideRT = RB_RHI_ReStirDIGuides( r, c );
-		RB_RHI_ReStirDIDenoise( r, c, diConfImg, diGuideRT, nrdVel, diMainF, diCut );
+		RB_RHI_ReStirDIDenoise( r, c, diConfImg, diGuideRT, nrdVel, diMainF, diCut, rhiReStirDIGiSepThisView );
 	}
+	rhiReStirDIGiPrevValid = rhiReStirDIGiDenoisedThisView;
 
 	// stage this frame's camera for next frame's DI reprojection (un-jittered, as passed). PrevValid tracks
 	// whether DI specifically denoised this frame: if it did not (slot taken, or no velocity), next frame resets
@@ -12659,6 +12743,14 @@ void RB_RHI_ReStirDIApply( rhi::RHI *r, const viewDef_t *viewDef ) {
 	// by how concentrated that direction is (SH resolve only; restir_di_apply.frag)
 	parms.aoParms[0] = idMath::ClampFloat( 0.0f, 1.0f, r_aoLightAware.GetFloat() );
 	parms.aoParms[1] = r_aoMicroShadows.GetBool() ? 1.0f : 0.0f;
+	// r_rtReStirDIGiSeparate: the bounce is not in the DI buffer this view - add it back (units 9 / 10) BEFORE the SH resolve and the
+	// spec re-shade, so the sum is what the combined buffer carried: 1 = its ReLAX SH output (YCoCg SH0), 2 = the raw copy (linear)
+	const rhi::ImageHandle giSrcImg = !( rhiReStirDIGiSepThisView && shResolve ) ? 0
+		: ( rhiReStirDIGiDenoisedThisView && r->GetRtgiBounceImage() != 0 ) ? r->GetRtgiBounceImage() : r->GetRenderTargetImage( rhiReStirDIGiRT );
+	const rhi::ImageHandle giSh1Img = ( giSrcImg == 0 ) ? 0
+		: ( rhiReStirDIGiDenoisedThisView && r->GetRtgiBounceSh1Image() != 0 ) ? r->GetRtgiBounceSh1Image() : r->GetRenderTargetImage3( rhiReStirDIGiRT );
+	const bool giAdd = giSrcImg != 0 && giSh1Img != 0;
+	parms.aoParms[2] = !giAdd ? 0.0f : ( ( rhiReStirDIGiDenoisedThisView && r->GetRtgiBounceImage() != 0 ) ? 1.0f : 2.0f );
 	// SH resolve (u_sh1 on unit 6, inverse view below). 2 = + full-res specular re-shade (r_rtReStirDISpecReshade): the
 	// buffer is diffuse-only, so the apply rebuilds a sharp GGX highlight from the SH direction + the full-res normal.
 	const bool diSpecReshade = shResolve && r_rtReStirDISpecReshade.GetBool();
@@ -12725,6 +12817,14 @@ void RB_RHI_ReStirDIApply( rhi::RHI *r, const viewDef_t *viewDef ) {
 		RB_RHI_BindRTImage( r, 6, sh1Img );							// SH1: direction * luminance
 	} else {
 		RB_RHI_BindUnit( 6, globalImages->blackImage );
+	}
+	// the separate bounce (units 9 / 10 - never 7 / 8 / 12, the interaction draws' depth-compare shadow samplers)
+	if ( giAdd ) {
+		RB_RHI_BindRTImage( r, 9, giSrcImg );
+		RB_RHI_BindRTImage( r, 10, giSh1Img );
+	} else {
+		RB_RHI_BindUnit( 9, globalImages->blackImage );
+		RB_RHI_BindUnit( 10, globalImages->blackImage );
 	}
 	RB_RHI_DrawFullscreen( r, prog, parms, srcImg, GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE );
 	RB_RHI_ForgetTexBinds();
@@ -12817,6 +12917,14 @@ void RB_RHI_ReStirDIDebugOverlay( rhi::RHI *r, const viewDef_t *viewDef ) {
 	// not only for the bilateral weights. The DI pass gated on the depth + normal prepass, so both are valid here.
 	RB_RHI_BindUnit( 1, globalImages->currentDepthImage );
 	RB_RHI_BindRTUnit( r, 2, rhiNormalResultRT );					// full-res normal (a = weapon mask)
+	// r_rtReStirDIGiSeparate: views 1 / 2 add the bounce (raw copy / its own denoise), so they still show direct + bounce
+	rhi::ImageHandle giDbg = 0;
+	if ( viewMode == 0 && rhiReStirDIGiSepThisView && rhiReStirDIGiRT != 0 ) {
+		const bool giDen = dbgMode >= 2 && denoised && rhiReStirDIGiDenoisedThisView && r->GetRtgiBounceImage() != 0;
+		giDbg = giDen ? r->GetRtgiBounceImage() : r->GetRenderTargetImage( rhiReStirDIGiRT );
+		parms.localParam1[2] = ( giDbg == 0 ) ? 0.0f : ( giDen ? 1.0f : 2.0f );
+	}
+	if ( giDbg != 0 ) { RB_RHI_BindRTImage( r, 9, giDbg ); } else { RB_RHI_BindUnit( 9, globalImages->blackImage ); }
 	RB_RHI_DrawFullscreen( r, prog, parms, srcImg );	// u_src = DI radiance (weapon reads as no-DI, like rtgi_debug)
 	RB_RHI_ForgetTexBinds();
 }

@@ -3817,7 +3817,7 @@ static void ApplyEnhancementPreset( int idx, int rtMode )
 		}
 		// dude_rtx 2 "Path Tracing" (H7, docs/rtx-restir-di.md): ReSTIR direct lighting replaces the per-light
 		// forward draws (r_rtAllLights' ray-per-light loop stays for the fast-changing lights DI leaves forward),
-		// and where the tier runs RTGI the bounce rides the same gather + denoise (always, while r_rtgi is on).
+		// and where the tier runs RTGI the bounce rides the same gather (always, while r_rtgi is on) and its denoise (or its own: r_rtReStirDIGiSeparate).
 		const bool fullRt = ( rtMode == RTX_PATHTRACED );
 		r_rtReStirDI.SetBool( fullRt );
 		r_rtReStirDIApply.SetBool( fullRt );
@@ -5417,8 +5417,18 @@ static void DrawDbgGroup_RTGI()
 	}
 	ImGui::BeginDisabled( !rtCapable );
 
+	// While ReSTIR DI runs, the bounce rides DI's gather (RB_RHI_ReStirDIBounceParms) and RB_RHI_RtgiPass stands down:
+	// RTGI's own resolution, denoise and debug view are inert; the bounce-shading knobs (Appearance, Emissive Clamp, the
+	// cache) still apply. Grey the inert ones so the panel matches the engine.
+	const bool giRidesDI = r_rtReStirDI.GetBool();
+	if ( giRidesDI && !s_rows.filtering ) {
+		SettingsNoteDisabled( "ReSTIR Direct Lighting carries the bounce: it follows DI's resolution + debug view and is "
+			"denoised by the DI Denoiser group (its Separate GI Denoise, or with DI). Greyed knobs are inactive." );
+	}
+
 	// --- Debug view (the RTGI buffer blitted over the scene) ---
 	SettingsHeading( "Debug View" );
+	ImGui::BeginDisabled( giRidesDI );
 	{
 		if ( SettingsRow( "Buffer", "r_rtgiDebug" ) ) {
 		int dbg = idMath::ClampInt( 0, 2, r_rtgiDebug.GetInteger() );
@@ -5430,7 +5440,7 @@ static void DrawDbgGroup_RTGI()
 			"(the composite is suppressed while this is on). 'Raw radiance gather' = the noisy 1-ray/px "
 			"input before denoising; 'NRD-denoised' = what actually lights the scene (falls back to raw if "
 			"the denoise did not run). YCoCg-decoded; HDR above 1 clips on the overlay, so read structure "
-			"and noise, not absolute brightness. (r_rtgiDebug)" );
+			"and noise, not absolute brightness. Inactive while ReSTIR DI runs (use its Debug View). (r_rtgiDebug)" );
 		}
 	}
 
@@ -5442,7 +5452,8 @@ static void DrawDbgGroup_RTGI()
 		CvarStopsSliderF( "Gather Resolution", r_rtgiResScale, rtgiResStops, rtgiResLabels, IM_ARRAYSIZE( rtgiResStops ),
 			"Fraction of the screen the GI gather (and its NRD denoise) runs at, bilinearly upscaled. Bounce "
 			"light is very low-frequency so this is nearly free of visible quality but the single biggest cost "
-			"lever (~1/scale^2). Default 3/4. (r_rtgiResScale)" );
+			"lever (~1/scale^2). Default 3/4. Inactive while ReSTIR DI runs (the bounce is traced at DI's Gather Resolution). "
+			"(r_rtgiResScale)" );
 		CvarCheckbox( "Checkerboard Gather", r_rtgiCheckerboard, "Trace a full-res horizontal checkerboard (half the pixels, "
 			"alternating each frame) and let NRD reconstruct the rest, instead of a uniform downscale - keeps silhouette edges "
 			"sharper at ~half the rays. Composes with Gather Resolution (traces half of those pixels); sharpest at Full. "
@@ -5455,27 +5466,27 @@ static void DrawDbgGroup_RTGI()
 	// --- Noise suppression ---
 	SettingsHeading( "Noise Suppression" );
 	{
-		CvarSliderI( "History Length", r_rtgiHistory, 2, 63, "Max frames NRD's ReBLUR accumulates for the GI radiance. The "
-			"1-spp gather needs temporal accumulation to look smooth: too short and single pixels 'fry' (noise/flicker), too "
-			"long and a switched-off light or stale bounce lingers. ~6-12 is the balance; higher = smoother but laggier. "
-			"NRD's own default is 30. Overridden by History (ms) when that is > 0. (r_rtgiHistory)" );
+		CvarSliderI( "History Length", r_rtgiHistory, 2, 63, "Max frames NRD's ReBLUR accumulates for the GI radiance, used "
+			"only while History (ms) is 0 (the default 192 ms overrides it). Too short and single pixels 'fry' (noise/flicker), "
+			"too long and a switched-off light or stale bounce lingers. NRD's own default is 30. (r_rtgiHistory)" );
 		CvarSliderF( "History (ms)", r_rtgiHistoryMs, 0.0f, 2000.0f, "%.0f", "The GI history length in MILLISECONDS instead of "
 			"frames: > 0 converts to frames from a 0.2 s low-passed frame rate, so the accumulation window is the same TIME at "
 			"any frame rate (the fast history scales with it). Overrides History Length while > 0. 0 = use History Length in "
-			"frames. (r_rtgiHistoryMs)" );
+			"frames. Default 192. (r_rtgiHistoryMs)" );
 		CvarSliderF( "Fast-History Clamp", r_rtgiFastClamp, 1.0f, 3.0f, "%.1f", "NRD ReBLUR fastHistoryClampingSigmaScale - how "
 			"tightly the slow (smooth) history is clamped to the fast (responsive) one. 2.0 = NRD default; the NRD sample ships "
 			"1.5 ('works well even for dirty signals'). Lower = less ghosting / lag but more flicker on the 1-spp bounce, higher "
-			"= smoother but laggier on a change. (r_rtgiFastClamp)" );
+			"= smoother but laggier on a change. Default 1.5. (r_rtgiFastClamp)" );
 		CvarSliderF( "History Confidence", r_rtgiConfidence, 0.0f, 16.0f, "%.1f", "Per-pixel history rejection where this frame's "
 			"bounce disagrees with last frame's reprojected result (a lit edge moving, a light toggling) - kills edge ghosting/"
 			"trailing without the flat-area dimming a global antilag causes. Higher = more aggressive (sharper edges, more noise "
-			"on them); 0 = off (NRD's built-in antilag only). (r_rtgiConfidence)" );
+			"on them); 0 = off (NRD's built-in antilag only). Default 0.3. (r_rtgiConfidence)" );
+		ImGui::EndDisabled();	// giRidesDI (Debug View .. History Confidence)
 		CvarSliderF( "Emissive Clamp", r_rtgiEmissiveClamp, 0.0f, 16.0f, "%.2f", "Ceiling on a single bounce ray's emissive "
 			"contribution before denoising. Small bright emitters are the worst 1-spp input (hit = big spike, miss = zero), and "
 			"that variance denoises into grain/colour blotches; clamping the peak cuts it. Lower = cleaner/dimmer glow bleed, "
 			"higher = brighter/noisier; ~16 effectively disables it. Default 0.15 (lowered from 0.38 to tame strobing light "
-			"fixtures scattering the bounce into 'raindrops'). (r_rtgiEmissiveClamp)" );
+			"fixtures scattering the bounce into 'raindrops'). Also applies to the bounce ReSTIR DI carries. (r_rtgiEmissiveClamp)" );
 	}
 
 	// --- Appearance / strength ---
@@ -5488,7 +5499,7 @@ static void DrawDbgGroup_RTGI()
 			"nothing. (r_rtgiEmissive)" );
 		CvarSliderF( "Ray Length", r_rtgiRadius, 8.0f, 4096.0f, "%.0f units", "How far a bounce ray looks for the surface whose "
 			"light it gathers. Longer = broader colour bleed and more distant bounce; shorter concentrates GI nearby and is "
-			"cheaper on traversal. Default 720. (r_rtgiRadius)" );
+			"cheaper on traversal. Default 1440. (r_rtgiRadius)" );
 	}
 
 	// --- Irradiance cache: multi-bounce (docs/rtx-irradiance-cache.md) ---
@@ -5513,15 +5524,17 @@ static void DrawDbgGroup_RTGI()
 			"stricter / cleaner, higher = looser. 0 = by age instead (serve once the cell has >= 4 frames; the original C6 A/B). "
 			"The Servable cache view shows which cells pass. (r_rtgiCacheServeError)" );
 		CvarSliderF( "Cache Weight", r_rtgiCacheScale, 0.0f, 2.0f, "%.2f", "Weight of the cached (second and later bounce) light "
-			"added at a bounce hit. 1 = physical; lower for a subtler multi-bounce fill. (r_rtgiCacheScale)" );
+			"added at a bounce hit. 1 = physical; lower for a subtler multi-bounce fill. Default 1.5. (r_rtgiCacheScale)" );
 		CvarSliderF( "Cache History (ms)", r_rtgiCacheHistoryMs, 0.0f, 2000.0f, "%.0f ms", "How long a cell remembers, in "
 			"milliseconds (the same TIME at 60 or 144 Hz): how long a switched or swinging light's OLD indirect contribution "
-			"can linger against how smooth the cached term is. Default 500. 0 = use the frame count below. (r_rtgiCacheHistoryMs)" );
-		CvarSliderI( "Cache History (frames)", r_rtgiCacheHistory, 1, 255, "Frames of memory per cell (Nmax) when the "
-			"millisecond knob is 0. Default 32. (r_rtgiCacheHistory)" );
+			"can linger against how smooth the cached term is. Default 420. 0 = use the frame count below. (r_rtgiCacheHistoryMs)" );
+		ImGui::BeginDisabled( r_rtgiCacheHistoryMs.GetFloat() > 0.0f );
+		CvarSliderI( "Cache History (frames)", r_rtgiCacheHistory, 1, 255, "Frames of memory per cell (Nmax), used only while "
+			"Cache History (ms) is 0. (r_rtgiCacheHistory)" );
+		ImGui::EndDisabled();
 		CvarSliderF( "Cell Angle", r_rtgiCacheCellAngle, 0.001f, 0.02f, "%.4f", "Cache cell width per unit of eye distance "
 			"(tan of half the cell's screen angle; 0.004 is ~10 pixels at 1440p). Smaller = sharper indirect light, fewer "
-			"thin-wall leaks, slower convergence; larger = smoother, blurrier, leaks sooner. (r_rtgiCacheCellAngle)" );
+			"thin-wall leaks, slower convergence; larger = smoother, blurrier, leaks sooner. Default 0.0027. (r_rtgiCacheCellAngle)" );
 		{
 			if ( SettingsRow( "Cells", "r_rtgiCacheSlotsLog2" ) ) {
 			int slotsIdx = idMath::ClampInt( 0, 3, r_rtgiCacheSlotsLog2.GetInteger() - 19 );
@@ -5530,7 +5543,7 @@ static void DrawDbgGroup_RTGI()
 				r_rtgiCacheSlotsLog2.SetInteger( 19 + slotsIdx );
 			}
 			CvarTip( r_rtgiCacheSlotsLog2,  "Cache size. More cells = fewer collisions and dropped updates in large open areas; a change re-allocates "
-				"and clears the cache. Default 1M. (r_rtgiCacheSlotsLog2)" );
+				"and clears the cache. Default 2M. (r_rtgiCacheSlotsLog2)" );
 			}
 		}
 		CvarCheckbox( "Gradient Reset", r_rtgiCacheReset, "Let the DI gradient restart a cell's history where the direct light "
@@ -5752,7 +5765,8 @@ static void DrawDbgGroup_ReStirDI()
 		CvarStopsSliderF( "Gather Resolution", r_rtReStirDIResScale, diResStops, diResLabels, IM_ARRAYSIZE( diResStops ),
 			"Fraction of the screen the DI gather (and its NRD denoise) runs at, upscaled back to full res. Direct "
 			"lighting is higher-frequency than GI, so dropping below full softens shadow/contact detail more than it "
-			"does for RTGI - but it is the single biggest cost lever (~1/scale^2). Default Full. (r_rtReStirDIResScale)" );
+			"does for RTGI - but it is the single biggest cost lever (~1/scale^2). With RT GI on, the bounce is traced at this "
+			"resolution too. Default 3/4. (r_rtReStirDIResScale)" );
 	}
 	CvarCheckbox( "Checkerboard Gather", r_rtReStirDICheckerboard, "Trace a horizontal checkerboard - half the pixels "
 		"(packed into the buffer's left half, the traced parity alternating each frame) - and let NRD reconstruct the "
@@ -5769,7 +5783,7 @@ static void DrawDbgGroup_ReStirDI()
 		"the incoming light DIRECTION and the apply re-resolves the FULL-resolution bump normal's cosine per pixel, so "
 		"bump-mapped detail (skin pores, wrinkles, cloth weave) survives the denoiser's spatial blur. Brightness-neutral - "
 		"a smooth / native surface reads identical to the plain path (the detail appears only where the bump diverges). "
-		"0 = plain radiance denoise (no bump detail). (r_rtReStirDISH)" );
+		"0 = plain radiance denoise (no bump detail; the DI Denoiser's Separate GI Denoise also needs this on). (r_rtReStirDISH)" );
 	ImGui::BeginDisabled( !r_rtReStirDISH.GetBool() );
 	CvarCheckbox( "Specular Reshade", r_rtReStirDISpecReshade, "Needs SH Bump Detail + Light the Scene. Denoise DIFFUSE-only, "
 		"then rebuild the specular highlight at FULL resolution in the apply from the SH light direction + the full-res bump "
@@ -5858,7 +5872,7 @@ static void DrawDbgGroup_DIDenoiser()
 		"luminance edge-stopping sensitivity. Lower = sharper shadow edges, more residual noise. RTXDI sample 1.0, NRD "
 		"default 2.0. (r_rtReStirDIRelaxPhi)" );
 	CvarSliderI( "A-trous Iterations", r_rtReStirDIRelaxAtrous, 2, 8, "ReLAX atrousIterationNum [2;8] - the spatial filter "
-		"passes. More = cleaner but softer + costlier (this is the biggest ReLAX cost lever). NRD default 5; we ship 3. "
+		"passes. More = cleaner but softer + costlier (this is the biggest ReLAX cost lever). NRD default 5; we ship 4. "
 		"(r_rtReStirDIRelaxAtrous)" );
 	CvarSliderI( "Variance History", r_rtReStirDIRelaxVarianceHist, 0, 10, "ReLAX spatialVarianceEstimationHistoryThreshold "
 		"- below this history length the variance is estimated spatially. RTXDI sample 1, NRD default 3. (r_rtReStirDIRelaxVarianceHist)" );
@@ -5873,23 +5887,62 @@ static void DrawDbgGroup_DIDenoiser()
 
 	// ===== Temporal History: how long the denoiser accumulates + disocclusion handling =====
 	SettingsHeading( "Temporal History" );
-	CvarSliderI( "History Length", r_rtReStirDIHistory, 2, 63, "Max frames NRD accumulates for the DI radiance "
-		"(ReLAX diffuseMaxAccumulatedFrameNum). The 1-spp gather needs accumulation to look smooth: too short and single "
-		"pixels 'fry', too long and a switched-off/occluded light lingers. ~6-12 is the balance; NRD default 30. (r_rtReStirDIHistory)" );
 	CvarSliderF( "History (ms)", r_rtReStirDIHistoryMs, 0.0f, 2000.0f, "%.0f ms", "History window in MILLISECONDS instead "
 		"of frames (converted per frame from a 0.2 s low-passed FPS), so the window is the same wall-clock time at 60 or "
-		"144 Hz. 0 = use History Length in frames. (r_rtReStirDIHistoryMs)" );
+		"144 Hz. Short on purpose so flickering / switched lights respond; with RT GI on and the bounce combined, the bounce "
+		"shares it (see Separate GI Denoise). Default 450. 0 = use History Length in frames. (r_rtReStirDIHistoryMs)" );
+	ImGui::BeginDisabled( r_rtReStirDIHistoryMs.GetFloat() > 0.0f );
+	CvarSliderI( "History Length", r_rtReStirDIHistory, 2, 63, "Max frames NRD accumulates for the DI radiance "
+		"(ReLAX diffuseMaxAccumulatedFrameNum), used only while History (ms) is 0. Too short and single pixels 'fry', too "
+		"long and a switched-off/occluded light lingers. NRD default 30. (r_rtReStirDIHistory)" );
+	ImGui::EndDisabled();
 	CvarSliderF( "Disocclusion", r_rtReStirDIDisocclusion, 0.005f, 0.05f, "%.3f", "NRD disocclusionThreshold - relative "
 		"(slope-scaled) depth difference above which reprojected history is rejected as a different surface. Looser = fewer "
 		"FALSE resets on movers / the weapon, at some bleed across real depth edges. NRD range 0.01..0.02. (r_rtReStirDIDisocclusion)" );
 	CvarSliderI( "Disocclusion Boost", r_rtReStirDIBoost, 0, 4, "R3a: K independent light picks + K visibility rays on YOUNG "
 		"pixels (just revealed - a mover's wake, a screen edge while turning, a camera cut), averaging to 1/K the variance so "
 		"the denoiser does not widen its filter and smear the neighbouring shadow across the refill (the dark trail behind a "
-		"walking NPC, the look-away wash). 0 / 1 = off, 2..4 = K (2 = default, ~1 ms while moving). (r_rtReStirDIBoost)" );
+		"walking NPC, the look-away wash). 0 / 1 = off, 2..4 = K (default 3, ~1 ms while moving). (r_rtReStirDIBoost)" );
 	CvarSliderF( "Boost History", r_rtReStirDIBoostHistory, 0.0f, 63.0f, "%.0f", "NRD history length (frames) below which a "
 		"pixel ALSO gets the boosted picks; held until 2x this. 0 = history trigger OFF (only true disocclusions + pixels "
 		"entering the screen are boosted - boosting the short-history footprints of flickering lights cost ~1.4 ms standing "
-		"still). (r_rtReStirDIBoostHistory)" );
+		"still). Default 2. (r_rtReStirDIBoostHistory)" );
+
+	// ===== Separate GI Denoise (docs/rtx-restir-di.md): the RT GI bounce on its own ReLAX with a long history =====
+	SettingsHeading( "Separate GI Denoise" );
+	{
+		const bool giSepPossible = r_rtgi.GetBool() && r_rtReStirDISH.GetBool();
+		ImGui::BeginDisabled( !giSepPossible );
+		CvarCheckbox( "Separate GI Denoise", r_rtReStirDIGiSeparate, "Denoise the RT GI bounce APART from the direct light, "
+			"on its own ReLAX with a long history, instead of inside DI's short, flicker-tuned history. The bounce is sparse (a "
+			"ray lands on the bright patch beside a strong light on some frames, misses it on others), so on DI's history it "
+			"BOILS under strong lights, worst in Emissive Mode. Same look otherwise (added back before the bump-detail resolve "
+			"and the specular reshade); DI's own response is unchanged; the bounce lags a light change a little more. Costs a "
+			"second ReLAX dispatch (r_vkGpuTime: restir.di.denoise.gi + restir.di.gicopy). Needs RT GI + SH Bump Detail. "
+			"Toggling rebuilds the denoiser (a short hitch). Default on. (r_rtReStirDIGiSeparate)" );
+		ImGui::EndDisabled();
+		if ( !giSepPossible && !s_rows.filtering ) { ImGui::SameLine(); SettingsNoteDisabled( "(needs RT GI + SH Bump Detail)" ); }
+		ImGui::BeginDisabled( !giSepPossible || !r_rtReStirDIGiSeparate.GetBool() );
+		CvarSliderF( "  GI History (ms)", r_rtReStirDIGiHistoryMs, 50.0f, 4000.0f, "%.0f ms", "The separate bounce's ReLAX "
+			"history in milliseconds. Longer = calmer bounce, slower to follow a light change. Default 2000. (r_rtReStirDIGiHistoryMs)" );
+		CvarSliderF( "  GI Fast History (ms)", r_rtReStirDIGiFastMs, 0.0f, 2000.0f, "%.0f ms", "Its fast history: bounds how "
+			"long the bounce of a switched light can trail. Lower if a light's bounce lingers, raise if it boils. Default 500. "
+			"(r_rtReStirDIGiFastMs)" );
+		CvarSliderF( "  GI Fast Clamp", r_rtReStirDIGiFastClamp, 1.0f, 3.0f, "%.1f", "Its fastHistoryClampingSigmaScale [1;3]: how "
+			"tightly the long history is clamped to the fast one. Higher = calmer, laggier. DI uses Fast Clamp. Default 2.5. "
+			"(r_rtReStirDIGiFastClamp)" );
+		CvarSliderF( "  GI Prepass Blur", r_rtReStirDIGiPrepass, 0.0f, 100.0f, "%.0f px", "Its diffusePrepassBlurRadius: spreads "
+			"the sparse bounce hits before they enter history. NRD default 30 (DI uses 12). (r_rtReStirDIGiPrepass)" );
+		CvarSliderF( "  GI Phi Luminance", r_rtReStirDIGiPhi, 0.1f, 10.0f, "%.1f", "Its A-trous luminance edge stopping. Alone the "
+			"bounce is far noisier for its brightness than direct light, so DI's tight value stops the filter at the noise "
+			"(blotches = boiling). Higher = smoother, may bleed bounce light across edges. NRD default 2.0. (r_rtReStirDIGiPhi)" );
+		CvarSliderI( "  GI A-trous Iterations", r_rtReStirDIGiAtrous, 2, 8, "Its spatial passes - the cost lever of this "
+			"dispatch (3 or 2 to trim). Default 4. (r_rtReStirDIGiAtrous)" );
+		CvarCheckbox( "  GI Anti-Firefly", r_rtReStirDIGiFirefly, "Clip isolated bright bounce samples (a ray that found the hot "
+			"patch by a strong light). DI keeps it off (it clipped flicker transients); off here if bright bounce spots look "
+			"dimmed. Default on. (r_rtReStirDIGiFirefly)" );
+		ImGui::EndDisabled();
+	}
 
 	// ===== Anti-lag & Gradient Confidence: the two INTERLOCKED lag-mitigation mechanisms (one replaces the other) =====
 	// collapsed by default: 14 interlocked knobs (flat while searching)
@@ -5935,8 +5988,8 @@ static void DrawDbgGroup_DIDenoiser()
 	CvarSliderF( "  Darkness Bias", r_rtReStirDIGradientBias, 0.0f, 1.0f, "%.3f", "Darkness bias added to the change's "
 		"denominator (RTXDI darknessBias) so dark-on-dark flicker does not read as a 100% change. (r_rtReStirDIGradientBias)" );
 	CvarSliderF( "  Deadzone", r_rtReStirDIGradientDeadzone, 0.0f, 0.9f, "%.2f", "Relative per-light change below which "
-		"nothing counts as a lighting change. 0.2 ignores Doom's authored 5-20% flicker; a light switching off is still a "
-		"100% change. (r_rtReStirDIGradientDeadzone)" );
+		"nothing counts as a lighting change - keeps Doom's authored subtle flicker from resetting history; a light switching "
+		"off is still a 100% change. Default 0.12. (r_rtReStirDIGradientDeadzone)" );
 	CvarSliderF( "  Static Threshold", r_rtReStirDIGradientStatic, 0.0f, 16.0f, "%.1f", "Tolerance (full-res px) for treating "
 		"a surface point as static and re-shading it at its exact stored previous position, so a static world under a static "
 		"light compares bit-identical (no jitter frying). It measures the motion the CAMERA does not explain, so it holds "
