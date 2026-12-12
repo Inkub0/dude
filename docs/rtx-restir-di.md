@@ -167,6 +167,7 @@ exclusive until DI gets its own NRD instance (fine while DI is debug-only).
 | `r_rtReStirDIBoostHistory` | 2 | **R3a** NRD-history trigger: frames below which a pixel is boosted (stays until 2x, capped at `r_rtReStirDIHistory`); 0 = off, only true disocclusion + screen entry (held 4 frames). 0.9.7 shipped 4 (with `r_rtReStirDIBoostConfidence` 0.3, a low-confidence trigger) for the shadow-smear fix: +1.9 ms at Path Tracing for no visible gain once the gradient fix had stopped the smear. Back to 2 on 2026-10-29, the confidence trigger removed, configs on 4 migrated by config schema 4 (docs/rtx-sigma-shadows.md, M1). |
 | `r_rtReStirDIGiSeparate` | 0 | the GI bounce (with `r_rtgi`) denoised on its OWN ReLAX SH instead of inside the DI buffer; see "Separate GI denoise" below. Rebuilds NRD (gfx signature). SH mode only. |
 | `r_rtReStirDIGiHistoryMs` / `GiFastMs` / `GiAtrous` | 2000 / 500 / 4 | the separate bounce's ReLAX history / fast history (ms) and A-trous passes; every other ReLAX knob is DI's. |
+| `r_rtReStirDIGiPrepass` / `GiPhi` / `GiFastClamp` / `GiFirefly` | 30 / 2.0 / 2.5 / 1 | the separate bounce's prepass blur, luminance edge stopping, fast-history clamp and anti-firefly (NRD defaults / the calming test): DI's 12 / 0.6 / 1.7 / 0 left it boiling "a little less" (user, 2026-12-12). |
 
 Defaults are the user-tuned compromise (the denoiser knobs of the Debugging -> DI Denoiser (ReLAX) section, last
 re-tuned 2026-11-03 from the user's dude.cfg). All `CVAR_ARCHIVE`, so a user's own values
@@ -1287,4 +1288,9 @@ Off (`r_rtReStirDIGiSeparate 0`) = bit-identical image (the record stride grows 
 apart from the denoise), `restir.di.denoise.gi` + `restir.di.gicopy` cost. Then a flickering / switched light: how long its
 bounce trails (lower `r_rtReStirDIGiHistoryMs` / `GiFastMs` if it bothers). Cost lever: `r_rtReStirDIGiAtrous` 3 / 2. If the
 second dispatch costs too much even trimmed, the fallback is A (combined only when checkerboard is on).
+
+**First user test (2026-12-12, defaults restored):** separate on = boiling "a little less", fireflies "sensibly less", flickering
+lights fine - not gone. Alone the bounce is far noisier for its brightness than DI + bounce were, so DI's luminance edge
+stopping (phi 0.6) stopped the A-trous at its own noise, and the calming test had the fast clamp at 2.5 (a leftover). The bounce
+got its own prepass / phi / fast clamp / anti-firefly (30 / 2.0 / 2.5 / on). Retest pending.
 

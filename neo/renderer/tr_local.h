@@ -1194,6 +1194,10 @@ extern idCVar r_rtReStirDIGiSeparate;		// the DI gather's GI bounce denoised on 
 extern idCVar r_rtReStirDIGiHistoryMs;		// its ReLAX history (ms)
 extern idCVar r_rtReStirDIGiFastMs;			// its ReLAX fast history (ms)
 extern idCVar r_rtReStirDIGiAtrous;			// its A-trous iterations
+extern idCVar r_rtReStirDIGiPrepass;		// its ReLAX prepass blur radius (px)
+extern idCVar r_rtReStirDIGiPhi;			// its ReLAX luminance edge stopping
+extern idCVar r_rtReStirDIGiFastClamp;		// its fast-history clamp sigma
+extern idCVar r_rtReStirDIGiFirefly;		// its ReLAX anti-firefly
 extern idCVar r_rtReStirDIBoost;			// R3a: K picks + rays on young pixels (0/1 = off)
 extern idCVar r_rtReStirDIBoostHistory;	// R3a: history length (frames) below which a pixel is boosted (stays until 2x)
 extern idCVar r_nrdSigma;					// R0: keep SIGMA_SHADOW in the NRD instance (never dispatched since H3)

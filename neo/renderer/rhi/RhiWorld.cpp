@@ -11170,6 +11170,12 @@ static void RB_RHI_ReStirDIDenoise( rhi::RHI *r, const diPassCtx_t &c, rhi::Imag
 			da.fastFrames = Max( 1, (int)( r_rtReStirDIGiFastMs.GetFloat() * 0.001f * fps + 0.5f ) );
 		}
 		da.relaxAtrous = r_rtReStirDIGiAtrous.GetInteger();
+		// the spatial / clamp knobs DI tuned for its clean, snappy direct signal are too tight for the sparse bounce (user test
+		// 2026-12-12: separate + DI's knobs = "a little less" boiling; the calming test had the clamp at 2.5): its own
+		da.relaxPrepass      = r_rtReStirDIGiPrepass.GetFloat();
+		da.relaxPhiLuminance = r_rtReStirDIGiPhi.GetFloat();
+		da.fastClampSigma    = r_rtReStirDIGiFastClamp.GetFloat();
+		da.relaxAntiFirefly  = r_rtReStirDIGiFirefly.GetBool();
 		da.reset = !rhiReStirDIGiPrevValid || diCut;
 		r->GpuScopeBegin( "restir.di.denoise.gi" );		// r_vkGpuTime 2: the second ReLAX dispatch
 		rhiReStirDIGiDenoisedThisView = r->RtaoDenoise( da );
