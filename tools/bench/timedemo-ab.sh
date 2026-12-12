@@ -17,6 +17,7 @@
 #   set spikes : what the slow (1%-low) frames spend their time on - r_frameTrace per-frame rows + r_vkGpuTime 4, one RELEASE
 #                build: A Path Tracing emissive mode, B placed lights, C raster Nightmare (control). Then
 #                tools/bench/frametrace_spikes.py <result dir>. WARMUPS=1 ... spikes 1 is enough
+#   set texupload : r_vkTextureUploadAsync 0 vs 1 in Path Tracing emissive + raster Nightmare, frame trace on
 #   set blasasync : r_rtBlasAsync 0 vs 1 in Path Tracing emissive + placed lights, frame trace on (frametrace_spikes.py)
 #   set gatherprof : the ReSTIR DI gather's cost split in emissive mode (r_rtDiGatherProfile bits, the image is wrong):
 #                A = nothing removed, B-I = one piece each. One RELEASE build, 2 rounds
@@ -332,6 +333,19 @@ case "$SET" in
 		DESC[B]="Path Tracing Nightmare, placed lights only";          ARGS[B]="$TR";                               BINV[B]="$RB"
 		DESC[C]="raster Nightmare, Vulkan (control)";                  ARGS[C]="+set dude_rtx 0 +dudePreset 5 $TR"; BINV[C]="$RB"
 		;;
+	texupload)
+		# 2026-12-12: r_vkTextureUploadAsync (perf/async-texture-upload) - a mid-game texture copied on a pre-frame cb instead of a
+		# synchronous upload + wait (the ~19 15-25 ms wait.sync frames left after r_rtBlasAsync). Frame trace on. One release
+		# build of bench/texupload-trace; r_rtBlasAsync is on (its default) in every variant.
+		PRESET=5; RTX=2; SEED_EMISSIVE=1
+		RB="$REPO/build-linux-release/dude"
+		TR="+set r_frameTrace 1 +set r_vkGpuTime 4 +set r_rtBlasAsync 1"
+		NAMES=( A B C D )
+		DESC[A]="Path Tracing emissive, synchronous texture upload";   ARGS[A]="+set r_rtEmissiveLighting 1 +set r_vkTextureUploadAsync 0 $TR"; BINV[A]="$RB"
+		DESC[B]="Path Tracing emissive, async texture upload";         ARGS[B]="+set r_rtEmissiveLighting 1 +set r_vkTextureUploadAsync 1 $TR"; BINV[B]="$RB"
+		DESC[C]="raster Nightmare, synchronous texture upload";        ARGS[C]="+set dude_rtx 0 +dudePreset 5 +set r_vkTextureUploadAsync 0 $TR"; BINV[C]="$RB"
+		DESC[D]="raster Nightmare, async texture upload";              ARGS[D]="+set dude_rtx 0 +dudePreset 5 +set r_vkTextureUploadAsync 1 $TR"; BINV[D]="$RB"
+		;;
 	blasasync)
 		# 2026-12-12: r_rtBlasAsync (perf/rt-blas-async) - a new model's BLAS built on the next frame's cb instead of a queue
 		# drain + synchronous build (the ~20 ms 1%-low spikes of the spikes set). Frame trace on: frametrace_spikes.py shows
@@ -364,7 +378,7 @@ case "$SET" in
 		DESC[I]="no dominant shadow ray at the bounce hit";     ARGS[I]="$EM +set r_rtDiGatherProfile 128";  BINV[I]="$RB"
 		;;
 	*)
-		sed -n '2,47p' "$0"
+		sed -n '2,48p' "$0"
 		exit 1
 		;;
 esac
