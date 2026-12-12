@@ -1216,19 +1216,20 @@ private:
 	// full-window views (D3XP/LM), each denoising. The slot's pool is reset and its CB ring cursor
 	// restarted only ONCE per frame (keyed on streamGen), not per call, so the second call never frees
 	// the first's still-recorded sets or overwrites its constants. nrdCbSets is sized for all passes.
-	static const int			NRD_FRAME_PASSES = 2;
+	static const int			NRD_FRAME_PASSES = 4;	// denoise CALLS per frame slot: portal-sky + main view, each DI + its separate bounce (r_rtReStirDIGiSeparate)
 	int							nrdSlotGen[FRAMES_IN_FLIGHT] = { -1, -1 };	// streamGen this slot's pool was last reset at
 	uint32_t					nrdSlotCursor[FRAMES_IN_FLIGHT] = {};		// running CB/descriptor cursor within the frame
 	int							nrdW = 0, nrdH = 0;
 	bool						nrdSigma = false;		// R0: SIGMA_SHADOW is in the instance only when r_nrdSigma was set at create time
 	bool						nrdRelax = false;		// R2: RELAX_DIFFUSE(_SH) are in the instance; R6: created whenever r_rtReStirDI was on at create time (DI is ReLAX-only)
+	bool						nrdGiSep = false;		// the separate-bounce RELAX_DIFFUSE_SH (NRD_ID_RELAX_GI_SH) is in the instance (r_rtReStirDIGiSeparate at create time)
 	bool						nrdPoolsReady = false;	// pool images transitioned to GENERAL
 	// per-denoiser history-primed flag, indexed by NRD_ID_* (REBLUR_AO 0 / SIGMA 1 / REBLUR_GI 2). A
 	// denoiser's temporal history lives in the shared permanent pool, which NrdCreate allocates but
 	// never clears; until a denoiser has run once with CLEAR_AND_RESTART its history is garbage, so
 	// running CONTINUE over it ghosts. Cleared on (re)create, set once the denoiser records -- so
 	// switching RTAO<->RTGI at an unchanged NRD size still clears the newly-selected denoiser's history.
-	bool						nrdPrimed[6] = {};
+	bool						nrdPrimed[7] = {};		// sized for every NRD_ID_* (0..6)
 	// NrdRecordDispatches per-dispatch scratch: reused (clear() keeps capacity) so each dispatch's
 	// descriptor writes don't malloc/free two vectors.
 	std::vector<VkWriteDescriptorSet>		nrdWriteScratch;
@@ -1283,6 +1284,15 @@ private:
 	int					nrdValidW = 0, nrdValidH = 0;
 	bool				nrdValidReady = false;
 	storageImage_t		rtgiOutSh1;			// SH mode: OUT_DIFF_SH1 (same size / lifecycle as rtgiOut)
+	// r_rtReStirDIGiSeparate (docs/rtx-restir-di.md "Separate GI denoise"): the DI gather's bounce, denoised by its own RELAX_DIFFUSE_SH
+	// (NRD_ID_RELAX_GI_SH, RtaoDenoiseArgs::channel 1) into its own SH0 / SH1 pair - created on the first such denoise, freed with rtgiOut
+	virtual ImageHandle	GetRtgiBounceImage() { return rtgiBncOut.sample; }
+	virtual ImageHandle	GetRtgiBounceSh1Image() { return rtgiBncOutSh1.sample; }
+	storageImage_t		rtgiBncOut, rtgiBncOutSh1;
+	int					rtgiBncOutW = 0, rtgiBncOutH = 0;
+	bool				rtgiBncOutReady = false;
+	bool				RtgiEnsureBounceOutput( int w, int h );
+	void				RtgiDestroyBounceOutput();
 	bool				RtgiEnsureOutput( int w, int h );
 	void				RtgiDestroyOutput();
 	storageImage_t		rtgiOut;
@@ -1455,7 +1465,7 @@ private:
 	bool						CreateUploadPlumbing();
 	bool						CreateDummyImages();
 	// NrdCreate
-	bool						NrdCreateInstance( bool wantSigma, bool wantRelax );
+	bool						NrdCreateInstance( bool wantSigma, bool wantRelax, bool wantGiSep );
 	bool						NrdCreateSamplers( const nrd::LibraryDesc &lib, const nrd::InstanceDesc &inst );
 	bool						NrdCreatePipelines( const nrd::LibraryDesc &lib, const nrd::InstanceDesc &inst, uint32_t cbSpace, uint32_t resSpace );
 	bool						NrdCreateTexturePools( const nrd::InstanceDesc &inst, int w, int h );
@@ -1469,6 +1479,8 @@ private:
 		bool haveConf, haveMix, shMode, relax, validation, mvScratch;
 		VkImage outImg;
 		VkImageView outView;
+		VkImage outSh1Img;			// SH mode's OUT_DIFF_SH1 (rtgiOutSh1, or the separate bounce's rtgiBncOutSh1)
+		VkImageView outSh1View;
 		bool *outReady;
 		nrd::Identifier denId;
 	};
@@ -3054,6 +3066,7 @@ void VulkanBackend::Shutdown() {
 	NrdDestroy( true );
 	RtaoDestroyOutput();		// the H4 RTAO output image rides the same lifetime
 	RtgiDestroyOutput();		// H6b: the RT GI denoised-radiance output rides the same lifetime
+	RtgiDestroyBounceOutput();	// the separate bounce's pair too (r_rtReStirDIGiSeparate)
 	NrdDestroyValidation();		// R0: the NRD validation overlay image too
 
 	// R2: acceleration structures + their backing buffers must die before VMA/device
@@ -3313,6 +3326,7 @@ uint64_t VulkanBackend::ComputeGfxCfgSignature() const {
 	mixB( r_rtReStirDI ); mixB( r_rtReStirDIApply ); mixB( r_rtReStirDICheckerboard );
 	mixI( r_rtReStirDIDebug );
 	mixB( r_nrdSigma );							// R0: changes the NRD instance's denoiser table (NrdCreate rebuild)
+	mixB( r_rtReStirDIGiSeparate );				// adds the separate bounce's RELAX_DIFFUSE_SH to the NRD instance (NrdCreate rebuild)
 	// R6: DI is ReLAX-only; the ReLAX pair joins the instance whenever r_rtReStirDI is on (already mixed above)
 	mixB( r_rtReStirDIGradient ); mixI( r_rtReStirDIGradientStratum ); mixB( r_rtReStirDISH );	// R1: gradient / confidence / side-copy targets + the SH attachments
 	// resolution scales (resize the gather / denoise / reflection / FSR targets)
@@ -7631,6 +7645,7 @@ static const nrd::Identifier NRD_ID_REBLUR_GI     = 2;	// H6b RT GI: REBLUR_DIFF
 static const nrd::Identifier NRD_ID_REBLUR_GI_SH  = 3;	// ReSTIR DI SH mode: REBLUR_DIFFUSE_SH (SH0 + SH1), docs/rtx-restir-di.md
 static const nrd::Identifier NRD_ID_RELAX_DI      = 4;	// R2: ReSTIR DI on RELAX_DIFFUSE (DI is ReLAX-only since R6), docs/rtx-restir-di.md Plan R2
 static const nrd::Identifier NRD_ID_RELAX_DI_SH   = 5;	// R2: RELAX_DIFFUSE_SH
+static const nrd::Identifier NRD_ID_RELAX_GI_SH   = 6;	// r_rtReStirDIGiSeparate: the DI gather's bounce on its own RELAX_DIFFUSE_SH (own history)
 
 // nrd::Format -> VkFormat, table-ordered exactly like the enum in NRDDescs.h
 static VkFormat NrdFormatToVk( nrd::Format f ) {
@@ -7656,14 +7671,14 @@ static VkFormat NrdFormatToVk( nrd::Format f ) {
 }
 
 // the NRD instance with the denoiser lineup this configuration wants
-bool VulkanBackend::NrdCreateInstance( bool wantSigma, bool wantRelax ) {
+bool VulkanBackend::NrdCreateInstance( bool wantSigma, bool wantRelax, bool wantGiSep ) {
 	// One instance hosts every denoiser; a given frame dispatches exactly ONE ReBLUR variant
 	// (RTAO occlusion OR GI diffuse, never both — the r_rtgi swap), so there is no two-denoiser
 	// resolution thrash or descriptor-pool conflict. REBLUR_DIFFUSE is the H6b GI denoiser.
 	// R0 (docs/rtx-nrd.md N0): SIGMA_SHADOW has had no dispatcher since H3 was abandoned, yet it cost its pipelines + a
 	// share of both pools on every (re)create (incl. the idle-rebuild on a settings change). It joins the table only
 	// behind r_nrdSigma (the per-light penumbra experiment); its identifier stays reserved.
-	nrd::DenoiserDesc denoisers[6];
+	nrd::DenoiserDesc denoisers[7];
 	uint32_t denoiserCount = 0;
 	denoisers[denoiserCount++] = { NRD_ID_REBLUR_AO,    nrd::Denoiser::REBLUR_DIFFUSE_OCCLUSION };
 	if ( wantSigma ) {
@@ -7674,9 +7689,15 @@ bool VulkanBackend::NrdCreateInstance( bool wantSigma, bool wantRelax ) {
 	if ( wantRelax ) {
 		denoisers[denoiserCount++] = { NRD_ID_RELAX_DI,    nrd::Denoiser::RELAX_DIFFUSE };		// R2 A/B
 		denoisers[denoiserCount++] = { NRD_ID_RELAX_DI_SH, nrd::Denoiser::RELAX_DIFFUSE_SH };
+		if ( wantGiSep ) {
+			// the separate bounce: a second RELAX_DIFFUSE_SH with its OWN permanent pool (= its own history and settings); the
+			// transient pool is shared with every other denoiser (they run one after another)
+			denoisers[denoiserCount++] = { NRD_ID_RELAX_GI_SH, nrd::Denoiser::RELAX_DIFFUSE_SH };
+		}
 	}
 	nrdSigma = wantSigma;
 	nrdRelax = wantRelax;
+	nrdGiSep = wantRelax && wantGiSep;
 	nrd::InstanceCreationDesc icd = {};		// null callbacks -> NRD's own aligned malloc
 	icd.denoisers = denoisers;
 	icd.denoisersNum = denoiserCount;
@@ -7945,7 +7966,8 @@ recording here.
 bool VulkanBackend::NrdCreate( int w, int h ) {
 	const bool wantSigma = r_nrdSigma.GetBool();
 	const bool wantRelax = r_rtReStirDI.GetBool();		// R6: DI is ReLAX-only, so the ReLAX pair joins the instance whenever DI is on
-	if ( nrdInstance != NULL && nrdW == w && nrdH == h && nrdSigma == wantSigma && nrdRelax == wantRelax ) {
+	const bool wantGiSep = wantRelax && r_rtReStirDIGiSeparate.GetBool();	// the separate bounce's own RELAX_DIFFUSE_SH
+	if ( nrdInstance != NULL && nrdW == w && nrdH == h && nrdSigma == wantSigma && nrdRelax == wantRelax && nrdGiSep == wantGiSep ) {
 		return true;
 	}
 	NrdDestroy( false );
@@ -7955,7 +7977,7 @@ bool VulkanBackend::NrdCreate( int w, int h ) {
 		return false;
 	}
 
-	if ( !NrdCreateInstance( wantSigma, wantRelax ) ) {
+	if ( !NrdCreateInstance( wantSigma, wantRelax, wantGiSep ) ) {
 		return false;
 	}
 
@@ -8010,7 +8032,7 @@ bool VulkanBackend::NrdCreate( int w, int h ) {
 	nrdH = h;
 	nrdPoolsReady = false;		// fresh images: first record transitions them to GENERAL
 	for ( int f = 0; f < FRAMES_IN_FLIGHT; f++ ) { nrdSlotGen[f] = -1; nrdSlotCursor[f] = 0; }	// fresh pools: force a reset on first record
-	for ( int i = 0; i < 6; i++ ) { nrdPrimed[i] = false; }		// fresh (uninitialised) history for every denoiser
+	for ( int i = 0; i < 7; i++ ) { nrdPrimed[i] = false; }		// fresh (uninitialised) history for every denoiser
 	memset( nrdUserViews, 0, sizeof( nrdUserViews ) );
 	return true;
 }
@@ -8067,7 +8089,7 @@ void VulkanBackend::NrdDestroy( bool deviceIdle ) {
 	nrdW = nrdH = 0;
 	nrdPoolsReady = false;
 	for ( int f = 0; f < FRAMES_IN_FLIGHT; f++ ) { nrdSlotGen[f] = -1; nrdSlotCursor[f] = 0; }
-	nrdPrimed[0] = nrdPrimed[1] = nrdPrimed[2] = nrdPrimed[3] = false;
+	for ( int i = 0; i < 7; i++ ) { nrdPrimed[i] = false; }		// every denoiser (the ReLAX ids 4-6 included)
 	memset( nrdUserViews, 0, sizeof( nrdUserViews ) );
 }
 
@@ -8436,6 +8458,37 @@ bool VulkanBackend::RtgiEnsureOutput( int w, int h ) {
 	return true;
 }
 
+// r_rtReStirDIGiSeparate: the separate bounce's denoised SH0 / SH1 pair (OUT_DIFF_SH0 / SH1 of NRD_ID_RELAX_GI_SH), the rtgiOut
+// description; created only when a channel-1 denoise asks, so the off path allocates nothing
+bool VulkanBackend::RtgiEnsureBounceOutput( int w, int h ) {
+	if ( rtgiBncOut.image != VK_NULL_HANDLE && rtgiBncOutW == w && rtgiBncOutH == h ) {
+		return true;
+	}
+	RtgiDestroyBounceOutput();
+	if ( !StorageImageCreate( rtgiBncOut, VK_FORMAT_R16G16B16A16_SFLOAT, w, h, "DI bounce out" )
+	     || !StorageImageCreate( rtgiBncOutSh1, VK_FORMAT_R16G16B16A16_SFLOAT, w, h, "DI bounce out SH1" ) ) {
+		RtgiDestroyBounceOutput();
+		return false;
+	}
+	rtgiBncOutW = w;
+	rtgiBncOutH = h;
+	rtgiBncOutReady = false;
+	return true;
+}
+
+void VulkanBackend::RtgiDestroyBounceOutput() {
+	if ( rtgiBncOut.image == VK_NULL_HANDLE && rtgiBncOut.view == VK_NULL_HANDLE
+	     && rtgiBncOutSh1.image == VK_NULL_HANDLE && rtgiBncOutSh1.view == VK_NULL_HANDLE ) {
+		return;
+	}
+	StorageImageDrain();
+	StorageImageDestroy( rtgiBncOut );
+	StorageImageDestroy( rtgiBncOutSh1 );
+	InvalidateTextureSets();
+	rtgiBncOutW = rtgiBncOutH = 0;
+	rtgiBncOutReady = false;
+}
+
 void VulkanBackend::RtgiDestroyOutput() {
 	if ( rtgiOut.image == VK_NULL_HANDLE && rtgiOut.view == VK_NULL_HANDLE ) {
 		return;
@@ -8674,7 +8727,7 @@ void VulkanBackend::RtaoDenoiseBindViews( const rhi::RtaoDenoiseArgs &a, const r
 		nrdUserViews[(uint32_t)nrd::ResourceType::IN_DIFF_SH0]  = targetView( ray, 0 );		// RGBA16F YCoCg radiance + hitdist
 		nrdUserViews[(uint32_t)nrd::ResourceType::IN_DIFF_SH1]  = targetView( ray, a.shAtt );	// RGBA32F direction * luminance (+ the row id in .w)
 		nrdUserViews[(uint32_t)nrd::ResourceType::OUT_DIFF_SH0] = outView;
-		nrdUserViews[(uint32_t)nrd::ResourceType::OUT_DIFF_SH1] = rtgiOutSh1.view;
+		nrdUserViews[(uint32_t)nrd::ResourceType::OUT_DIFF_SH1] = c.outSh1View;
 	} else if ( a.giMode ) {
 		nrdUserViews[(uint32_t)nrd::ResourceType::IN_DIFF_RADIANCE_HITDIST]  = targetView( ray, 0 );	// RGBA16F radiance+hitdist
 		nrdUserViews[(uint32_t)nrd::ResourceType::OUT_DIFF_RADIANCE_HITDIST] = outView;
@@ -8786,7 +8839,7 @@ void VulkanBackend::RtaoDenoisePreBarriers( VkCommandBuffer cb, const rhi::RtaoD
 	addPre( outImg,              outReady ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED );
 	if ( shMode ) {
 		addPre( ray->colorImage[a.shAtt], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL );
-		addPre( rtgiOutSh1.image,          outReady ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED );
+		addPre( c.outSh1Img,               outReady ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED );
 	}
 	if ( validation ) {
 		addPre( nrdValid.image, nrdValidReady ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED );
@@ -8841,7 +8894,7 @@ void VulkanBackend::RtaoDenoisePostBarriers( VkCommandBuffer cb, const rhi::Rtao
 																						// confidence pass samples / targets it wrongly (validation 09600)
 	if ( shMode ) {
 		addPost( ray->colorImage[a.shAtt], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL );
-		addPost( rtgiOutSh1.image,          VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL );
+		addPost( c.outSh1Img,               VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL );
 	}
 	if ( validation ) { addPost( nrdValid.image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL ); }
 	// dst includes COMPUTE: FSR2 consumes the velocity image (and could consume others)
@@ -8864,6 +8917,18 @@ bool VulkanBackend::RtaoDenoise( const rhi::RtaoDenoiseArgs &a ) {
 	}
 	if ( !( a.giMode ? RtgiEnsureOutput( a.w, a.h ) : RtaoEnsureOutput( a.w, a.h ) ) ) {
 		RTAO_FAIL( 2, "output image creation failed" );
+	}
+	// channel 1 = the DI gather's SEPARATE bounce (r_rtReStirDIGiSeparate): its own RELAX_DIFFUSE_SH + its own output pair. Needs
+	// the instance built with it (the gfx signature rebuilds on the flip) and SH mode; anything else declines (the caller's
+	// apply then adds nothing for the bounce this frame - never the other channel's image)
+	const bool bounceCh = ( a.channel == 1 );
+	if ( bounceCh ) {
+		if ( !a.giMode || !a.shMode || a.denoiser != 1 || !nrdRelax || !nrdGiSep ) {
+			RTAO_FAIL( 10, "separate bounce denoise needs DI's ReLAX SH instance with r_rtReStirDIGiSeparate (rebuild pending?)" );
+		}
+		if ( !RtgiEnsureBounceOutput( a.w, a.h ) ) {
+			RTAO_FAIL( 11, "separate bounce output creation failed" );
+		}
 	}
 
 	// resolve the caller's images (color attachment 0 of each single-color target)
@@ -8895,13 +8960,15 @@ bool VulkanBackend::RtaoDenoise( const rhi::RtaoDenoiseArgs &a ) {
 	// H6b (docs/rtx-rtgi.md): giMode swaps the output image + denoiser id + the DIFF resource enums so the
 	// single NRD instance denoises GI radiance this frame instead of RTAO occlusion. RTAO (giMode false)
 	// is byte-identical below.
-	VkImage      outImg   = a.giMode ? rtgiOut.image : rtaoOut.image;
-	VkImageView  outView  = a.giMode ? rtgiOut.view  : rtaoOut.view;
-	bool        &outReady = a.giMode ? rtgiOutReady : rtaoOutReady;
-	const bool shMode = a.giMode && a.shMode && rtgiOutSh1.view != VK_NULL_HANDLE;
+	VkImage      outImg   = bounceCh ? rtgiBncOut.image : ( a.giMode ? rtgiOut.image : rtaoOut.image );
+	VkImageView  outView  = bounceCh ? rtgiBncOut.view  : ( a.giMode ? rtgiOut.view  : rtaoOut.view );
+	bool        &outReady = bounceCh ? rtgiBncOutReady : ( a.giMode ? rtgiOutReady : rtaoOutReady );
+	const storageImage_t &outSh1 = bounceCh ? rtgiBncOutSh1 : rtgiOutSh1;
+	const bool shMode = a.giMode && a.shMode && outSh1.view != VK_NULL_HANDLE;
 	// R2: the ReLAX family on request (and only if the instance was created with it - a flip rebuilds via the gfx signature)
 	const bool relax = a.giMode && a.denoiser == 1 && nrdRelax;
-	const nrd::Identifier denId = a.giMode ? ( relax ? ( shMode ? NRD_ID_RELAX_DI_SH : NRD_ID_RELAX_DI )
+	const nrd::Identifier denId = bounceCh ? NRD_ID_RELAX_GI_SH
+	                            : a.giMode ? ( relax ? ( shMode ? NRD_ID_RELAX_DI_SH : NRD_ID_RELAX_DI )
 	                                                : ( shMode ? NRD_ID_REBLUR_GI_SH : NRD_ID_REBLUR_GI ) ) : NRD_ID_REBLUR_AO;
 
 	rtaoDenoiseCtx_t c;
@@ -8909,6 +8976,7 @@ bool VulkanBackend::RtaoDenoise( const rhi::RtaoDenoiseArgs &a ) {
 	c.vzAtt = vzAtt;	c.nmAtt = nmAtt;	c.haveConf = haveConf;	c.haveMix = haveMix;
 	c.shMode = shMode;	c.relax = relax;	c.validation = false;	c.mvScratch = false;	// the settings / the views below decide
 	c.outImg = outImg;	c.outView = outView;	c.outReady = &outReady;	c.denId = denId;
+	c.outSh1Img = outSh1.image;	c.outSh1View = outSh1.view;
 	if ( !RtaoDenoiseCommonSettings( a, c ) ) {
 		return false;
 	}

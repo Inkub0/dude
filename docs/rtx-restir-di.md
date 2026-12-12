@@ -165,6 +165,8 @@ exclusive until DI gets its own NRD instance (fine while DI is debug-only).
 | `r_rtReStirDIGradientReset` | 0.2 | **R1** exact relative change that resets ReLAX history outright (`IN_DISOCCLUSION_THRESHOLD_MIX`). |
 | `r_rtReStirDIBoost` | 3 | **R3a** K picks + K rays on clustered YOUNG pixels (revealed from behind an occluder / entered the screen / held a few frames); 0 or 1 = off, 2..4 = K. Default 3 since 2026-11-03 (user tuning; 2 since 2026-10-12). |
 | `r_rtReStirDIBoostHistory` | 2 | **R3a** NRD-history trigger: frames below which a pixel is boosted (stays until 2x, capped at `r_rtReStirDIHistory`); 0 = off, only true disocclusion + screen entry (held 4 frames). 0.9.7 shipped 4 (with `r_rtReStirDIBoostConfidence` 0.3, a low-confidence trigger) for the shadow-smear fix: +1.9 ms at Path Tracing for no visible gain once the gradient fix had stopped the smear. Back to 2 on 2026-10-29, the confidence trigger removed, configs on 4 migrated by config schema 4 (docs/rtx-sigma-shadows.md, M1). |
+| `r_rtReStirDIGiSeparate` | 0 | the GI bounce (with `r_rtgi`) denoised on its OWN ReLAX SH instead of inside the DI buffer; see "Separate GI denoise" below. Rebuilds NRD (gfx signature). SH mode only. |
+| `r_rtReStirDIGiHistoryMs` / `GiFastMs` / `GiAtrous` | 2000 / 500 / 4 | the separate bounce's ReLAX history / fast history (ms) and A-trous passes; every other ReLAX knob is DI's. |
 
 Defaults are the user-tuned compromise (the denoiser knobs of the Debugging -> DI Denoiser (ReLAX) section, last
 re-tuned 2026-11-03 from the user's dude.cfg). All `CVAR_ARCHIVE`, so a user's own values
@@ -1252,3 +1254,37 @@ line survived. The main loop's wSum is built with the cosine IN, so each extra p
 small: boosted (young, disoccluded) pixels read darker than the plain gather in SH mode, the default. The boost now
 uses the main loop's target. Gate (user, 2026-10-27): no dark fringe at disocclusions, Vulkan validation (only the known NRD
 messages) and ASAN clean - merged.
+
+## Separate GI denoise (2026-12-12, `feat/rtx-restir-di-gi-separate`, default OFF, user test pending)
+
+**Symptom:** boiling under strong lights in emissive mode, with the denoise otherwise clean. **Bisect (user, 2026-12-12):**
+`r_rtgi 0` removes it; `r_rtgiLightScale 0` (no light at the bounce hits) removes it; `r_rtgiEmissive 0`, `r_rtgiShadow 0`,
+`r_rtgiCache 0`, `r_rtgiCacheServeError 0` (serve every aged cell), `r_rtEmissiveSamples` and DI's fast clamp do not
+(`r_rtEmissiveBounce 0` is a no-op in emissive mode: every reader ORs it with `r_rtEmissiveLighting`). A 2 s DI history
+(`r_rtReStirDIHistoryMs 2000` + `r_rtReStirDIRelaxFastMs 500`) calms it. So: the variance is WHERE the bounce lands (a floor
+pixel's ray hits the bright patch beside a strong light on some frames and misses it on others), not how the hit is shaded,
+and DI's history - short on purpose so flickering lights respond (2026-10-14 tuning) - is too short for it.
+
+**Design (option B of two; A = the bounce in `RELAX_DIFFUSE_SPECULAR_SH`'s unused specular channel was dropped because under
+checkerboard NRD denoises specular on the OPPOSITE parity, `NRDSettings.h` checkerboardMode):**
+1. Gather (`restir_di.frag`, `u_specularParms.x` 2): the bounce is not added to att0 / att3 but stored in the R3a side record
+   for every texel ([0..5] radiance + SH1 share, as the boost already used; new [10] = raw hit distance, the ray length on a
+   miss; record 10 -> 11 floats; early-outs zero it). The record is allocated for the boost OR the separate bounce.
+2. `restir.di.gicopy` (`restir_di_gicopy.frag`): record -> `rhiReStirDIGiRT`, the RTGI MRT layout (SH0 att0, SH1 att2, its own
+   pass class), texel for texel incl. the checkerboard packing (right half written black).
+3. `restir.di.denoise.gi`: `RtaoDenoiseArgs::channel` 1 = `NRD_ID_RELAX_GI_SH`, a second `RELAX_DIFFUSE_SH` in the instance
+   (own permanent pool = own history) into `GetRtgiBounceImage` / `Sh1Image`. Same guides, motion, checkerboard, edge stopping
+   and forced resets (the gradient's disocclusion mix) as DI; no confidence input; history / fast / A-trous from the `Gi` cvars.
+   `NRD_FRAME_PASSES` 2 -> 4 (portal-sky + main view, each DI + bounce). NRD's common settings are set per call; the same
+   frameIndex marks the second call as the same frame (no timer step).
+4. Apply (`restir_di_apply.frag`, `u_aoParms.z`, units 9 / 10): the bounce is ADDED to the DI radiance and SH1 at every tap,
+   before the SH resolve and the spec re-shade - the sum the combined buffer carried, so the look matches combined mode apart
+   from the denoise. Debug views 1 / 2 add it the same way (`u_localParam1.z`, unit 9).
+
+Off (`r_rtReStirDIGiSeparate 0`) = bit-identical image (the record stride grows by one float; nothing else runs).
+
+**Test recipe:** at a boiling spot, `r_vkGpuTime 2`, still camera: `r_rtReStirDIGiSeparate 1` vs 0 - boiling, look (should match
+apart from the denoise), `restir.di.denoise.gi` + `restir.di.gicopy` cost. Then a flickering / switched light: how long its
+bounce trails (lower `r_rtReStirDIGiHistoryMs` / `GiFastMs` if it bothers). Cost lever: `r_rtReStirDIGiAtrous` 3 / 2. If the
+second dispatch costs too much even trimmed, the fallback is A (combined only when checkerboard is on).
+

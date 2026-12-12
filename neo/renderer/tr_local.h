@@ -1190,6 +1190,10 @@ extern idCVar r_rtReStirDIRelaxAtrous;		// R2: ReLAX A-trous iterations
 extern idCVar r_rtReStirDIRelaxVarianceHist;	// R2: ReLAX spatial variance history threshold (RTXDI 1)
 extern idCVar r_rtReStirDIRelaxConfRelax;	// R2: ReLAX confidence-driven relaxation multiplier (Remix 0.7)
 extern idCVar r_rtReStirDIRelaxFirefly;		// R2: ReLAX anti-firefly
+extern idCVar r_rtReStirDIGiSeparate;		// the DI gather's GI bounce denoised on its own (own, longer history); default 0
+extern idCVar r_rtReStirDIGiHistoryMs;		// its ReLAX history (ms)
+extern idCVar r_rtReStirDIGiFastMs;			// its ReLAX fast history (ms)
+extern idCVar r_rtReStirDIGiAtrous;			// its A-trous iterations
 extern idCVar r_rtReStirDIBoost;			// R3a: K picks + rays on young pixels (0/1 = off)
 extern idCVar r_rtReStirDIBoostHistory;	// R3a: history length (frames) below which a pixel is boosted (stays until 2x)
 extern idCVar r_nrdSigma;					// R0: keep SIGMA_SHADOW in the NRD instance (never dispatched since H3)

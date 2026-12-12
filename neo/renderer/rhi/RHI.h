@@ -277,6 +277,10 @@ struct RtaoDenoiseArgs {
 	int		relaxVarianceHistory;		// RELAX spatialVarianceEstimationHistoryThreshold (NRD 3, RTXDI sample 1); <0 = default
 	float	relaxConfRelax;				// RELAX confidenceDrivenRelaxationMultiplier (Remix 0.7; its luminance 1.4 / normal 0.6 edge relaxations ride along); 0 = off
 	bool	relaxAntiFirefly;			// RELAX enableAntiFirefly (NRD default false; Remix/RTXDI true)
+	// r_rtReStirDIGiSeparate (docs/rtx-restir-di.md "Separate GI denoise"): 0 = the denoiser this giMode / shMode / denoiser picks
+	// (today's), 1 = the DI gather's SEPARATE bounce - its own RELAX_DIFFUSE_SH (own history) into GetRtgiBounceImage /
+	// GetRtgiBounceSh1Image. Needs giMode + shMode + denoiser 1 and the instance built with it; declines (false) otherwise.
+	int		channel;
 };
 
 class RHI {
@@ -646,6 +650,9 @@ public:
 	// (RGBA16F: radiance .rgb, occlusion .w) here; 0 until the first successful GI denoise
 	virtual ImageHandle	GetRtgiOutputImage() { return 0; }
 	virtual ImageHandle	GetRtgiOutputSh1Image() { return 0; }	// SH mode: the denoised OUT_DIFF_SH1 (direction * luminance)
+	// r_rtReStirDIGiSeparate: the DI gather's bounce denoised on its own (RtaoDenoiseArgs::channel 1) - SH0 (YCoCg) / SH1; 0 until one ran
+	virtual ImageHandle	GetRtgiBounceImage() { return 0; }
+	virtual ImageHandle	GetRtgiBounceSh1Image() { return 0; }
 	virtual ImageHandle	GetNrdValidationImage() { return 0; }	// R0: NRD OUT_VALIDATION of the last denoise that asked for it (RtaoDenoiseArgs::validation)
 	// R1/D: snapshot the scene color as the OPAQUE-ONLY input for FSR2's auto-reactive
 	// mask. Called at the opaque/translucent split of the primary view (after the SSR

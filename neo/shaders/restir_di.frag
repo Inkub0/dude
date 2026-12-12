@@ -58,7 +58,10 @@
 //                           direction * luminance (NRD REBLUR_FrontEnd_PackSh) and the apply re-resolves the cosine
 //                           against the FULL-res bump normal - the shading detail survives the denoise + reduced res
 //   --- combined GI (r_rtgi on: the RTGI bounce folded into THIS buffer, one NRD denoise; rtgi_bounce.glsl) ---
-//   u_specularParms       = ( combine on/off, fog strength, fog coef (exp), skip fast lights in the bounce )   [fog: rtgi_apply's r_rtgiFogAttenuate]
+//   u_specularParms       = ( combine: 0 off / 1 on / 2 on + SEPARATE, fog strength, fog coef (exp), skip fast lights in the bounce )
+//                           [fog: rtgi_apply's r_rtgiFogAttenuate]. 2 = r_rtReStirDIGiSeparate: the bounce is NOT added to this
+//                           buffer but stored in the side record ( [0..5] + its hit distance [10] ) for EVERY texel, which
+//                           restir_di_gicopy.frag turns into the bounce's own NRD input (its own, longer history)
 //   u_pbrParms            = ( gather radius, r_rtgiEmissive, r_rtgiEmissiveClamp, r_rtgiLightScale )
 //   u_pbrParms2           = ( ambient floor, shadow-ray gate, eye pullback per unit depth, r_rtgiIntensity )
 //   u_occlusionParms      = ( unused - was the IGN rotation, replaced by the per-fragment R2 sequence; the frame index for it rides u_localParam1.x )
@@ -179,7 +182,8 @@ vec4 packNrdNormal( vec3 Nraw ) {
 }
 
 // The R3a boost's SIDE RECORD per texel, written by the plain gather for CLUSTERED-YOUNG texels only and read back by the
-// boost pass. u_texGen0T = ( address lo, hi, row stride, cells ), all 0 = no boost this frame; every index is checked
+// boost pass - and, with the bounce denoised SEPARATELY (u_specularParms.x 2, r_rtReStirDIGiSeparate), [0..5] + [10] for EVERY
+// texel (zeroed on the early-outs), read by restir_di_gicopy.frag. u_texGen0T = ( address lo, hi, row stride, cells ), all 0 = no boost this frame; every index is checked
 // against the cell count.
 //   [0..5] the GI term the plain gather added (the demodulated radiance, its SH1 share): the boost adds the same numbers back,
 //          bit-identical to re-tracing the bounce (which was 2.4 ms of a 3.8 ms boost in the demo1 timedemo, 2026-11-02);
@@ -188,9 +192,27 @@ vec4 packNrdNormal( vec3 Nraw ) {
 //   [8..9] the K - 1 EXTRA picks (rows + 1: two 16-bit halves, then one), drawn in the same loop from the same weights with
 //          their own random numbers - independent picks, as the boost's own loop drew them. The boost no longer runs the
 //          candidate loop, which was ~1.5 ms of its ~1.6 ms (demo1 timedemo, the 2026-11-02 profile).
+//   [10]   separate bounce only: the bounce's RAW hit distance (world units; the gather radius on a miss) - ReLAX's IN_DIFF_SH0.w
 layout(buffer_reference, std430, buffer_reference_align = 4) buffer DiBoostSide { float v[]; };
-const uint DI_BOOST_SIDE_FLOATS = 10u;
+const uint DI_BOOST_SIDE_FLOATS = 11u;		// MUST match RB_RHI_ReStirDIBoostSide's allocation and restir_di_gicopy.frag
 #define DI_BOOST_MAX 4
+
+#if !DI_BOOST
+// separate bounce (u_specularParms.x 2): an early-out leaves this texel's bounce record ZERO, not last frame's numbers - the copy
+// pass reads every texel. The boost variant never writes it (the plain gather's record stands).
+void diGiSepClear( vec2 frag ) {
+	if ( u_specularParms.x < 1.5 ) { return; }
+	const uvec4 bs   = floatBitsToUint( u_texGen0T );
+	const uint  cell = uint( frag.y ) * bs.z + uint( frag.x );
+	if ( ( bs.x | bs.y ) == 0u || bs.z == 0u || cell >= bs.w ) { return; }
+	DiBoostSide bb = DiBoostSide( bs.xy );
+	const uint  o  = cell * DI_BOOST_SIDE_FLOATS;
+	for ( uint i = 0u; i < 6u; i++ ) { bb.v[ o + i ] = 0.0; }
+	bb.v[ o + 10u ] = 0.0;
+}
+#else
+#define diGiSepClear( f )
+#endif
 
 // An OPAQUE ZERO: u_texGen0S.w, always 0.0 (RB_RHI_ReStirDIPass) but unknown to the compiler. A value recomputed late through it
 // (d + diOpaqueZero == d, sfrag + diOpaqueZero == sfrag, bit for bit) is not merged with the original by common-subexpression
@@ -259,8 +281,8 @@ void main() {
 	outNormal = packNrdNormal( nt.xyz * 2.0 - 1.0 );
 
 	// checkerboard packs traced samples into the LEFT HALF; the right half traces nothing (NRD reconstructs it)
-	if ( cbMode > 0 && frag.x * u_screenCorrection.x >= 0.5 ) { fragColor = vec4( 0.0, 0.0, 0.0, 1.0 ); return; }
-	if ( !surfaceOk ) { fragColor = vec4( 0.0, 0.0, 0.0, 1.0 ); return; }	// sky / no geometry / degenerate normal
+	if ( cbMode > 0 && frag.x * u_screenCorrection.x >= 0.5 ) { fragColor = vec4( 0.0, 0.0, 0.0, 1.0 ); return; }	// (the copy pass blacks this half itself)
+	if ( !surfaceOk ) { diGiSepClear( frag ); fragColor = vec4( 0.0, 0.0, 0.0, 1.0 ); return; }	// sky / no geometry / degenerate normal
 	// The view weapon (nt.a < 0.5) is NOT masked here: a moving hole in the denoiser's input leaves the world its
 	// silhouette uncovers each frame with no history (fried halo). Its pixels get a DI of their own (depth-hacked,
 	// never displayed) so NRD sees a continuous field; the apply and the debug overlay mask it at DISPLAY.
@@ -270,7 +292,7 @@ void main() {
 
 	RtLights lights = RtLights( uvec2( floatBitsToUint( u_color.x ), floatBitsToUint( u_color.y ) ) );
 	uint nLights = uint( u_color.z );
-	if ( nLights == 0u ) { fragColor = vec4( 0.0, 0.0, 0.0, 1.0 ); return; }
+	if ( nLights == 0u ) { diGiSepClear( frag ); fragColor = vec4( 0.0, 0.0, 0.0, 1.0 ); return; }
 
 	// Candidate set (u_localParam0.z = r_rtReStirDICandidates): 0 (default) = EXHAUSTIVE - enumerate every light in
 	// the buffer once (candidate pdf 1, RIS weight = pHat); M > 0 = draw M candidates uniformly WITH replacement
@@ -538,6 +560,7 @@ void main() {
 	// remultiply is exact for both. Its own hit distance is NOT fed to NRD (the direct term's light distance
 	// drives the blur radius for both - the shared-denoise compromise).
 	if ( u_specularParms.x > 0.5 ) {
+		const bool giSep = u_specularParms.x > 1.5;					// r_rtReStirDIGiSeparate (SH mode only, RB_RHI_ReStirDIBounceParms)
 		vec3 giRad = vec3( 0.0 );									// the bounce's demodulated contribution
 		vec3 giSh  = vec3( 0.0 );									// its SH1 share (direction x luminance)
 #if DI_BOOST
@@ -644,14 +667,17 @@ void main() {
 			// DIRECTION feeds SH1, so the apply's bump RATIO re-resolves the whole irradiance against the full-res normal
 			giSh = rtgiBounceDir( bp, NwH, sfrag ) * dot( giRad, vec3( 0.2126, 0.7152, 0.0722 ) );
 		}
-		if ( boostWhy != 0 ) {										// for the boost pass (a miss stores 0: nothing to add)
+		if ( boostWhy != 0 || ( giSep && bSideOn ) ) {				// for the boost pass / the separate bounce (a miss stores 0)
 			bBuf.v[ bOfs + 0u ] = giRad.x;	bBuf.v[ bOfs + 1u ] = giRad.y;	bBuf.v[ bOfs + 2u ] = giRad.z;
 			bBuf.v[ bOfs + 3u ] = giSh.x;	bBuf.v[ bOfs + 4u ] = giSh.y;	bBuf.v[ bOfs + 5u ] = giSh.z;
+			if ( giSep ) { bBuf.v[ bOfs + 10u ] = ( hit == 1 ) ? thit : bp.radius; }	// ReLAX's raw hit distance (a miss: the ray length)
 		}
 		}
 #endif
-		if ( shMode ) { shDir += giSh; }
-		outRad += giRad;
+		if ( !giSep ) {												// separate: the bounce rides its own denoise (restir_di_gicopy.frag)
+			if ( shMode ) { shDir += giSh; }
+			outRad += giRad;
+		}
 	}
 	if ( shMode ) {
 		// NRD SH1 for the direct term: direction * luminance (REBLUR_FrontEnd_PackSh: c1 = direction * Y)
