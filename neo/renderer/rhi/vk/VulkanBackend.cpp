@@ -144,11 +144,12 @@ static idCVar r_vkIndirectTest( "r_vkIndirectTest", "0", CVAR_RENDERER | CVAR_BO
 static idCVar r_vkBdaTest( "r_vkBdaTest", "0", CVAR_RENDERER | CVAR_BOOL,
 	"Vulkan backend: run the buffer-device-address self-test (a compute kernel sums a storage buffer read through its raw GPU pointer, not a bound buffer) and print PASS/FAIL. Set to 1 to trigger. Validates the Phase-3.2b BDA primitive (docs/gpu-offload-plan.md)" );
 
-static idCVar r_rtBlasAsync( "r_rtBlasAsync", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL,
+static idCVar r_rtBlasAsync( "r_rtBlasAsync", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL,
 	"Ray tracing: a model that enters the RT scene mid-game (CreateBlasFromBuffers) gets its BLAS built at the head of the next "
 	"frame's command buffer, ahead of the TLAS build that first reads it, instead of draining the GPU queue and building it "
 	"synchronously. The drain waits out every queued frame (~2 frame times: the 20 ms 1%-low spikes of Path Tracing). "
-	"Same BLAS, built one frame-start later; a model can only be traced through a TLAS built after it. 0 = synchronous (default)" );
+	"Same BLAS, built one frame-start later; a model can only be traced through a TLAS built after it. 1 = queued (default), "
+	"0 = the old synchronous build" );
 static idCVar r_rayQueryTest( "r_rayQueryTest", "0", CVAR_RENDERER | CVAR_BOOL,
 	"Vulkan backend: run the ray-query self-test - build a synthetic BLAS/TLAS (two known triangles), trace a 16x16 ray grid from a compute shader via GL_EXT_ray_query, and diff every hit's t + primitive index against a CPU reference. Prints PASS/FAIL. Set to 1 to trigger. Validates the R2 acceleration-structure foundation (docs/rtx-shadow-roadmap.md)" );
 
