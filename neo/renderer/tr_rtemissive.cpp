@@ -42,6 +42,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "framework/DeclSkin.h"			// rtEmissiveProbe: the skin name
 
 #include "renderer/tr_local.h"
+#include "renderer/FrameTrace.h"
 #include "renderer/rhi/RHI.h"
 
 /*
@@ -1107,6 +1108,7 @@ static bool R_RtEmissiveUploadTable( rhi::RHI *r, int *bytesOut ) {
 }
 
 static void R_RtEmissiveBuild( const idRenderWorldLocal *world, rhi::RHI *r ) {
+	frameTraceScope_t fts( FTS_EV_EMREBUILD );	// r_frameTrace: a full emissive table build
 	const int msStart = Sys_Milliseconds();
 	const float scale = R_RtEmissiveScale();
 	idList<rtEmissiveCensus_t> census;
@@ -1694,6 +1696,7 @@ static rtEmissiveGroup_t *R_RtEmissiveAdoptGroup( const idRenderWorldLocal *worl
 // rebuild this replaces re-gathered the whole map and re-ran the flare pass: 14-47 ms per new entity, growing with the table,
 // eleven times in the demo1 timedemo (r_hitchTrace, 2026-11-02). false = the upload failed: the caller rebuilds.
 static bool R_RtEmissiveAppendEntity( const idRenderWorldLocal *world, rhi::RHI *r, int i ) {
+	frameTraceScope_t fts( FTS_EV_EMAPPEND );	// r_frameTrace: one entity appended to the emissive table
 	const double t0 = Sys_MillisecondsPrecise();
 	const float scale = R_RtEmissiveScale();
 	idList<rtEmissiveCensus_t> census;

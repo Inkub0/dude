@@ -35,6 +35,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "framework/Game.h"
 #include "framework/EventLoop.h"
 #include "renderer/ModelManager.h"
+#include "renderer/FrameTrace.h"	// DUDE r_frameTrace (engine-internal)
 
 #include "framework/Licensee.h"
 #include "framework/GameTitle.h"
@@ -964,6 +965,7 @@ Reports timeDemo numbers and finishes any avi recording
 void idSessionLocal::StopPlayingRenderDemo() {
 	if ( !readDemo ) {
 		timeDemo = TD_NO;
+		R_FrameTraceEnd( NULL );	// r_frameTrace: a stopped timeDemo writes nothing
 		return;
 	}
 
@@ -1200,6 +1202,7 @@ void idSessionLocal::TimeRenderDemo( const char *demoName, bool twice ) {
 	timeDemoStats.precached = twice;
 	timeDemoStats.levelLoad = levelLoad && precachedEntities >= 0;
 	renderSystem->SetGpuTimerRequested( true );
+	R_FrameTraceBegin();		// r_frameTrace: one CSV row per timed frame (no-op when off)
 	renderFrameStats_t fs;
 	renderSystem->GetFrameStats( fs );
 	timeDemoStats.lastGpuSerial = fs.gpuValid ? fs.gpuSerial : 0;
@@ -1416,6 +1419,14 @@ idStr idSessionLocal::TimeDemoReport( const char *demoName, float demoSeconds ) 
 		cvarSystem->WriteFlaggedVariables( CVAR_RENDERER | CVAR_SYSTEM, "set", f );
 		fileSystem->CloseFile( f );
 		report += va( "report: %s (fs_savepath)\n", fileName.c_str() );
+	}
+	if ( g_frameTraceOn ) {
+		// r_frameTrace: every frame's row, beside the report (tools/bench/frametrace_spikes.py reads it)
+		const idStr traceName = va( "benchmarks/%s-%s-frames.csv", base.c_str(), stampFile );
+		R_FrameTraceEnd( traceName.c_str() );
+		report += va( "frame trace: %s (fs_savepath)\n", traceName.c_str() );
+	} else {
+		R_FrameTraceEnd( NULL );
 	}
 	const char *histName = "benchmarks/history.csv";
 	idFile *probe = fileSystem->OpenFileRead( histName );

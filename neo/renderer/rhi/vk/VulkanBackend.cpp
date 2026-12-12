@@ -64,6 +64,33 @@ Doom 3 GPL Source Code (see ArbProgram.h for license header)
 
 #include "framework/FileSystem.h"
 #include "renderer/tr_local.h"
+#include "renderer/FrameTrace.h"
+
+// r_frameTrace (docs/benchmark.md): every queue / device idle of this file is a DRAIN (the GPU runs dry behind it), every
+// image / buffer allocation an event - timed into the frame's trace row when it records. (The VMA implementation above
+// is compiled before these names are redirected.)
+static VkResult FT_vkQueueWaitIdle( VkQueue q ) {
+	frameTraceScope_t fts( FTS_WAIT_DRAIN );
+	return vkQueueWaitIdle( q );
+}
+static VkResult FT_vkDeviceWaitIdle( VkDevice d ) {
+	frameTraceScope_t fts( FTS_WAIT_DRAIN );
+	return vkDeviceWaitIdle( d );
+}
+static VkResult FT_vmaCreateImage( VmaAllocator a, const VkImageCreateInfo *ci, const VmaAllocationCreateInfo *ai, VkImage *img,
+		VmaAllocation *al, VmaAllocationInfo *info ) {
+	frameTraceScope_t fts( FTS_EV_TARGET );
+	return vmaCreateImage( a, ci, ai, img, al, info );
+}
+static VkResult FT_vmaCreateBuffer( VmaAllocator a, const VkBufferCreateInfo *ci, const VmaAllocationCreateInfo *ai, VkBuffer *buf,
+		VmaAllocation *al, VmaAllocationInfo *info ) {
+	frameTraceScope_t fts( FTS_EV_BUFFER );
+	return vmaCreateBuffer( a, ci, ai, buf, al, info );
+}
+#define vkQueueWaitIdle FT_vkQueueWaitIdle
+#define vkDeviceWaitIdle FT_vkDeviceWaitIdle
+#define vmaCreateImage FT_vmaCreateImage
+#define vmaCreateBuffer FT_vmaCreateBuffer
 #include "renderer/rhi/RHI.h"
 #include "renderer/rhi/RenderParams.h"	// M6: DrawImmediate fills the generic UBO
 #include "renderer/rhi/MaterialIR.h"		// IR_Purge on shader-cache lifecycle
@@ -108,7 +135,7 @@ static idCVar r_vkDumpNextFrame( "r_vkDumpNextFrame", "0", CVAR_RENDERER | CVAR_
 	"Vulkan: write the next frame's scene image to vkdump.tga (dev)" );
 
 static idCVar r_vkGpuTime( "r_vkGpuTime", "0", CVAR_RENDERER | CVAR_INTEGER,
-	"Vulkan backend GPU timing: 1 = print GPU frame time (ms), averaged once per second; 2 = also the named per-pass scopes (nested/indented: a coarse stage like 'world' or 'post' contains its sub-passes; ms and calls per frame); 3 = like 2 but averaged over a 5-second window (steadier numbers)" );
+	"Vulkan backend GPU timing: 1 = print GPU frame time (ms), averaged once per second; 2 = also the named per-pass scopes (nested/indented: a coarse stage like 'world' or 'post' contains its sub-passes; ms and calls per frame); 3 = like 2 but averaged over a 5-second window (steadier numbers); 4 = like 3 plus one scope per NRD denoiser dispatch (inside restir.di.denoise / rtgi.denoise / ...)" );
 
 // Enable writing on-disk crash logs when a fatal Vulkan event (eg. VK_ERROR_DEVICE_LOST)
 // is observed. Default OFF; opt-in dev tool that writes a dudelog-crash-YYYYMMDD-HHMMSS.txt
@@ -461,6 +488,7 @@ private:
 	unsigned int				gpuTimeLastPrint = 0;
 	bool						gpuTimerRequested = false;	// benchmark wants the timer even with r_vkGpuTime off
 	double						gpuLastFrameMs = 0.0;		// latest completed frame's GPU time
+	int							gpuSlotFrame[FRAMES_IN_FLIGHT] = {};	// r_frameTrace: tr.frameCount each slot's stamps belong to
 	int							gpuLastSerial = 0;			// bumps per new sample (0 = none yet)
 	void						GpuTimerReadback( int slot );
 	void						SetGpuTimerRequested( bool on ) override { gpuTimerRequested = on; }
@@ -3232,14 +3260,18 @@ void VulkanBackend::GpuTimerReadback( int slot ) {
 	}
 	gpuTimerBusy[slot] = false;
 	// named scopes of that frame: add each pair to its name's running total
+	static double scopeMs[GPU_SCOPE_MAX_PAIRS];			// r_frameTrace: this frame's scopes, handed over with the frame time
+	int traceScopes = 0;
 	if ( gpuScopeCount[slot] > 0 ) {
 		static uint64_t scopeStamps[2 * GPU_SCOPE_MAX_PAIRS];
 		const int n = gpuScopeCount[slot];
 		if ( vkGetQueryPoolResults( device, gpuTimerPool, GpuScopeQuery( slot, 0 ), (uint32_t)( 2 * n ),
 		         sizeof( uint64_t ) * 2 * n, scopeStamps, sizeof( uint64_t ), VK_QUERY_RESULT_64_BIT ) == VK_SUCCESS ) {
+			traceScopes = n;
 			for ( int i = 0; i < n; i++ ) {
 				const uint64_t d = ( scopeStamps[2 * i + 1] - scopeStamps[2 * i] ) & gpuTimerMask;	// mask the delta, not each stamp, so a counter wrap stays a small positive value
 				const double ms = ( (double)d * gpuTimerPeriodNs ) / 1000000.0;
+				scopeMs[i] = ms;
 				size_t k = 0;
 				for ( ; k < gpuScopeAccum.size(); k++ ) {
 					if ( gpuScopeAccum[k].name == gpuScopeName[slot][i] || !strcmp( gpuScopeAccum[k].name, gpuScopeName[slot][i] ) ) {
@@ -3265,6 +3297,8 @@ void VulkanBackend::GpuTimerReadback( int slot ) {
 	const double frameMs = ( (double)delta * gpuTimerPeriodNs ) / 1000000.0;
 	gpuLastFrameMs = frameMs;
 	gpuLastSerial++;
+	// r_frameTrace: the frame's GPU time and every scope, keyed by the frame that recorded them
+	R_FrameTraceGpu( gpuSlotFrame[slot], frameMs, gpuScopeName[slot], gpuScopeDepthOf[slot], scopeMs, traceScopes );
 	if ( !r_vkGpuTime.GetBool() ) {
 		// benchmark-only sampling (SetGpuTimerRequested): nothing to print
 		gpuScopeAccum.clear();
@@ -3490,7 +3524,8 @@ bool VulkanBackend::BeginFrameAcquire( FrameSlot &f ) {
 	// only swaps in the frontend's RC_SWAP_BUFFERS case.
 	VkResult ar = VK_SUCCESS;
 	if ( frameWillPresent ) {
-		ar = vkAcquireNextImageKHR( device, swapchain, UINT64_MAX, f.acquireSem, VK_NULL_HANDLE, &imageIndex );
+		{ frameTraceScope_t ftsAcquire( FTS_WAIT_ACQUIRE );	// r_frameTrace
+		ar = vkAcquireNextImageKHR( device, swapchain, UINT64_MAX, f.acquireSem, VK_NULL_HANDLE, &imageIndex ); }
 		if ( ar == VK_ERROR_OUT_OF_DATE_KHR ) {
 			if ( !RecreateSwapchain() ) {
 				skipFrame = true;
@@ -3532,6 +3567,7 @@ void VulkanBackend::BeginFrameGpuTimer( FrameSlot &f ) {
 			gpuScopesActive = true;
 		}
 		if ( r_vkGpuTime.GetBool() || gpuTimerRequested ) {
+			gpuSlotFrame[frameIndex] = R_FrameTraceFrameId();	// r_frameTrace joins this slot's stamps to its frame row
 			vkCmdResetQueryPool( f.cb, gpuTimerPool, 2 * frameIndex, 2 );
 			vkCmdWriteTimestamp( f.cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, gpuTimerPool, 2 * frameIndex );
 			gpuTimerActive = true;
@@ -3686,7 +3722,8 @@ void VulkanBackend::BeginFrame( int windowWidth, int windowHeight ) {
 		VkSampleTelemetry();
 	}
 	FrameSlot &f = frames[frameIndex];
-	vkCheck( vkWaitForFences( device, 1, &f.fence, VK_TRUE, UINT64_MAX ), "vkWaitForFences(BeginFrame)" );	// a hang here = device lost: name it
+	{ frameTraceScope_t ftsWait( FTS_WAIT_FENCE );	// r_frameTrace
+	vkCheck( vkWaitForFences( device, 1, &f.fence, VK_TRUE, UINT64_MAX ), "vkWaitForFences(BeginFrame)" ); }	// a hang here = device lost: name it
 
 	BeginFrameIdleRebuild();
 
@@ -4043,7 +4080,9 @@ void VulkanBackend::EndFrame() {
 	pi.swapchainCount = 1;
 	pi.pSwapchains = &swapchain;
 	pi.pImageIndices = &imageIndex;
-	VkResult pr = vkQueuePresentKHR( presentQueue, &pi );
+	VkResult pr;
+	{ frameTraceScope_t ftsPresent( FTS_WAIT_PRESENT );	// r_frameTrace
+	pr = vkQueuePresentKHR( presentQueue, &pi ); }
 	if ( pr == VK_ERROR_OUT_OF_DATE_KHR || pr == VK_SUBOPTIMAL_KHR ) {
 		swapchainDirty = true;
 	} else {
@@ -4054,7 +4093,8 @@ void VulkanBackend::EndFrame() {
 
 	if ( dumpBuf != VK_NULL_HANDLE ) {
 		r_vkDumpNextFrame.SetBool( false );
-		vkCheck( vkWaitForFences( device, 1, &f.fence, VK_TRUE, UINT64_MAX ), "vkWaitForFences(EndFrame)" );	// a hang here = device lost: name it
+		{ frameTraceScope_t ftsWait( FTS_WAIT_FENCE );	// r_frameTrace
+		vkCheck( vkWaitForFences( device, 1, &f.fence, VK_TRUE, UINT64_MAX ), "vkWaitForFences(EndFrame)" ); }	// a hang here = device lost: name it
 		if ( dumpMapped != NULL ) {
 			// a Vulkan image is top-to-bottom; flipVertical=false sets the TGA
 			// top-down flag (true is for GL's bottom-up readbacks)
@@ -5724,6 +5764,7 @@ VkPipeline VulkanBackend::GetComputePipeline( ShaderHandle shader ) {
 		cpci.layout = computePipeLayout;
 		const bool statsWanted = havePipelineExecProps && VK_PipelineStatsWanted( shaderTable[shader - 1].name.c_str() );
 		cpci.flags = statsWanted ? VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR : 0;
+		frameTraceScope_t ftsPipe( FTS_EV_PIPELINE );	// r_frameTrace: a pipeline compiled this frame
 		if ( !vkCheck( vkCreateComputePipelines( device, diskPipelineCache, 1, &cpci, NULL, &pipeline ), "vkCreateComputePipelines" ) ) {
 			pipeline = VK_NULL_HANDLE;
 		}
@@ -6352,6 +6393,7 @@ static void R_VkFillBlasGeoms( const RHI::BlasGeometry *geoms, int count,
 // synchronously on the upload cb. allowUpdate makes it refit-capable and allocates the persistent
 // update-scratch RefitBlas reuses. Rare (first sight / topology change); the per-frame path is RefitBlas.
 BlasHandle VulkanBackend::CreateBlasFromBuffers( const BlasGeometry *geoms, int count, bool allowUpdate ) {
+	frameTraceScope_t ftsBlas( FTS_EV_BLAS );	// r_frameTrace: a synchronous BLAS build (queue drain + build)
 	if ( !SupportsRayQuery() || geoms == NULL || count <= 0 || count > MAX_BLAS_GEOMS ) {
 		return 0;
 	}
@@ -6998,7 +7040,8 @@ void VulkanBackend::UpdateDynamicGeometry( const float *worldPositions, int numV
 	const uint32_t nv = (uint32_t)numVerts;
 	const uint32_t nt = (uint32_t)( numIndexes / 3 );
 
-	vkCheck( vkWaitForFences( device, 1, &frames[slot].fence, VK_TRUE, UINT64_MAX ), "vkWaitForFences(UpdateDynamicGeometry)" );	// a hang here = device lost: name it
+	{ frameTraceScope_t ftsWait( FTS_WAIT_SLOT );	// r_frameTrace
+	vkCheck( vkWaitForFences( device, 1, &frames[slot].fence, VK_TRUE, UINT64_MAX ), "vkWaitForFences(UpdateDynamicGeometry)" ); }	// a hang here = device lost: name it
 
 	// (re)create the slot's dyn-BLAS when absent or outgrown (growth queue-idles; rare)
 	if ( rtFrameDynBlas[slot] == VK_NULL_HANDLE || nv > rtFrameDynVertCap[slot] || nt > rtFrameDynTriCap[slot] ) {
@@ -7170,7 +7213,8 @@ void VulkanBackend::UpdateTlas( const RtInstance *instances, int count ) {
 	for ( size_t i = 0; i < animStaged.size(); i++ ) { sumGeom += (uint32_t)animStaged[i].geomCount; }
 	const uint32_t geoRowsNeeded = geoBase + sumGeom;	// RR5: static rows are now per-geometry, not per-instance
 
-	vkCheck( vkWaitForFences( device, 1, &frames[slot].fence, VK_TRUE, UINT64_MAX ), "vkWaitForFences(UpdateTlas)" );	// a hang here = device lost: name it
+	{ frameTraceScope_t ftsWait( FTS_WAIT_SLOT );	// r_frameTrace
+	vkCheck( vkWaitForFences( device, 1, &frames[slot].fence, VK_TRUE, UINT64_MAX ), "vkWaitForFences(UpdateTlas)" ); }	// a hang here = device lost: name it
 
 	// Xid-109 root-cause companion (workflow rtao-device-lost-hunt): with r_rtTlasDirty
 	// idle-skipping, the PREVIOUS frame (other slot index) may still be in flight tracing
@@ -7180,7 +7224,8 @@ void VulkanBackend::UpdateTlas( const RtInstance *instances, int count ) {
 	// after an idle stretch), so the stall is acceptable.
 	if ( rtCurrentAddr != 0 && rtFrameTlas[slot] != VK_NULL_HANDLE && rtCurrentAddr == rtFrameAddr[slot] ) {
 		for ( int i = 0; i < FRAMES_IN_FLIGHT; i++ ) {
-			vkCheck( vkWaitForFences( device, 1, &frames[i].fence, VK_TRUE, UINT64_MAX ), "vkWaitForFences(UpdateTlas)" );	// a hang here = device lost: name it
+			{ frameTraceScope_t ftsWait( FTS_WAIT_DRAIN );	// r_frameTrace
+			vkCheck( vkWaitForFences( device, 1, &frames[i].fence, VK_TRUE, UINT64_MAX ), "vkWaitForFences(UpdateTlas)" ); }	// a hang here = device lost: name it
 		}
 	}
 
@@ -7830,6 +7875,7 @@ bool VulkanBackend::NrdCreatePipelines( const nrd::LibraryDesc &lib, const nrd::
 		cpci.stage.module = module;
 		cpci.stage.pName = inst.shaderEntryPoint;
 		cpci.layout = pipe.layout;
+		frameTraceScope_t ftsPipe( FTS_EV_PIPELINE );	// r_frameTrace: a pipeline compiled this frame
 		const bool ok = vkCheck( vkCreateComputePipelines( device, diskPipelineCache, 1, &cpci, NULL, &pipe.pipeline ),
 			"vkCreateComputePipelines(NRD)" );
 		vkDestroyShaderModule( device, module, NULL );
@@ -8263,6 +8309,12 @@ bool VulkanBackend::NrdRecordDispatches( VkCommandBuffer cb, const nrd::Identifi
 		VkDescriptorSet bound[2];
 		bound[resSpace] = sets[0];
 		bound[cbSpace]  = sets[1];
+		// r_vkGpuTime 4: one scope per NRD dispatch (its pass name, a static literal of the NRD library), nested in the
+		// caller's denoise scope - which of the denoiser's ~10 passes a spike or a cost lives in
+		const bool scopeEach = gpuScopesActive && r_vkGpuTime.GetInteger() >= 4 && dd.name != NULL;
+		if ( scopeEach ) {
+			GpuScopeBegin( dd.name );
+		}
 		vkCmdBindPipeline( cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipe.pipeline );
 		vkCmdBindDescriptorSets( cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipe.layout, 0, 2, bound, 0, NULL );
 		vkCmdDispatch( cb, dd.gridWidth, dd.gridHeight, 1 );
@@ -8275,6 +8327,9 @@ bool VulkanBackend::NrdRecordDispatches( VkCommandBuffer cb, const nrd::Identifi
 		mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
 		vkCmdPipelineBarrier( cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
 			0, 1, &mb, 0, NULL, 0, NULL );
+		if ( scopeEach ) {
+			GpuScopeEnd();
+		}
 	}
 	nrdSlotCursor[frameIndex] = cbCursor;		// a later call this frame appends after these dispatches
 	return true;
@@ -10388,6 +10443,7 @@ bool VulkanBackend::EndSyncUpload( const char *waitName ) {
 	if ( !vkCheck( QueueSubmit( 1, &si, uploadFence ), "vkQueueSubmit(sync upload)" ) ) {
 		return false;
 	}
+	frameTraceScope_t ftsWait( FTS_WAIT_SYNC );	// r_frameTrace
 	return vkCheck( vkWaitForFences( device, 1, &uploadFence, VK_TRUE, UINT64_MAX ), waitName );	// a hang here = device lost: the name says where
 }
 
@@ -10435,7 +10491,8 @@ void VulkanBackend::SubmitTextureUploadBatch( void ) {
 		vkResetFences( device, 1, &batchFence );
 		// guard the wait: if the submit failed (e.g. OOM) the fence never signals, so an unguarded wait would hang
 		if ( vkCheck( QueueSubmit( 1, &si, batchFence ), "vkQueueSubmit(texture upload batch)" ) ) {
-			vkCheck( vkWaitForFences( device, 1, &batchFence, VK_TRUE, UINT64_MAX ), "vkWaitForFences(TextureUploadBatch)" );	// a hang here = device lost: name it
+			{ frameTraceScope_t ftsWait( FTS_WAIT_SYNC );	// r_frameTrace
+			vkCheck( vkWaitForFences( device, 1, &batchFence, VK_TRUE, UINT64_MAX ), "vkWaitForFences(TextureUploadBatch)" ); }	// a hang here = device lost: name it
 		}
 	}
 	for ( size_t i = 0; i < batchStaging.size(); i++ ) {
@@ -13476,6 +13533,7 @@ VkPipeline VulkanBackend::GetPipeline( const PipelineDesc &desc ) {
 	pci.flags = statsWanted ? VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR : 0;
 
 	VkPipeline pipeline = VK_NULL_HANDLE;
+	frameTraceScope_t ftsPipe( FTS_EV_PIPELINE );	// r_frameTrace: a pipeline compiled this frame
 	if ( !vkCheck( vkCreateGraphicsPipelines( device, diskPipelineCache, 1, &pci, NULL, &pipeline ),
 	               va( "vkCreateGraphicsPipelines(%s)", sh.name.c_str() ) ) ) {
 		pipeline = VK_NULL_HANDLE;

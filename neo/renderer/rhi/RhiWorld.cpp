@@ -20,6 +20,7 @@ Doom 3 GPL Source Code (see ArbProgram.cpp for license header)
 #include "sys/platform.h"
 #include <algorithm>		// std::nth_element: the per-view emitter-row pick over thousands of fixtures (E2 v3)
 #include "renderer/tr_local.h"
+#include "renderer/FrameTrace.h"		// r_frameTrace
 #include "renderer/RenderWorld_local.h"			// RR16: iterate the render world's lightDefs (off-screen lights for reflections)
 #include "renderer/VertexCache.h"
 #include "renderer/Model.h"
@@ -8294,7 +8295,22 @@ static void RB_RHI_SceneLightMapUpload( rhi::RHI *r, int slot, const RtReflLight
 	}
 }
 
+static int RB_RHI_GatherSceneLightsFill( rhi::RHI *r, const viewDef_t *viewDef, unsigned long long *outAddr );
+
+// r_frameTrace: the fill's CPU time, and its row count (placed lights + fog + emitter + ambient rows) once per fresh fill
+// (a cached same-frame call adds no rows)
 static int RB_RHI_GatherSceneLights( rhi::RHI *r, const viewDef_t *viewDef, unsigned long long *outAddr ) {
+	if ( !g_frameTraceOn ) {
+		return RB_RHI_GatherSceneLightsFill( r, viewDef, outAddr );
+	}
+	const bool fresh = !( viewDef != NULL && s_sceneLightCacheView == viewDef && s_sceneLightCacheFrame == tr.frameCount && s_rtReflLightBuf != 0 );
+	const double t0 = Sys_MillisecondsPrecise();
+	const int n = RB_RHI_GatherSceneLightsFill( r, viewDef, outAddr );
+	R_FrameTraceAdd( FTS_BE_SCENELIGHTS, Sys_MillisecondsPrecise() - t0, fresh ? s_sceneRowCount : 0 );	// every row: lights, fog, emitters
+	return n;
+}
+
+static int RB_RHI_GatherSceneLightsFill( rhi::RHI *r, const viewDef_t *viewDef, unsigned long long *outAddr ) {
 	static int                 cacheCount = 0;
 	static unsigned long long  cacheAddr  = 0;
 	// (s_sceneFogCount is part of the cached state: it is only rewritten when the slot is refilled below)
@@ -9400,10 +9416,12 @@ void RB_RHI_VolumetricLighting( rhi::RHI *r, const viewDef_t *viewDef ) {
 	rhi::ClearArgs clear;
 	memset( &clear, 0, sizeof( clear ) );
 	clear.color = true;
+	r->GpuScopeBegin( "vol.march" );		// r_vkGpuTime 2: the low-res ray march (shadow-map / ray-query visibility per step)
 	r->BeginTargetPass( rhiVolRT, &clear );
 	RB_RHI_BindUnit( 0, globalImages->currentDepthImage );
 	RB_RHI_DrawFullscreen( r, marchProg, mp, 0 );
 	r->EndPass();
+	r->GpuScopeEnd();
 
 	// ---- 1b. low-res depth-aware blur (vol_blur.frag): resolves the march's per-pixel dither spatially, so
 	// the temporal pass only has to clean up the remainder (r_volBlur = radius in low-res texels, 0 = off)
@@ -9425,10 +9443,12 @@ void RB_RHI_VolumetricLighting( rhi::RHI *r, const viewDef_t *viewDef ) {
 			bp.depthTexRecip[0] = 1.0f / uploadW;
 			bp.depthTexRecip[1] = 1.0f / uploadH;
 			rhi::FillDepthParms( bp, backEnd.viewDef ? backEnd.viewDef->projectionMatrix : NULL );
+			r->GpuScopeBegin( "vol.blur" );		// r_vkGpuTime 2
 			r->BeginTargetPass( rhiVolBlurRT, NULL );
 			RB_RHI_BindUnit( 1, globalImages->currentDepthImage );
 			RB_RHI_DrawFullscreen( r, blurProg, bp, r->GetRenderTargetImage( rhiVolRT ) );
 			r->EndPass();
+			r->GpuScopeEnd();
 			volLowRT = rhiVolBlurRT;
 		}
 	}
@@ -9448,10 +9468,12 @@ void RB_RHI_VolumetricLighting( rhi::RHI *r, const viewDef_t *viewDef ) {
 	// composite); old path upsamples to full res first.
 	rhi::RenderTargetHandle volResultRT = volLowRT;
 	if ( !fastResolve ) {
+		r->GpuScopeBegin( "vol.upsample" );	// r_vkGpuTime 2 (old path only: r_volFastResolve 0)
 		r->BeginTargetPass( rhiVolUpRT, NULL );
 		RB_RHI_BindUnit( 1, globalImages->currentDepthImage );
 		RB_RHI_DrawFullscreen( r, upProg, up, r->GetRenderTargetImage( volLowRT ) );
 		r->EndPass();
+		r->GpuScopeEnd();
 		volResultRT = rhiVolUpRT;
 	}
 	const rhi::RenderTargetHandle volCurRT = fastResolve ? volLowRT : rhiVolUpRT;	// temporal's "current" input
@@ -9460,6 +9482,7 @@ void RB_RHI_VolumetricLighting( rhi::RHI *r, const viewDef_t *viewDef ) {
 	// Reprojected by the OPAQUE surface behind the fog - the wrong depth for the medium itself, harmless for
 	// a signal this low-frequency (docs/volumetric-lighting.md). The clip taps step by the march texel so
 	// they land on distinct marched samples (the Quarter-res lesson from the RT reflections).
+	r->GpuScopeBegin( "vol.temporal" );	// r_vkGpuTime 2
 	if ( doTemporal ) {
 		float reproj[16];
 		bool prevUsable;
@@ -9507,9 +9530,12 @@ void RB_RHI_VolumetricLighting( rhi::RHI *r, const viewDef_t *viewDef ) {
 		rhiVolHistValid = true;
 	}
 
+	r->GpuScopeEnd();	// vol.temporal
+
 	// ---- 4. composite onto the scene: dst * transmittance + in-scatter.
 	// Fast path: the result is still LOW-res, so the composite IS the depth-aware upsample (vol_upsample with
 	// the composite blend) - one full-res pass instead of a separate upsample + a full-res composite.
+	r->GpuScopeBegin( "vol.composite" );	// r_vkGpuTime 2 (fast path: the upsample is fused in here)
 	r->SetScissor( tr.viewportOffset[0] + viewDef->viewport.x1,
 	               tr.viewportOffset[1] + viewDef->viewport.y1, fullW, fullH );
 	backEnd.currentScissor = viewDef->scissor;
@@ -9524,6 +9550,7 @@ void RB_RHI_VolumetricLighting( rhi::RHI *r, const viewDef_t *viewDef ) {
 		RB_RHI_DrawFullscreen( r, compProg, cp, r->GetRenderTargetImage( volResultRT ),
 		                       GLS_SRCBLEND_ONE | GLS_DSTBLEND_SRC_ALPHA );
 	}
+	r->GpuScopeEnd();	// vol.composite
 	RB_RHI_ForgetTexBinds();
 }
 

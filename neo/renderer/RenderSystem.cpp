@@ -29,6 +29,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "idlib/containers/List.h"
 #include "framework/EventLoop.h"
 #include "framework/Session.h"
+#include "renderer/FrameTrace.h"
 #include "framework/DemoFile.h"
 #include "renderer/ModelManager.h"
 #include "renderer/Material.h"
@@ -872,6 +873,7 @@ void idRenderSystemLocal::EndFrame( int *frontEndMsec, int *backEndMsec ) {
 	}
 	lastFrameStats.gpuName = glConfig.renderer_string;
 	lastFrameStats.gpuDriver = glConfig.version_string;
+	R_FrameTraceFrontEndDone();		// r_frameTrace: this frame's frontend numbers, before they clear
 
 	// print any other statistics and clear all of them
 	R_PerformanceCounters();
@@ -888,6 +890,9 @@ void idRenderSystemLocal::EndFrame( int *frontEndMsec, int *backEndMsec ) {
 
 	// start the back end up again with the new command list
 	R_IssueRenderCommands();
+
+	// r_frameTrace: close this frame's row (the backend just ran it; its waits and events are in)
+	R_FrameTraceEndFrame();
 
 	// DUDE: the GUI-screen / item fill lights retired or moved this frame, now that no view
 	// references them (tr_light.cpp R_UpdateEmissiveLights)
