@@ -2703,7 +2703,8 @@ static bool R_RtBuildEntityModelBlas( rhi::RHI *r, const idRenderWorldLocal *wor
 // Item 3: the single-model builder the per-frame refresh calls for a runtime-dropped item (forward-declared
 // up by R_RtRefreshInstances). Same attributed packing as R_RtBuildEntityModelBlas but for ONE model into
 // its own dedicated VB/IB (tracked in s_rtEntityExtraBufs, freed at scene teardown). CreateBlasFromBuffers
-// is synchronous (a brief stall) — fine for the rare first sight. Returns 0 when there is nothing castable,
+// drains the GPU queue and builds synchronously (~2 frame times), or with r_rtBlasAsync queues the build for the
+// next frame's command buffer (the VB/IB are host-written and outlive it). Returns 0 when there is nothing castable,
 // on device failure, or when the model has >64 casting surfaces (can't fit one per-entity BLAS).
 static rhi::BlasHandle R_RtBuildOneEntityModelBlas( rhi::RHI *r, const idRenderModel *model ) {
 	if ( r == NULL || model == NULL ) { return 0; }
