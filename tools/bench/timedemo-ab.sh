@@ -11,6 +11,9 @@
 # It LAUNCHES THE GAME fullscreen, ~1.5 min per run. Close DUDE first.
 #
 # Usage: tools/bench/timedemo-ab.sh <set> [rounds]
+#   set tiers  : the per-pass GPU profile of every tier, one RELEASE build (build-linux-release/dude): A / B Path Tracing
+#                Nightmare (emissive mode / placed lights), C RTX hybrid Nightmare, D raster Nightmare, E raster Medium
+#                (CPU-bound probe); Vulkan throughout. 2 rounds are enough
 #   set m1     : ReSTIR DI boost knob split at Path Tracing Nightmare (4 variants)
 #   set serial : the light-serial fix, two BINARIES at Path Tracing Nightmare - A = build/dude-noserialfix, B = build/dude
 #   set load   : the timeDemo's map load - A = like a level load (com_timeDemoLevelLoad 1, the default), B = the old
@@ -296,6 +299,20 @@ case "$SET" in
 		DESC[F]="Potato, GL3, native resolution";                           ARGS[F]="+set r_graphicsAPI opengl3 +set dude_rtx 0 +dudePreset 0"; BINV[F]="$RB"
 		DESC[G]="Potato, Vulkan, 1280x720 window (CPU-bound)";              ARGS[G]="$LOWRES +set dude_rtx 0 +dudePreset 0";             BINV[G]="$RB"
 		DESC[H]="Potato, GL3, 1280x720 window (CPU-bound)";                 ARGS[H]="$LOWRES +set r_graphicsAPI opengl3 +set dude_rtx 0 +dudePreset 0"; BINV[H]="$RB"
+		;;
+	tiers)
+		# 2026-12-12: where the frame goes at each tier after the GPU repaste (the Nov runs sat at a 160 W limit, ~735 MHz).
+		# One release binary, every tier as shipped (each variant re-applies dude_rtx + preset after the runner's defaults).
+		# The scopes table is the per-pass profile; deltas vs A compare tiers, not one change. E is the CPU-bound probe.
+		PRESET=5; RTX=2; SEED_EMISSIVE=1
+		RB="$REPO/build-linux-release/dude"
+		EM="+set r_rtEmissiveLighting 1 +set r_rtEmissivePhysical 1"
+		NAMES=( A B C D E )
+		DESC[A]="Path Tracing Nightmare, emissive mode (as played)";   ARGS[A]="$EM";                              BINV[A]="$RB"
+		DESC[B]="Path Tracing Nightmare, placed lights only";          ARGS[B]="";                                 BINV[B]="$RB"
+		DESC[C]="RTX hybrid Nightmare";                                ARGS[C]="+set dude_rtx 1 +dudePreset 5";    BINV[C]="$RB"
+		DESC[D]="raster Nightmare, Vulkan";                            ARGS[D]="+set dude_rtx 0 +dudePreset 5";    BINV[D]="$RB"
+		DESC[E]="raster Medium, Vulkan (CPU-bound probe)";             ARGS[E]="+set dude_rtx 0 +dudePreset 2";    BINV[E]="$RB"
 		;;
 	*)
 		sed -n '2,40p' "$0"
