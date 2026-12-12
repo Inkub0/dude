@@ -144,6 +144,12 @@ static idCVar r_vkIndirectTest( "r_vkIndirectTest", "0", CVAR_RENDERER | CVAR_BO
 static idCVar r_vkBdaTest( "r_vkBdaTest", "0", CVAR_RENDERER | CVAR_BOOL,
 	"Vulkan backend: run the buffer-device-address self-test (a compute kernel sums a storage buffer read through its raw GPU pointer, not a bound buffer) and print PASS/FAIL. Set to 1 to trigger. Validates the Phase-3.2b BDA primitive (docs/gpu-offload-plan.md)" );
 
+static idCVar r_rtBlasAsync( "r_rtBlasAsync", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL,
+	"Ray tracing: a model that enters the RT scene mid-game (CreateBlasFromBuffers) gets its BLAS built at the head of the next "
+	"frame's command buffer, ahead of the TLAS build that first reads it, instead of draining the GPU queue and building it "
+	"synchronously. The drain waits out every queued frame (~2 frame times: the 20 ms 1%-low spikes of Path Tracing). "
+	"Same BLAS, built one frame-start later; a model can only be traced through a TLAS built after it. 1 = queued (default), "
+	"0 = the old synchronous build" );
 static idCVar r_rayQueryTest( "r_rayQueryTest", "0", CVAR_RENDERER | CVAR_BOOL,
 	"Vulkan backend: run the ray-query self-test - build a synthetic BLAS/TLAS (two known triangles), trace a 16x16 ray grid from a compute shader via GL_EXT_ray_query, and diff every hit's t + primitive index against a CPU reference. Prints PASS/FAIL. Set to 1 to trigger. Validates the R2 acceleration-structure foundation (docs/rtx-shadow-roadmap.md)" );
 
@@ -1074,6 +1080,16 @@ private:
 	std::vector<BlasHandle>		rtInstBlasScratch;	// parallel to rtInstScratch — the BLAS behind each instance (0 = none)
 	struct RetiredAs { VkAccelerationStructureKHR as; RtBuf buf; RtBuf scratch; int ttl; };
 	std::vector<RetiredAs>		retiredAnimAs;			// fence-safe deferred AS destroys (TTL = FRAMES_IN_FLIGHT)
+	// r_rtBlasAsync: CreateBlasFromBuffers builds queued instead of drained + built synchronously. The AS object and its
+	// address exist at once (a TLAS instance can name it); the build is recorded at the head of the next command buffer
+	// that could read it - BeginFrameRtBuilds (before the per-frame TLAS) or BeginSyncUpload (before any synchronous
+	// TLAS build / prime) - so no TLAS is ever built over an unbuilt BLAS. The scratch lives until that build retires.
+	struct PendingBlasBuild { BlasHandle blas; RtBuf scratch; };
+	std::vector<PendingBlasBuild>	pendingBlasBuilds;
+	VkDeviceSize				pendingBlasScratchBytes = 0;
+	std::vector<RtBuf>			uploadBlasScratch;		// scratch of builds recorded on uploadCb: freed after its fence wait
+	void		RecordPendingBlasBuilds( VkCommandBuffer cb, bool onUploadCb );
+	void		DiscardPendingBlasBuilds( BlasHandle only );	// never-recorded builds: free their scratch (0 = all)
 	int							animBlasFrameCounter = 0;
 	int							animStatBuilds = 0, animStatRefits = 0, animStatRetires = 0;	// cumulative
 	AnimBlas *	FindOrAllocAnimBlas( uint32_t key );
@@ -3620,6 +3636,8 @@ void VulkanBackend::BeginFrameRtBuilds( FrameSlot &f ) {
 	// scope - ~1.1 ms of a demo1 frame was outside every pass)
 	gpuScopesBeginFrame = true;
 	GpuScopeBegin( "rt.frameas" );
+	// r_rtBlasAsync: models new since the last frame, built ahead of the TLAS below (and every ray of this frame)
+	RecordPendingBlasBuilds( f.cb, false );
 	if ( ( rtDynPendingSlot == frameIndex && rtFrameDynBlas[frameIndex] != VK_NULL_HANDLE )
 			|| ( rtPendingSlot == frameIndex && rtFrameTlas[frameIndex] != VK_NULL_HANDLE ) ) {
 		VkMemoryBarrier preBuild = {};
@@ -6408,25 +6426,118 @@ BlasHandle VulkanBackend::CreateBlasFromBuffers( const BlasGeometry *geoms, int 
 	bgi.dstAccelerationStructure = blas.as;
 	bgi.scratchData.deviceAddress = ( scratch.addr + asScratchAlignment - 1 ) & ~(VkDeviceAddress)( asScratchAlignment - 1 );
 	const VkAccelerationStructureBuildRangeInfoKHR *pRange = ranges;
-	vkQueueWaitIdle( gfxQueue );
-	BeginSyncUpload( "sync:CreateBlasFromBuffers" );
-	pfnCmdBuildAs( uploadCb, 1, &bgi, &pRange );
-	EndSyncUpload( "vkWaitForFences(CreateBlasFromBuffers)" );
-	DestroyRtBuffer( scratch );
+	// r_rtBlasAsync: queue the build (between frames only; a refit-capable BLAS keeps the synchronous build - its
+	// inputs are this frame's skinned vertices). Inputs are host-written static buffers: nothing to wait for.
+	const bool deferBuild = r_rtBlasAsync.GetBool() && !allowUpdate && !frameOpen;
+	if ( !deferBuild ) {
+		vkQueueWaitIdle( gfxQueue );
+		BeginSyncUpload( "sync:CreateBlasFromBuffers" );
+		pfnCmdBuildAs( uploadCb, 1, &bgi, &pRange );
+		EndSyncUpload( "vkWaitForFences(CreateBlasFromBuffers)" );
+		DestroyRtBuffer( scratch );
+	}
 
 	VkAccelerationStructureDeviceAddressInfoKHR dai = {};
 	dai.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR;
 	dai.accelerationStructure = blas.as;
 	blas.addr = pfnGetAsDeviceAddress( device, &dai );
 	blas.geoms.assign( geoms, geoms + count );		// RR5: keep descriptors for the geo-table fill in UpdateTlas
-	for ( size_t i = 0; i < rtBlases.size(); i++ ) {
+	BlasHandle handle = 0;
+	for ( size_t i = 0; i < rtBlases.size() && handle == 0; i++ ) {
 		if ( rtBlases[i].as == VK_NULL_HANDLE ) {
 			rtBlases[i] = blas;
-			return (BlasHandle)( i + 1 );
+			handle = (BlasHandle)( i + 1 );
 		}
 	}
-	rtBlases.push_back( blas );
-	return (BlasHandle)rtBlases.size();
+	if ( handle == 0 ) {
+		rtBlases.push_back( blas );
+		handle = (BlasHandle)rtBlases.size();
+	}
+	if ( deferBuild ) {
+		PendingBlasBuild pb;
+		pb.blas = handle;
+		pb.scratch = scratch;
+		pendingBlasBuilds.push_back( pb );
+		pendingBlasScratchBytes += sizes.buildScratchSize;
+		// a burst (a map's static scene: hundreds of BLASes before its first frame) must not hold every scratch at once:
+		// past the cap, build what is queued now on the upload cb (BeginSyncUpload records it), one wait for the lot
+		static const VkDeviceSize PENDING_SCRATCH_CAP = 64ull * 1024 * 1024;
+		if ( pendingBlasScratchBytes > PENDING_SCRATCH_CAP ) {
+			BeginSyncUpload( "sync:PendingBlasBuilds" );
+			EndSyncUpload( "vkWaitForFences(PendingBlasBuilds)" );
+		}
+	}
+	return handle;
+}
+
+// r_rtBlasAsync: record every queued CreateBlasFromBuffers build on cb, then one barrier making the BLAS writes visible
+// to whatever reads them next on this queue (the TLAS build, the ray queries). On the frame cb the scratch retires with
+// the fence-safe AS list; on the upload cb it is freed right after EndSyncUpload's fence wait.
+void VulkanBackend::RecordPendingBlasBuilds( VkCommandBuffer cb, bool onUploadCb ) {
+	if ( pendingBlasBuilds.empty() ) {
+		return;
+	}
+	int recorded = 0;
+	for ( size_t i = 0; i < pendingBlasBuilds.size(); i++ ) {
+		PendingBlasBuild &pb = pendingBlasBuilds[i];
+		if ( pb.blas == 0 || (size_t)pb.blas > rtBlases.size() || rtBlases[pb.blas - 1].as == VK_NULL_HANDLE
+				|| rtBlases[pb.blas - 1].geoms.empty() || rtBlases[pb.blas - 1].geoms.size() > (size_t)MAX_BLAS_GEOMS ) {
+			DestroyRtBuffer( pb.scratch );		// never recorded: nothing on the GPU uses it
+			continue;
+		}
+		const RtBlas &b = rtBlases[pb.blas - 1];
+		VkAccelerationStructureGeometryKHR vkGeoms[MAX_BLAS_GEOMS];
+		VkAccelerationStructureBuildRangeInfoKHR ranges[MAX_BLAS_GEOMS];
+		uint32_t primCounts[MAX_BLAS_GEOMS];
+		R_VkFillBlasGeoms( b.geoms.data(), (int)b.geoms.size(), vkGeoms, ranges, primCounts );
+		VkAccelerationStructureBuildGeometryInfoKHR bgi = {};
+		bgi.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR;
+		bgi.type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
+		bgi.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR;	// as CreateBlasFromBuffers without allowUpdate
+		bgi.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
+		bgi.geometryCount = (uint32_t)b.geoms.size();
+		bgi.pGeometries = vkGeoms;
+		bgi.dstAccelerationStructure = b.as;
+		bgi.scratchData.deviceAddress = ( pb.scratch.addr + asScratchAlignment - 1 ) & ~(VkDeviceAddress)( asScratchAlignment - 1 );
+		const VkAccelerationStructureBuildRangeInfoKHR *pRange = ranges;
+		pfnCmdBuildAs( cb, 1, &bgi, &pRange );
+		if ( onUploadCb ) {
+			uploadBlasScratch.push_back( pb.scratch );
+		} else {
+			RetiredAs r;
+			r.as = VK_NULL_HANDLE;
+			r.buf = RtBuf();
+			r.scratch = pb.scratch;
+			r.ttl = FRAMES_IN_FLIGHT + 1;
+			retiredAnimAs.push_back( r );
+		}
+		recorded++;
+	}
+	pendingBlasBuilds.clear();
+	pendingBlasScratchBytes = 0;
+	if ( recorded > 0 ) {
+		VkMemoryBarrier mb = {};
+		mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+		mb.srcAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
+		mb.dstAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR | VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
+		vkCmdPipelineBarrier( cb, VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
+			VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &mb, 0, NULL, 0, NULL );
+	}
+}
+
+void VulkanBackend::DiscardPendingBlasBuilds( BlasHandle only ) {
+	for ( size_t i = 0; i < pendingBlasBuilds.size(); ) {
+		if ( only == 0 || pendingBlasBuilds[i].blas == only ) {
+			DestroyRtBuffer( pendingBlasBuilds[i].scratch );
+			pendingBlasBuilds[i] = pendingBlasBuilds.back();
+			pendingBlasBuilds.pop_back();
+		} else {
+			i++;
+		}
+	}
+	if ( pendingBlasBuilds.empty() ) {
+		pendingBlasScratchBytes = 0;
+	}
 }
 
 // Refit an ALLOW_UPDATE BLAS in place from the same topology's current device buffers (skinning moved
@@ -6483,6 +6594,7 @@ void VulkanBackend::DestroyBlas( BlasHandle blas ) {
 	if ( blas == 0 || (size_t)blas > rtBlases.size() ) {
 		return;
 	}
+	DiscardPendingBlasBuilds( blas );		// r_rtBlasAsync: a build never recorded has nothing in flight
 	RtBlas &b = rtBlases[blas - 1];
 	if ( b.as != VK_NULL_HANDLE ) {
 		vkQueueWaitIdle( gfxQueue );
@@ -7441,6 +7553,11 @@ void VulkanBackend::DestroyRtScene() {
 	animStaged.clear();
 	animStagedGeoms.clear();
 	DrainRetiredAnimAs( true );		// device is idle -> destroy them all now
+	DiscardPendingBlasBuilds( 0 );	// r_rtBlasAsync: queued builds of BLASes destroyed below were never recorded
+	for ( size_t i = 0; i < uploadBlasScratch.size(); i++ ) {
+		DestroyRtBuffer( uploadBlasScratch[i] );	// a sync upload that never completed its wait (lost device)
+	}
+	uploadBlasScratch.clear();
 	DestroyRtFrameSlots();
 	for ( size_t i = 0; i < rtBlases.size(); i++ ) {
 		if ( rtBlases[i].as != VK_NULL_HANDLE ) {
@@ -10376,6 +10493,8 @@ void VulkanBackend::BeginSyncUpload( const char *checkpoint ) {
 	bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
 	vkBeginCommandBuffer( uploadCb, &bi );
 	CheckpointMarkCb( uploadCb, checkpoint );
+	// r_rtBlasAsync: a synchronous submit may build a TLAS (the static scene, a fresh slot's prime): queued BLASes first
+	RecordPendingBlasBuilds( uploadCb, true );
 }
 
 bool VulkanBackend::EndSyncUpload( const char *waitName ) {
@@ -10386,9 +10505,16 @@ bool VulkanBackend::EndSyncUpload( const char *waitName ) {
 	si.pCommandBuffers = &uploadCb;
 	vkResetFences( device, 1, &uploadFence );
 	if ( !vkCheck( QueueSubmit( 1, &si, uploadFence ), "vkQueueSubmit(sync upload)" ) ) {
-		return false;
+		return false;		// (uploadBlasScratch stays: a failed submit means a lost device, freed at teardown)
 	}
-	return vkCheck( vkWaitForFences( device, 1, &uploadFence, VK_TRUE, UINT64_MAX ), waitName );	// a hang here = device lost: the name says where
+	const bool ok = vkCheck( vkWaitForFences( device, 1, &uploadFence, VK_TRUE, UINT64_MAX ), waitName );	// a hang here = device lost: the name says where
+	if ( ok ) {
+		for ( size_t i = 0; i < uploadBlasScratch.size(); i++ ) {
+			DestroyRtBuffer( uploadBlasScratch[i] );
+		}
+		uploadBlasScratch.clear();
+	}
+	return ok;
 }
 
 /*
