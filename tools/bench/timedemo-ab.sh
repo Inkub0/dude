@@ -306,7 +306,7 @@ case "$SET" in
 		# The scopes table is the per-pass profile; deltas vs A compare tiers, not one change. E is the CPU-bound probe.
 		PRESET=5; RTX=2; SEED_EMISSIVE=1
 		RB="$REPO/build-linux-release/dude"
-		EM="+set r_rtEmissiveLighting 1 +set r_rtEmissivePhysical 1"
+		EM="+set r_rtEmissiveLighting 1"		# every emitter is physical since 98b62d21 (r_rtEmissivePhysical is gone)
 		NAMES=( A B C D E )
 		DESC[A]="Path Tracing Nightmare, emissive mode (as played)";   ARGS[A]="$EM";                              BINV[A]="$RB"
 		DESC[B]="Path Tracing Nightmare, placed lights only";          ARGS[B]="";                                 BINV[B]="$RB"
@@ -398,6 +398,10 @@ for item in "${order[@]}"; do
 		echo 'seta r_graphicsAPI "vulkan"'
 		grep -E '^seta (r_mode|r_fullscreen|r_fullscreenDesktop|r_fullscreenDisplay|r_fullscreenDisplayName|r_customWidth|r_customHeight|r_displayRefresh) ' "$DUDE_CFG" || true
 	} > "$SB/cfg/base/dude.cfg"
+	# an existing config.spec = machine spec already detected: without it the engine runs the hardware autodetect at the end
+	# of init, which sets r_mode 5 (1024x768) - the window is already open, but a device-loss recovery's vid_restart then
+	# came back at 1024x768 (2026-12-12, tiers run-05-C)
+	: > "$SB/cfg/base/config.spec"
 	if [ "$SEED_EMISSIVE" = 1 ]; then
 		mkdir -p "$SB/save/base/emissive/game"
 		cp "$EMISSIVE_DIR"/game/*.cfg "$SB/save/base/emissive/game/"		# the setups only, never a .recovery copy
