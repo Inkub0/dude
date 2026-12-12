@@ -17,6 +17,7 @@
 #   set spikes : what the slow (1%-low) frames spend their time on - r_frameTrace per-frame rows + r_vkGpuTime 4, one RELEASE
 #                build: A Path Tracing emissive mode, B placed lights, C raster Nightmare (control). Then
 #                tools/bench/frametrace_spikes.py <result dir>. WARMUPS=1 ... spikes 1 is enough
+#   set blasasync : r_rtBlasAsync 0 vs 1 in Path Tracing emissive + placed lights, frame trace on (frametrace_spikes.py)
 #   set gatherprof : the ReSTIR DI gather's cost split in emissive mode (r_rtDiGatherProfile bits, the image is wrong):
 #                A = nothing removed, B-I = one piece each. One RELEASE build, 2 rounds
 #   set m1     : ReSTIR DI boost knob split at Path Tracing Nightmare (4 variants)
@@ -331,6 +332,19 @@ case "$SET" in
 		DESC[B]="Path Tracing Nightmare, placed lights only";          ARGS[B]="$TR";                               BINV[B]="$RB"
 		DESC[C]="raster Nightmare, Vulkan (control)";                  ARGS[C]="+set dude_rtx 0 +dudePreset 5 $TR"; BINV[C]="$RB"
 		;;
+	blasasync)
+		# 2026-12-12: r_rtBlasAsync (perf/rt-blas-async) - a new model's BLAS built on the next frame's cb instead of a queue
+		# drain + synchronous build (the ~20 ms 1%-low spikes of the spikes set). Frame trace on: frametrace_spikes.py shows
+		# whether wait.drain left the slow frames. One release build of bench/blas-async-trace.
+		PRESET=5; RTX=2; SEED_EMISSIVE=1
+		RB="$REPO/build-linux-release/dude"
+		TR="+set r_frameTrace 1 +set r_vkGpuTime 4"
+		NAMES=( A B C D )
+		DESC[A]="Path Tracing emissive, synchronous BLAS (r_rtBlasAsync 0)";   ARGS[A]="+set r_rtEmissiveLighting 1 +set r_rtBlasAsync 0 $TR"; BINV[A]="$RB"
+		DESC[B]="Path Tracing emissive, async BLAS (r_rtBlasAsync 1)";         ARGS[B]="+set r_rtEmissiveLighting 1 +set r_rtBlasAsync 1 $TR"; BINV[B]="$RB"
+		DESC[C]="Path Tracing placed lights, synchronous BLAS";                ARGS[C]="+set r_rtBlasAsync 0 $TR";                             BINV[C]="$RB"
+		DESC[D]="Path Tracing placed lights, async BLAS";                      ARGS[D]="+set r_rtBlasAsync 1 $TR";                             BINV[D]="$RB"
+		;;
 	gatherprof)
 		# 2026-12-12: the ReSTIR DI gather's cost split in emissive mode, ported to today's gather: r_rtDiGatherProfile bits each
 		# REMOVE one piece (restir_di_prof; the image is wrong - timing only). A = the profile program removing nothing (256),
@@ -350,7 +364,7 @@ case "$SET" in
 		DESC[I]="no dominant shadow ray at the bounce hit";     ARGS[I]="$EM +set r_rtDiGatherProfile 128";  BINV[I]="$RB"
 		;;
 	*)
-		sed -n '2,46p' "$0"
+		sed -n '2,47p' "$0"
 		exit 1
 		;;
 esac
