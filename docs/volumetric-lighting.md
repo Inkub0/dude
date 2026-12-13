@@ -233,7 +233,7 @@ candidate list once per view ray (bounding sphere vs the ray segment + the light
 same function takes a per-froxel-cluster list — which is what a froxel pipeline wants anyway.
 
 **Boiling haze around strong emitters, Emissive Mode (2026-12-13) → equi-angular emitter sampling,
-`r_volEmitterSamples` (default 0 = off, bit-identical).** In Emissive Mode (`r_volLights 2`) the strongest
+`r_volEmitterSamples` (default 4; 0 = the old march, bit-identical).** In Emissive Mode (`r_volLights 2`) the strongest
 emitter rows join the candidate list and are shaded as a small light at their centroid, `1/d²` floored only
 at their bound radius. Along a view ray that passes close to a bright fixture that integrand is a narrow, tall
 spike, and the march's 6 quadratic steps (bunched toward the eye, spread over the union of every candidate's
@@ -249,7 +249,7 @@ Offline (numpy, the real emitter falloff + fade + phase, a spot light widening t
 [0, 1200], 3×3-blurred IGN): raw per-pixel noise of a ray grazing the emitter (D = 2–16 units) 1.05–1.75 →
 0.07–0.11 of the mean; after the blur 0.02–0.21 → ~0.01; rays passing 60–120 units away stay ~0.01 either
 way. Unbiased (mean within 0.01 % of the reference). Cost: N visibility rays per emitter in reach instead of
-up to `r_volSteps` (6), so N = 4 should be no dearer. One difference: emitter samples take the physical
+up to `r_volSteps` (6). **User gate (mc_underground, two strong lamps, 0..4):** 0 fries, 1-3 progressively calmer, 4 clean - "the exact right spot"; frame 15.39 ms at 0 vs 14.55 / 14.71 / 14.80 / 14.94 ms at 1-4, so 4 is ~0.45 ms CHEAPER than the old march. Default 4 by user decision (same expected value, only the grain changes). One difference: emitter samples take the physical
 transmittance from the eye `exp(−σt·t)`; the march weights from the start of its lit stretch — only visible
 with `r_volExtinction` > 0 (default 0).
 
@@ -337,5 +337,5 @@ point for Route A); it just needs the light buffer as a UBO/SSBO instead of a de
 
 `r_volumetrics` (master) · `r_volIntensity` · `r_volDensity` · `r_volAnisotropy` (HG g) · `r_volLights`
 (1 spots, 2 all) · `r_volSteps` · `r_volResScale` (Quarter/Half) · `r_volMaxDist` · `r_volExtinction` ·
-`r_volFogBoost` · `r_volFlashlightScale` · `r_volEmitterSamples` (Emissive Mode, 0 off) · `r_volTemporalFeedback` · debug: `r_volDebug` (raw march /
+`r_volFogBoost` · `r_volFlashlightScale` · `r_volEmitterSamples` (Emissive Mode, 4; 0 = old march) · `r_volTemporalFeedback` · debug: `r_volDebug` (raw march /
 transmittance / per-pixel ray count).
