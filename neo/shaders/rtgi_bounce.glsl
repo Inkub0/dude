@@ -49,6 +49,9 @@ struct RtgiBounceParms {
 	// (its top-N lights by importance) instead of every scene light. The grid excludes DIFORWARD lights, matching the
 	// bounce's skipForwardLights set. gridAddr 0 (the standalone RTGI pass, or the grid off) = the full light loop.
 	LgParms grid;
+#if defined( DI_PROFILE ) && DI_PROFILE
+	uint  profile;			// DIAG r_rtDiGatherProfile (restir_di_prof only): 2 skip emitter rows, 4 never serve the tail, 64 skip placed lights
+#endif
 };
 
 // r_rtgiAmbient fold: what Doom 3's AMBIENT lights (rows [first, first + count) of the buffer, dudeLightIsAmbientRow) give
@@ -176,7 +179,11 @@ int rtgiTraceBounce( RtgiBounceParms bp, vec3 Pw, vec3 Nw, vec3 eyeW, float d, v
 	// NRD instead of a 1-spp direct shade). emissive stays live: the cell excludes the surface's own self-illum (the hit
 	// adds it here) so a converged cell of a flickering LED does not freeze its glow. A miss / unresolved cell falls
 	// through to the live shade below (today's one bounce), with no cached addition - tail mode has no separate indirect.
+#if defined( DI_PROFILE ) && DI_PROFILE
+	if ( bp.cacheTail && ( bp.profile & 4u ) == 0u ) {
+#else
 	if ( bp.cacheTail ) {
+#endif
 		vec3 Lout;
 		if ( rtgiCacheLookupTail( bp.cache, hitWorld, hitN, eyeW, Lout ) ) {
 			Li = Lout * bp.cache.scale;
@@ -260,6 +267,9 @@ int rtgiTraceBounce( RtgiBounceParms bp, vec3 Pw, vec3 Nw, vec3 eyeW, float d, v
 			float ndl;
 			vec3  contrib;
 			vec3  visDir;  float visDist;										// the shadow ray's target if this light turns out dominant
+#if defined( DI_PROFILE ) && DI_PROFILE
+			if ( ( bp.profile & ( ( ( lflags & DUDE_LIGHT_EMISSIVE ) != 0u ) ? 2u : 64u ) ) != 0u ) { continue; }	// DIAG
+#endif
 			if ( ( lflags & DUDE_LIGHT_EMISSIVE ) != 0u ) {
 				// an EMITTER row (also the BOUNCEONLY rows of normal mode): a reservoir candidate (above), shaded after the loop
 				vec3 tc, tld; float tdl, tndl;

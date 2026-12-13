@@ -43,6 +43,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "framework/GameTitle.h"		// R_EntityDeformScale: Prey only
 
 #include "renderer/tr_local.h"
+#include "renderer/FrameTrace.h"
 #include "renderer/rhi/RHI.h"
 
 // framework/CVarSystem.cpp: a value for this session only; the config keeps originalValue
@@ -2887,7 +2888,8 @@ static void R_RtWorldUpdate( void ) {
 		// poses + animated-monster casters (GetStaticTlasAddress is the persistent-scene anchor;
 		// GetTlasAddress would return the per-frame slot address once the lane is running)
 		R_RtRefreshInstances( world, r );
-		R_RtEmissiveUpdate( world, r );	// E1: emissive triangle table (built once per map / on cvar change, freed when off)
+		{ frameTraceScope_t fts( FTS_FE_RTEMISSIVE );	// r_frameTrace
+		R_RtEmissiveUpdate( world, r ); }	// E1: emissive triangle table (built once per map / on cvar change, freed when off)
 		return;
 	}
 	// this map's build already failed (or had nothing to trace) and nothing changed: don't retry it
@@ -4427,7 +4429,8 @@ void R_RenderView( viewDef_t *parms ) {
 
 	// identify all the visible portalAreas, and the entityDefs and
 	// lightDefs that are in them and pass culling.
-	static_cast<idRenderWorldLocal *>(parms->renderWorld)->FindViewLightsAndEntities();
+	{ frameTraceScope_t fts( FTS_FE_FINDVIS );	// r_frameTrace
+	static_cast<idRenderWorldLocal *>(parms->renderWorld)->FindViewLightsAndEntities(); }
 
 	// constrain the view frustum to the view lights and entities
 	R_ConstrainViewFrustum();
@@ -4435,11 +4438,13 @@ void R_RenderView( viewDef_t *parms ) {
 	// make sure that interactions exist for all light / entity combinations
 	// that are visible
 	// add any pre-generated light shadows, and calculate the light shader values
-	R_AddLightSurfaces();
+	{ frameTraceScope_t fts( FTS_FE_LIGHTS );	// r_frameTrace
+	R_AddLightSurfaces(); }
 
 	// adds ambient surfaces and create any necessary interaction surfaces to add to the light
 	// lists
-	R_AddModelSurfaces();
+	{ frameTraceScope_t fts( FTS_FE_MODELS );	// r_frameTrace
+	R_AddModelSurfaces(); }
 
 	// DUDE: Quake 4 portal fades the flood above found (R_AddModelSurfaces starts the list afresh)
 	R_AddPortalFadeSurfaces();
@@ -4457,8 +4462,10 @@ void R_RenderView( viewDef_t *parms ) {
 	// R3.5 S3/S4: stage GPU-skinned casters for the per-entity animated BLAS cache BEFORE R_RtWorldUpdate
 	// (whose UpdateTlas reserves TLAS capacity for them and defers the build to RefreshAnimBlas). Runs
 	// every frame so the cache retires when off; gated by r_rtAnimBlas.
-	R_RtStageAnimCasters();
-	R_RtWorldUpdate();
+	{ frameTraceScope_t fts( FTS_FE_RTANIM );	// r_frameTrace
+	R_RtStageAnimCasters(); }
+	{ frameTraceScope_t fts( FTS_FE_RTWORLD );	// r_frameTrace: incl. its slot-fence wait (wait.slot) and fe.rtemissive
+	R_RtWorldUpdate(); }
 	R_RtWorldValidate();
 	// R3.5 animated-BLAS validator (docs/rtx-animated-blas.md S2): one-shot diff of a monster's
 	// gpuSkinVB-fed BLAS (build + refit) vs a CPU trace of the same buffers. Self-gates; VK + RT only.
@@ -4471,14 +4478,18 @@ void R_RenderView( viewDef_t *parms ) {
 	R_RemoveUnecessaryViewLights();
 
 	// sort all the ambient surfaces for translucency ordering
-	R_SortDrawSurfs();
+	{ frameTraceScope_t fts( FTS_FE_SORT );	// r_frameTrace
+	R_SortDrawSurfs(); }
 
 	// DUDE: the portal sky, if the world has a sky camera and this primary view sees sky; its
 	// draw command goes in before every other subview's and this view's (see R_PortalSkyRender)
+	bool haveSubviews;
+	{ frameTraceScope_t fts( FTS_FE_SUBVIEWS );	// r_frameTrace: their nested views' steps also land in the rows above
 	R_PortalSkyRender();
 
 	// generate any subviews (mirrors, cameras, etc) before adding this view
-	if ( R_GenerateSubViews() ) {
+	haveSubviews = R_GenerateSubViews(); }
+	if ( haveSubviews ) {
 		// if we are debugging subviews, allow the skipping of the
 		// main view draw
 		if ( r_subviewOnly.GetBool() ) {

@@ -855,6 +855,7 @@ set(src_renderer
 	renderer/tr_lightrun.cpp
 	renderer/tr_main.cpp
 	renderer/tr_rtemissive.cpp
+	renderer/tr_frametrace.cpp
 	renderer/RtEmissiveAuthor.cpp
 	renderer/TessList.cpp
 	renderer/tr_orderIndexes.cpp

@@ -103,6 +103,23 @@
 #ifndef DI_FULL_TARGET
 #define DI_FULL_TARGET 0
 #endif
+// DI_PROFILE (restir_di_prof.frag, DIAG r_rtDiGatherProfile): the default gather with pieces REMOVABLE by bits of
+// u_texGen0S.z, to time each piece by what the gather costs without it (docs/benchmark.md "Frame trace"). A compiled
+// variant the CPU loads only while the cvar is non-zero: the default program carries none of it (the DI_PROF_* macros
+// below are empty there). Bits: 1 the whole GI block (bounce + cache update), 2 emitter rows at the bounce hit, 4 the
+// tail serve (the hit never reads the cache), 8 the DI shadow ray, 16 every DI candidate but the first, 32 the cache
+// update, 64 the placed lights at the bounce hit, 128 the bounce's dominant shadow ray; 256 removes nothing (the
+// variant's own baseline, so an A/B compares like with like).
+#ifndef DI_PROFILE
+#define DI_PROFILE 0
+#endif
+#if DI_PROFILE
+#define DI_PROF_KEEP( bit )	&& ( diProf & ( bit ) ) == 0u
+#define DI_PROF_DROP( bit )	|| ( diProf & ( bit ) ) != 0u
+#else
+#define DI_PROF_KEEP( bit )
+#define DI_PROF_DROP( bit )
+#endif
 #if !DI_FULL_TARGET
 #define DI_CHEAP_TARGETS	// restir_di_shade.glsl diTargetLight: emitters always analytic, placed lights by diShadePlaced
 #endif
@@ -245,6 +262,9 @@ int diBoostCluster( vec2 frag ) {
 
 // R3a: is this pixel YOUNG - does it get the boosted picks this frame? (header: u_tessParms, u_prevMvpMatrix, units 4/5/6/9/10)
 void main() {
+#if DI_PROFILE
+	const uint diProf = uint( u_texGen0S.z + 0.5 );		// DIAG r_rtDiGatherProfile bits (see DI_PROFILE above)
+#endif
 	vec2  frag = gl_FragCoord.xy;
 	outSh1 = vec4( 0.0 );							// SH mode: no light -> no direction (every early-out below leaves this)
 
@@ -362,6 +382,9 @@ void main() {
 	}
 	bool useGrid = lgN > 0u;
 	if ( useGrid ) { draws = lgN; }
+#if DI_PROFILE
+	if ( ( diProf & 16u ) != 0u ) { draws = min( draws, 1u ); }	// DIAG: one candidate only
+#endif
 	bool pdfOne = exhaustive || useGrid;		// candidate pdf 1 (enumeration) vs the uniform-M draw's 1/nLights
 	// the NEXT stored candidate is read while this one is weighed (software pipelining): its light row's loads then issue at
 	// once instead of waiting a memory round trip on the grid slot - the same candidates in the same order
@@ -488,7 +511,7 @@ void main() {
 	// above, so rad(y)·W·vis stays unbiased. One visibility ray for the chosen light; NOSHADOWS lights skip it.
 	float W   = ( pHatChosen > 0.0 ) ? wNum / pHatChosen : 0.0;
 	float occDist = dlChosen;
-	float vis = ( !( pHatChosen > 0.0 ) || ( flagsChosen & DUDE_LIGHT_NOSHADOWS ) != 0u )
+	float vis = ( !( pHatChosen > 0.0 ) || ( flagsChosen & DUDE_LIGHT_NOSHADOWS ) != 0u DI_PROF_DROP( 8u ) )
 		? 1.0 : ( ( flagsChosen & DUDE_LIGHT_EMISSIVE ) != 0u
 			? ( ( visDistLoop > 0.0 ) ? traceVisibility( Pw, Nw, visDirLoop, visDistLoop, diLightBlurScale( flagsChosen ), occDist ) : 0.0 )	// an emitter: to its sampled point
 			: traceVisibility( Pw, Nw, ldirChosen, dlChosen, diLightBlurScale( flagsChosen ), occDist ) );
@@ -559,7 +582,7 @@ void main() {
 	// (pow( exp( depth * coef ), strength )), then demodulated by the same B as the direct term so the apply's
 	// remultiply is exact for both. Its own hit distance is NOT fed to NRD (the direct term's light distance
 	// drives the blur radius for both - the shared-denoise compromise).
-	if ( u_specularParms.x > 0.5 ) {
+	if ( u_specularParms.x > 0.5 DI_PROF_KEEP( 1u ) ) {
 		const bool giSep = u_specularParms.x > 1.5;					// r_rtReStirDIGiSeparate (SH mode only, RB_RHI_ReStirDIBounceParms)
 		vec3 giRad = vec3( 0.0 );									// the bounce's demodulated contribution
 		vec3 giSh  = vec3( 0.0 );									// its SH1 share (direction x luminance)
@@ -578,7 +601,10 @@ void main() {
 		bp.realLights     = nLights > 0u;
 		bp.gate           = true;
 		bp.texturedLights = u_windowCoord.w > 0.5;
-		bp.shadowRay      = u_pbrParms2.y > 0.5;
+		bp.shadowRay      = u_pbrParms2.y > 0.5 DI_PROF_KEEP( 128u );
+#if DI_PROFILE
+		bp.profile        = diProf;
+#endif
 		bp.skipForwardLights = u_specularParms.w > 0.5;	// r_rtReStirDIDynamicForward: a fast light has NO bounce rather than a trailing one
 		bp.radius         = u_pbrParms.x;
 		bp.emissiveScale  = u_pbrParms.y;
@@ -632,7 +658,7 @@ void main() {
 		// its look is a subview / env stage, and the RT scene may not even hold it (the washroom mirror is noshadows, so
 		// rays hit the wall behind it) - teaching its zero L_out darkened the wall's cells around it.
 		const bool noDiffuseStage = all( equal( S.albedo, vec3( 0.0 ) ) );
-		if ( cacheOn && bp.cache.update && hit != 2 && nt.a >= 0.5 && !noDiffuseStage ) {
+		if ( cacheOn && bp.cache.update && hit != 2 && nt.a >= 0.5 && !noDiffuseStage DI_PROF_KEEP( 32u ) ) {
 			bool mover = false;
 			if ( bp.cache.moverTest ) {
 				vec2 uvc = sfrag * u_screenCorrection.xy;

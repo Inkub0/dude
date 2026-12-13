@@ -154,3 +154,48 @@ without `twice` can't (the models aren't loaded yet), so use `twice` for a repre
   repository (`base/benchmarks/`, or `d3xp/benchmarks/` when playing the expansion); with a stock
   launch it is `~/.local/share/dude/base/benchmarks/`. One `<demo>-<timestamp>.txt` per run,
   followed by the full renderer/system cvar dump, plus the running `history.csv`.
+
+## Frame trace (`r_frameTrace 1`, diagnostic)
+
+The report's percentiles say how many frames are slow, not why. With `r_frameTrace 1` a timeDemo also writes
+`benchmarks/<demo>-<timestamp>-frames.csv` beside the report: one row per timed frame, from one `EndFrame` to the
+next (the wall time the 1% low is computed from). Each row holds:
+
+- the wall, frontend and backend times, the camera's turn (degrees since the previous frame) and move, the view's
+  light / entity counts and draw calls;
+- CPU timers (`*_ms` with a `*_n` count): the frontend steps (`fe.findvis`, `fe.lights`, `fe.models`, `fe.rtanim`,
+  `fe.rtworld` with `fe.rtemissive` inside it, `fe.sort`, `fe.subviews`) and the RT scene-light fill
+  (`be.scenelights`, its count = the rows in the buffer);
+- every place the CPU **waits on the GPU**: `wait.fence` (frame fence), `wait.slot` (the RT scene update waiting for
+  its frame slot: the RT tiers' usual GPU-bound wait), `wait.drain` (every-fence drains, `vkQueueWaitIdle`,
+  `vkDeviceWaitIdle`: the GPU runs dry behind these), `wait.sync` (synchronous uploads / builds), `wait.acquire`,
+  `wait.present`;
+- **events** with their count and time: pipelines compiled, images loaded, images / buffers allocated, BLAS builds
+  (includes their queue drain), emissive table rebuilds and appends, lights / entities created;
+- with `r_vkGpuTime 2` or higher, the GPU frame time and **every named GPU pass** of that frame, as columns named by
+  their path in the scope tree (`gpu:world/restir.di.gather`). `r_vkGpuTime 4` adds one scope per NRD denoiser
+  dispatch; volumetrics has its own sub-passes (`vol.march`, `vol.blur`, `vol.upsample`, `vol.temporal`,
+  `vol.composite`) at level 2.
+
+The GPU columns are matched by frame number when their timestamps come back (two frames later); the last two frames of
+a run have none. Off (the default) records nothing: each timed block costs one bool test.
+
+`tools/bench/timedemo-ab.sh spikes 1` runs it on a release build (Path Tracing emissive, placed lights, raster
+control), and `tools/bench/frametrace_spikes.py <result dir>` reads the files:
+
+- **turn test**: frames bucketed by camera turn rate; when spikes come from turning, the share of slow frames rises
+  in the fastest buckets;
+- **what grew** in the slow frames (wall >= the 99th percentile, i.e. the 1%-low frames), against each column's median
+  over the 60 frames around them: CPU steps, waits, events, and the GPU passes (leaves of the scope tree). A frame's
+  wall time can carry the GPU work of up to two frames before it (the fence waits on the slot two frames back), so each
+  slow frame takes the worst GPU row of N-2..N;
+- the **worst frames**, one line each.
+
+### Gather profile (`r_rtDiGatherProfile`, diagnostic)
+
+The ReSTIR DI gather is one draw, so no GPU scope can split it. `r_rtDiGatherProfile <bits>` loads `restir_di_prof`,
+the gather compiled with removable pieces, and each bit removes one: 1 the whole GI block, 2 emitter rows at the bounce
+hit, 4 the tail serve, 8 the DI shadow ray, 16 every DI candidate but the first, 32 the cache update, 64 placed lights
+at the bounce hit, 128 the bounce's dominant shadow ray, 256 nothing (the variant's own baseline). The picture is wrong
+while it is on; the time a piece costs is what the gather saves without it. `timedemo-ab.sh gatherprof 2` runs every
+bit. 0 (the default) loads the normal program, whose SPIR-V is unchanged by the variant.

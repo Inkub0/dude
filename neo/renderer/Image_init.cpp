@@ -32,6 +32,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "renderer/tr_local.h"
 
 #include "renderer/Image.h"
+#include "renderer/FrameTrace.h"		// bench: r_frameTrace
 #include "renderer/rhi/RHI.h"			// DUDE: rhi::GetActiveBackendType / BT_VULKAN / GetRHI
 
 #include "framework/Common.h"			// DUDE: Com_*ThreadCapture (parallel image load)
@@ -1476,10 +1477,14 @@ void R_PreloadFrameImages( const emptyCommand_t *cmds ) {
 		want[0]->ActuallyLoadImage( true, false );	// one alone: no workers to share it with
 		return;
 	}
+	const double ftStart = g_frameTraceOn ? Sys_MillisecondsPrecise() : 0.0;	// bench: r_frameTrace
 	parallelLoadStats_t stats = {};
 	R_ParallelLoadImages( want.data(), (int)want.size(),
 		"r_parallelImageLoadLive: a worker hit an error during decode (see above); affected images use the default texture",
 		false, stats, /*uploadBatch*/ false );
+	if ( g_frameTraceOn ) {
+		R_FrameTraceAdd( FTS_EV_PRELOAD, Sys_MillisecondsPrecise() - ftStart, (int)want.size() );
+	}
 	if ( r_parallelImageLoadLive.GetInteger() > 1 ) {
 		common->Printf( "r_parallelImageLoadLive: %d images (%d queued mid-game) on %d threads\n", (int)want.size(), queued, stats.threads );
 	}

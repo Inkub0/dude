@@ -33,6 +33,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "renderer/RenderWorld_local.h"
 
 #include "renderer/tr_local.h"
+#include "renderer/FrameTrace.h"
 #include "renderer/bse/BseEffect.h"
 #include "framework/GameTitle.h"
 
@@ -333,6 +334,7 @@ void idRenderWorldLocal::UpdateEntityDef( qhandle_t entityHandle, const renderEn
 	} else {
 		// creating a new one
 		def = new idRenderEntityLocal;
+		R_FrameTraceAdd( FTS_EV_ENTADD, 0.0 );	// r_frameTrace
 		entityDefs[entityHandle] = def;
 
 		def->world = this;
@@ -505,6 +507,7 @@ void idRenderWorldLocal::UpdateLightDef( qhandle_t lightHandle, const renderLigh
 	} else {
 		// create a new one
 		light = new idRenderLightLocal;
+		R_FrameTraceAdd( FTS_EV_LIGHTADD, 0.0 );	// r_frameTrace
 		lightDefs[lightHandle] = light;
 
 		light->world = this;

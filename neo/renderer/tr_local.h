@@ -1169,6 +1169,7 @@ extern idCVar r_rtReStirDISH;				// ReSTIR DI: SH denoise (direction + full-res 
 extern idCVar r_rtReStirDISpecReshade;		// ReSTIR DI: diffuse-only buffer + full-res GGX specular rebuilt in the apply (sharp glint)
 extern idCVar r_rtReStirDICandidates;		// ReSTIR DI: light candidates per pixel before the reservoir pick (0 = every light, exhaustive RIS)
 extern idCVar r_rtReStirDICheapTarget;		// ReSTIR DI: cheap RIS target (irradiance, no GGX) for the candidate loop; full-shade only the winner
+extern idCVar r_rtDiGatherProfile;		// DIAG: restir_di_prof removal bits (0 = the normal gather program)
 extern idCVar r_rtReStirDIDebug;			// ReSTIR DI debug view (1 = blit the DI irradiance - denoised when it ran, else raw - over the scene)
 extern idCVar r_rtReStirDIHistoryFix;		// ReSTIR DI NRD historyFixFrameNum: spatial reconstruction frames where history is thin (moving parts)
 extern idCVar r_rtReStirDIEdgeStop;			// ReSTIR DI NRD ReLAX edge-stopping scale (lobeAngle); >1 blurs across detail edges (grates), costs detail

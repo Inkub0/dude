@@ -29,6 +29,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "sys/platform.h"
 #include "idlib/hashing/MD4.h"
 #include "renderer/tr_local.h"
+#include "renderer/FrameTrace.h"
 
 #include "renderer/Image.h"
 #include "renderer/rhi/RHI.h"		// DUDE Phase 4 M2: Vulkan-backend image uploads
@@ -2229,6 +2230,7 @@ On exit, the idImage will have a valid OpenGL texture number that can be bound
 ===============
 */
 void	idImage::ActuallyLoadImage( bool checkForPrecompressed, bool fromBackEnd ) {
+	frameTraceScope_t fts( FTS_EV_IMAGE );	// r_frameTrace: an image loaded this frame
 	int		width, height;
 	byte	*pic;
 
