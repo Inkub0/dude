@@ -98,6 +98,7 @@ static VkResult FT_vmaCreateBuffer( VmaAllocator a, const VkBufferCreateInfo *ci
 #include "ffx_fsr2.h"						// vendored FidelityFX FSR2 (docs/fsr-temporal-pipeline.md, R1)
 #include "vk/ffx_fsr2_vk.h"					// FSR2 Vulkan backend init (against our VkDevice)
 #include "NRD.h"							// vendored NVIDIA NRD v4.18 (H2 denoiser framework, docs/rtx-nrd.md)
+#include "renderer/rhi/vk/NgxRuntime.h"		// DLSS through the driver's NGX runtime, loaded at run time (docs/dlss.md)
 #include "framework/CmdSystem.h"              // cmdSystem for registering console commands
 #ifndef _WIN32
 #include <dlfcn.h>								// dladdr: the caller of a buffer that landed in system RAM (vkMemReport)
@@ -160,6 +161,8 @@ static idCVar r_vkPipelineStats( "r_vkPipelineStats", "", CVAR_RENDERER,
 	"Vulkan backend: print the driver's per-stage pipeline statistics (register count, spills, binary size, ...) for every pipeline created whose shader name contains this text; '*' = all pipelines, empty = off. Pipelines are cached for the session, so set it and then vid_restart to see the ones already built. Needs VK_KHR_pipeline_executable_properties (dev tool)" );
 static idCVar r_fsr2Test( "r_fsr2Test", "0", CVAR_RENDERER | CVAR_BOOL,
 	"Vulkan backend: FSR2 bring-up self-test - size the scratch, build the FSR2 VK interface, create a Native-AA FSR2 context (no dispatch), destroy it, and print PASS/FAIL. Set to 1 to trigger (docs/fsr-temporal-pipeline.md, R1/C0)" );
+static idCVar r_dlssTest( "r_dlssTest", "0", CVAR_RENDERER | CVAR_BOOL,
+	"Vulkan backend: DLSS bring-up self-test (docs/dlss.md, D0) - init the NVIDIA driver's NGX runtime, report whether DLSS Super Resolution is available (it needs libnvidia-ngx-dlss.so.* next to the dude executable), print the recommended render sizes for this window, create + release a Super Resolution feature per preset (K, M, L) and print PASS/FAIL. No rendering effect. Set to 1 to trigger" );
 static idCVar r_nrdTest( "r_nrdTest", "0", CVAR_RENDERER | CVAR_BOOL,
 	"Vulkan backend: NRD bring-up self-test (H2b, docs/rtx-nrd.md) - create an NRD instance (REBLUR_DIFFUSE_OCCLUSION + REBLUR_DIFFUSE[_SH], + SIGMA_SHADOW when r_nrdSigma), build every compute pipeline from the embedded SPIR-V, allocate the texture pools + constant-buffer ring, enumerate a frame's dispatches CPU-side, tear it all down, and print PASS/FAIL. No rendering effect. Set to 1 to trigger" );
 static idCVar r_mrt3Test( "r_mrt3Test", "0", CVAR_RENDERER | CVAR_BOOL,
@@ -232,6 +235,7 @@ static const int FRAMES_IN_FLIGHT = 2;
 // CreateDeviceAndVma: the optional device extensions the physical device offers (ProbeDeviceExtensions)
 struct devExtProbe_t {
 	bool haveAccelExt, haveRayQueryExt, haveDeferredOpsExt, haveComputeDerivExt, haveMemoryBudgetExt, havePipelineExecPropsExt;
+	int ngxDeviceExtsOffered;		// DLSS: how many of NgxRuntime's device extensions the device offers
 };
 // CreateDeviceAndVma: the feature structs one vkGetPhysicalDeviceFeatures2 fills (QueryDeviceFeatures); supported13 heads the chain
 struct devFeatureQuery_t {
@@ -385,6 +389,7 @@ private:
 	void			ComputeSelfTest();							// r_vkComputeTest: dispatch a trivial kernel, read back, verify
 	void			BdaSelfTest();								// r_vkBdaTest: sum a buffer through its device-address pointer (Phase 3.2b BDA primitive)
 	void			Fsr2SelfTest();								// r_fsr2Test: init the vendored FSR2 VK backend + create/destroy a context
+	void			DlssSelfTest();								// r_dlssTest: NGX init + Super Resolution availability + create/release per preset
 
 	// NRD denoiser framework (H2b, docs/rtx-nrd.md): translation layer for the vendored
 	// NRD library — VK pipelines from its embedded SPIR-V, pooled textures, CB ring.
@@ -756,6 +761,9 @@ private:
 	// GPU reached (top / bottom of pipe), naming the pass that hung. Markers are pointers the driver hands back,
 	// so the names live in a fixed ring that outlives the frame.
 	bool						haveCheckpoints = false;
+	// DLSS (docs/dlss.md): the NVIDIA driver's NGX runtime, opened at run time. Its device extensions are enabled only
+	// on an NVIDIA GPU whose driver ships NGX and offers all of them (inert otherwise); NGX itself starts on first use.
+	NgxRuntime					ngx;
 	PFN_vkCmdSetCheckpointNV			pfnCmdSetCheckpointNV = NULL;
 	// VK_KHR_pipeline_executable_properties (r_vkPipelineStats, docs/rtx-irradiance-cache.md G0): the driver's
 	// per-stage pipeline statistics - register count, spills, binary size - the register-headroom readout the RT
@@ -1947,6 +1955,30 @@ bool VulkanBackend::CreateInstance() {
 	}
 #endif
 
+	// DLSS (docs/dlss.md): the NGX runtime wants these instance extensions; add the ones the loader offers
+	// when the driver ships NGX (nothing changes on a system without it)
+	if ( ngx.LoadCore() ) {
+		uint32_t availCount = 0;
+		vkEnumerateInstanceExtensionProperties( NULL, &availCount, NULL );
+		std::vector<VkExtensionProperties> avail( availCount );
+		if ( availCount > 0 ) {
+			vkEnumerateInstanceExtensionProperties( NULL, &availCount, avail.data() );
+		}
+		for ( int n = 0; n < NgxRuntime::NumInstanceExtensions(); n++ ) {
+			const char *name = NgxRuntime::InstanceExtension( n );
+			bool offered = false, already = false;
+			for ( uint32_t i = 0; i < availCount; i++ ) {
+				offered |= ( strcmp( avail[i].extensionName, name ) == 0 );
+			}
+			for ( size_t i = 0; i < exts.size(); i++ ) {
+				already |= ( strcmp( exts[i], name ) == 0 );
+			}
+			if ( offered && !already ) {
+				exts.push_back( name );
+			}
+		}
+	}
+
 	// validation layer, if requested and installed
 	bool wantValidation = r_vkValidation.GetBool();
 	bool haveValidation = false;
@@ -2172,6 +2204,11 @@ void VulkanBackend::ProbeDeviceExtensions( devExtProbe_t &p ) {
 			haveCheckpoints = true;		// NVIDIA: hang localisation markers (see CheckpointMark)
 		} else if ( !strcmp( extProps[i].extensionName, VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME ) ) {
 			p.havePipelineExecPropsExt = true;	// r_vkPipelineStats: per-stage register / spill readout (dev tool)
+		}
+		for ( int n = 0; n < NgxRuntime::NumDeviceExtensions(); n++ ) {
+			if ( !strcmp( extProps[i].extensionName, NgxRuntime::DeviceExtension( n ) ) ) {
+				p.ngxDeviceExtsOffered++;
+			}
 		}
 	}
 }
@@ -2407,6 +2444,17 @@ void VulkanBackend::EnableDeviceFeatures( const devExtProbe_t &p, const devFeatu
 		enabled11.pNext = &enabledPep;
 		devExts[devExtCount++] = VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME;
 	}
+	// DLSS (docs/dlss.md): the NGX runtime needs its device extensions on the device it runs on. Enabled only on an
+	// NVIDIA GPU whose driver ships NGX and offers every one of them (+ the BDA feature, already on): none of them
+	// changes a draw, so the frame is unchanged; NGX itself only starts on first use (r_dlssTest / r_dlss).
+	const bool ngxDevice = ngx.CoreLoaded() && physProps.vendorID == 0x10DE && haveBufferDeviceAddress
+		&& p.ngxDeviceExtsOffered == NgxRuntime::NumDeviceExtensions();
+	if ( ngxDevice ) {
+		for ( int n = 0; n < NgxRuntime::NumDeviceExtensions(); n++ ) {
+			devExts[devExtCount++] = NgxRuntime::DeviceExtension( n );
+		}
+	}
+	ngx.SetDeviceReady( ngxDevice );
 }
 
 // the checkpoint, pipeline-statistics and acceleration-structure entry points (+ the AS scratch alignment); a failure drops the capability whole
@@ -2506,7 +2554,7 @@ bool VulkanBackend::CreateDeviceAndVma() {
 		queueCount++;
 	}
 
-	const char *devExts[12] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME };
+	const char *devExts[16] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME };	// swapchain + up to 7 optional + 4 for DLSS (docs/dlss.md)
 	uint32_t devExtCount = 1;
 
 	devExtProbe_t ext;
@@ -3174,6 +3222,7 @@ void VulkanBackend::Shutdown() {
 		vkDestroyPipelineCache( device, diskPipelineCache, NULL );
 		diskPipelineCache = VK_NULL_HANDLE;
 	}
+	if ( device )  { ngx.Shutdown( device ); }		// DLSS: NGX lets go of the device before it dies (the core stays loaded)
 	if ( vma )     { vmaDestroyAllocator( vma ); vma = NULL; }
 	if ( device )  { vkDestroyDevice( device, NULL ); device = VK_NULL_HANDLE; }
 	if ( messenger ) {
@@ -3523,6 +3572,14 @@ void VulkanBackend::BeginFrameSelfTests() {
 		r_fsr2Test.ClearModified();
 		if ( r_fsr2Test.GetBool() ) {
 			Fsr2SelfTest();
+		}
+	}
+
+	// DLSS bring-up self-test (docs/dlss.md, D0): one-shot on the cvar toggle.
+	if ( r_dlssTest.IsModified() ) {
+		r_dlssTest.ClearModified();
+		if ( r_dlssTest.GetBool() ) {
+			DlssSelfTest();
 		}
 	}
 
@@ -9687,6 +9744,80 @@ void VulkanBackend::Fsr2SelfTest() {
 	ffxFsr2ContextDestroy( ctx );		// scratch must outlive the context; free after destroy
 	free( scratch );
 	free( ctx );
+}
+
+/*
+====================
+VulkanBackend::DlssSelfTest
+
+DLSS bring-up (docs/dlss.md, D0): the driver's NGX runtime starts on this device, Super Resolution
+reports available (the player's libnvidia-ngx-dlss.so.* next to the executable), the recommended
+render sizes for the window, and one feature per preset is created and released. No rendering effect.
+====================
+*/
+void VulkanBackend::DlssSelfTest() {
+	if ( physical == VK_NULL_HANDLE || device == VK_NULL_HANDLE ) {
+		common->Printf( "DLSS self-test: unavailable (no VK device)\n" );
+		return;
+	}
+	if ( !ngx.CoreLoaded() ) {
+		common->Printf( "DLSS self-test: FAIL - the NVIDIA driver's NGX runtime (libnvidia-ngx.so.1) is not installed\n" );
+		return;
+	}
+	if ( !ngx.DeviceReady() ) {
+		common->Printf( "DLSS self-test: FAIL - the device was created without the NGX extensions (not an NVIDIA GPU, or the driver lacks one)\n" );
+		return;
+	}
+	if ( !ngx.Init( instance, physical, device ) ) {
+		common->Printf( "DLSS self-test: FAIL - NGX init (see the line above)\n" );
+		return;
+	}
+	int initResult = 0;
+	if ( !ngx.SuperResolutionAvailable( &initResult ) ) {
+		common->Printf( "DLSS self-test: FAIL - Super Resolution not available (init result 0x%08x). Place libnvidia-ngx-dlss.so.<version> next to the dude executable\n", (unsigned)initResult );
+		return;
+	}
+	const unsigned outW = (unsigned)glConfig.vidWidth, outH = (unsigned)glConfig.vidHeight;
+	common->Printf( "DLSS self-test: Super Resolution available; recommended render sizes for %ux%u:\n", outW, outH );
+	struct mode_t { dudeNgx::QualityMode mode; const char *name; };
+	static const mode_t modes[] = {
+		{ dudeNgx::QUALITY_DLAA, "DLAA" },
+		{ dudeNgx::QUALITY_QUALITY, "Quality" },
+		{ dudeNgx::QUALITY_BALANCED, "Balanced" },
+		{ dudeNgx::QUALITY_PERFORMANCE, "Performance" },
+		{ dudeNgx::QUALITY_ULTRA_PERFORMANCE, "Ultra Performance" },
+	};
+	unsigned rw[5], rh[5];
+	for ( int i = 0; i < 5; i++ ) {
+		const bool ok = ngx.OptimalRenderSize( outW, outH, modes[i].mode, &rw[i], &rh[i] );
+		common->Printf( "  %-17s %ux%u (%.1f%%)%s\n", modes[i].name, rw[i], rh[i], outW ? 100.0f * rw[i] / outW : 0.0f, ok ? "" : " (no recommendation)" );
+	}
+
+	struct try_t { int mode; dudeNgx::SrPreset preset; const char *name; };
+	static const try_t tries[] = {
+		{ 1, dudeNgx::SR_PRESET_K, "K (Quality)" },
+		{ 3, dudeNgx::SR_PRESET_M, "M (Performance)" },
+		{ 4, dudeNgx::SR_PRESET_L, "L (Ultra Performance)" },
+	};
+	const int flags = dudeNgx::FLAG_HDR_INPUT | dudeNgx::FLAG_LOW_RES_MOTION_VECTORS | dudeNgx::FLAG_AUTO_EXPOSURE;
+	int passed = 0;
+	for ( int t = 0; t < 3; t++ ) {
+		const try_t &tr = tries[t];
+		BeginSyncUpload( "sync:DlssSelfTest" );
+		dudeNgx::Result r = 0;
+		dudeNgx::FeatureHandle *h = ngx.CreateSuperResolution( device, uploadCb, rw[tr.mode], rh[tr.mode], outW, outH,
+			modes[tr.mode].mode, tr.preset, flags, &r );
+		const bool submitted = EndSyncUpload( "DLSS self-test" );
+		common->Printf( "  preset %-22s %ux%u -> %ux%u: %s (0x%08x)\n", tr.name, rw[tr.mode], rh[tr.mode], outW, outH,
+			( h && submitted ) ? "created" : "FAILED", (unsigned)r );
+		if ( h ) {
+			ngx.Release( h );
+			if ( submitted ) {
+				passed++;
+			}
+		}
+	}
+	common->Printf( "DLSS self-test: %s - %d of 3 Super Resolution features created and released\n", passed == 3 ? "PASS" : "FAIL", passed );
 }
 
 /*
