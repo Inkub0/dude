@@ -149,10 +149,10 @@ static idCVar r_vkTextureUploadAsync( "r_vkTextureUploadAsync", "1", CVAR_RENDER
 	"frame that draws it, instead of a synchronous upload the CPU waits for. That wait sits behind every queued frame (~2 frame "
 	"times: the 15-25 ms spikes when a new texture comes into view). Same texture, ready before the first draw that samples it. "
 	"Level loads keep the batched upload. 1 = pre-frame (default), 0 = the old synchronous upload" );
-static idCVar r_vkCubeUploadAsync( "r_vkCubeUploadAsync", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL,
+static idCVar r_vkCubeUploadAsync( "r_vkCubeUploadAsync", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL,
 	"Vulkan: a cube map loaded mid-game (an entity spawning with a cubeMap / cameraCubeMap material) takes the same pre-frame "
 	"upload as r_vkTextureUploadAsync (which must be on) instead of a synchronous upload that waits out the frames in flight "
-	"(~17 ms). 1 = pre-frame, 0 = synchronous (default)" );
+	"(~17 ms). 1 = pre-frame (default), 0 = synchronous" );
 static idCVar r_rtAsGrowNoDrain( "r_rtAsGrowNoDrain", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL,
 	"Ray tracing: when the per-frame TLAS or the animated-caster BLAS outgrows its buffers (entities spawning mid-game), "
 	"retire the old ones for a few frames instead of draining the GPU queue before freeing them. The drain waits out the "
