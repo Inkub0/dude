@@ -199,3 +199,20 @@ hit, 4 the tail serve, 8 the DI shadow ray, 16 every DI candidate but the first,
 at the bounce hit, 128 the bounce's dominant shadow ray, 256 nothing (the variant's own baseline). The picture is wrong
 while it is on; the time a piece costs is what the gather saves without it. `timedemo-ab.sh gatherprof 2` runs every
 bit. 0 (the default) loads the normal program, whose SPIR-V is unchanged by the variant.
+
+### What the trace found (2026-12-12/13)
+
+The frame trace's first hunt: Path Tracing emissive, demo1, RTX 3080 Ti at 1440p. Five mid-game stalls, each fixed
+behind its own cvar, benched with a `timedemo-ab.sh` set (A/B off/on, trace on), play-tested, then merged default on:
+
+| cvar | stall | set |
+|---|---|---|
+| `r_rtBlasAsync` | first-sight BLAS builds on a synchronous submit | `blasasync` |
+| `r_vkTextureUploadAsync` | first-sight texture uploads waited out the frames in flight | `texupload` |
+| `r_parallelImageLoadLive` | textures of entities spawned in the game tick decoded serially | `imgdecode` |
+| `r_rtAsGrowNoDrain` | the per-frame TLAS / animated-caster BLAS outgrowing its buffers drained the queue, once per frame slot (frame pairs) | `tlasgrow` |
+| `r_vkCubeUploadAsync` | a mid-game cube map took the synchronous upload | `cubeupload` |
+
+Together: frames over 20 ms ~66 -> 0 per run, worst frame ~30 -> ~17 ms, 1% low 49 -> ~77 fps, average fps unchanged.
+What is left in the slow frames is GPU frame-to-frame variance (`wait.slot`), not a CPU stall. Each cvar at 0 brings
+back the old path. Archived cvars keep their saved value: a config saved while one of them was still default 0 stays 0.
