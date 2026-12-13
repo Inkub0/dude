@@ -117,6 +117,41 @@ float dudeVolFogFactor( RtLights lights, uint idx[ DUDE_VOL_MAX_FOGS ], vec4 sph
 	return f;
 }
 
+// Emissive mode: the light one EMITTER row scatters toward the eye at p, as a small light at its centroid, by the shade's
+// own far field (rtEmissiveTargetRow): its row colour is its irradiance proxy at its reach R (16 L A / R^2), so
+// L A = colour R^2 / 16, over d^2 with the reach boost and fade, the near field floored at its bound radius; its follow
+// flicker (projF.z: its colour already carries an animated glow's tint) and the omni scale of the point lights it
+// replaced. Shadowed like a point light, the ray stopping OUTSIDE the fixture's bound sphere (a tube's or a bulb's own
+// surface must not shadow its light). 0 when faint, occluded or at the centroid. The caller checks p is inside the
+// row's cull sphere. Shared by the march (dudeVolInScatter) and vol_march.frag's equi-angular emitter sampling.
+vec3 dudeVolEmitterScatter( RtLights lights, uint li, uint fl, uvec2 tlasAddr, bool shadows, bool pointShadows,
+                            vec3 p, vec3 viewDir, float g, float pointScale, float emissiveScale ) {
+	vec3  toC  = lights.l[ li ].cull.xyz - p;							// the centroid (an emitter row's pos is its cone axis)
+	float dc   = length( toC );
+	if ( !( dc > 1e-3 ) ) { return vec3( 0.0 ); }
+	vec3  edir = toC / dc;
+	float R    = max( lights.l[ li ].radius, 1.0 );
+	float br   = max( lights.l[ li ].cull.w - lights.l[ li ].radius, 0.0 );
+	float knee = lights.l[ li ].projQ.z;
+	float boost = ( knee > 0.0 ) ? max( dc / knee, 1.0 ) : 1.0;
+	float fade = ( lights.l[ li ].projQ.w > 0.5 ) ? 1.0 : 1.0 - smoothstep( 0.75 * R, R, max( dc - br, 0.0 ) );
+	float d2   = max( dc * dc, max( br * br, 1.0 ) );
+	vec3  ec   = lights.l[ li ].color * ( ( R * R / 16.0 ) * boost * fade / d2 * max( lights.l[ li ].projF.z, 0.0 )
+	                                      * pointScale * emissiveScale * dudeVolPhase( dot( edir, viewDir ), g ) );
+	if ( max( ec.r, max( ec.g, ec.b ) ) < 0.004 ) { return vec3( 0.0 ); }
+	if ( shadows && pointShadows && ( fl & DUDE_LIGHT_NOSHADOWS ) == 0u ) {
+		float tmax = min( dc - br - 2.0, 16384.0 );
+		if ( tmax > 1.0 ) {
+			rayQueryEXT rq;
+			dudeRayQueryInit( rq, accelerationStructureEXT( tlasAddr ),
+				gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT, 0xF9u, p, 0.0, edir, tmax );
+			while ( rayQueryProceedEXT( rq ) ) { }
+			if ( rayQueryGetIntersectionTypeEXT( rq, true ) != gl_RayQueryCommittedIntersectionNoneEXT ) { return vec3( 0.0 ); }
+		}
+	}
+	return ec;
+}
+
 // In-scattered radiance at p per unit scattering coefficient: sum over the CANDIDATE lights of
 // colour * attenuation-inside-the-light-volume * visibility * phase.
 //   tlasAddr  scene TLAS device address (only dereferenced when shadows is true)
@@ -137,36 +172,7 @@ vec3 dudeVolInScatter( RtLights lights, uint idx[ DUDE_VOL_MAX_LIGHTS ], vec4 sp
 		uint li = idx[ k ];
 		uint fl = lights.l[ li ].flags;
 		if ( ( fl & DUDE_LIGHT_EMISSIVE ) != 0u ) {
-			// an EMITTER row as a small light at its centroid, by the shade's own far field (rtEmissiveTargetRow): its row
-			// colour is its irradiance proxy at its reach R (16 L A / R^2), so L A = colour R^2 / 16, over d^2 with the reach
-			// boost and fade, the near field floored at its bound radius; its follow flicker (projF.z: its colour already carries
-			// an animated glow's tint) and the omni scale of
-			// the point lights it replaced. Shadowed like a point light, the ray stopping OUTSIDE the fixture's bound sphere
-			// (a tube's or a bulb's own surface must not shadow its light).
-			vec3  toC  = lights.l[ li ].cull.xyz - p;					// the centroid (an emitter row's pos is its cone axis)
-			float dc   = length( toC );
-			if ( !( dc > 1e-3 ) ) { continue; }
-			vec3  edir = toC / dc;
-			float R    = max( lights.l[ li ].radius, 1.0 );
-			float br   = max( lights.l[ li ].cull.w - lights.l[ li ].radius, 0.0 );
-			float knee = lights.l[ li ].projQ.z;
-			float boost = ( knee > 0.0 ) ? max( dc / knee, 1.0 ) : 1.0;
-			float fade = ( lights.l[ li ].projQ.w > 0.5 ) ? 1.0 : 1.0 - smoothstep( 0.75 * R, R, max( dc - br, 0.0 ) );
-			float d2   = max( dc * dc, max( br * br, 1.0 ) );
-			vec3  ec   = lights.l[ li ].color * ( ( R * R / 16.0 ) * boost * fade / d2 * max( lights.l[ li ].projF.z, 0.0 )
-			                                      * pointScale * emissiveScale * dudeVolPhase( dot( edir, viewDir ), g ) );
-			if ( max( ec.r, max( ec.g, ec.b ) ) < 0.004 ) { continue; }
-			if ( shadows && pointShadows && ( fl & DUDE_LIGHT_NOSHADOWS ) == 0u ) {
-				float tmax = min( dc - br - 2.0, 16384.0 );
-				if ( tmax > 1.0 ) {
-					rayQueryEXT rq;
-					dudeRayQueryInit( rq, accelerationStructureEXT( tlasAddr ),
-						gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT, 0xF9u, p, 0.0, edir, tmax );
-					while ( rayQueryProceedEXT( rq ) ) { }
-					if ( rayQueryGetIntersectionTypeEXT( rq, true ) != gl_RayQueryCommittedIntersectionNoneEXT ) { continue; }
-				}
-			}
-			sum += ec;
+			sum += dudeVolEmitterScatter( lights, li, fl, tlasAddr, shadows, pointShadows, p, viewDir, g, pointScale, emissiveScale );
 			continue;
 		}
 		vec3  ldir; float dl;
