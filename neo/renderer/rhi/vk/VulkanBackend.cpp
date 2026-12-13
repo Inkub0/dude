@@ -144,6 +144,11 @@ static idCVar r_vkIndirectTest( "r_vkIndirectTest", "0", CVAR_RENDERER | CVAR_BO
 static idCVar r_vkBdaTest( "r_vkBdaTest", "0", CVAR_RENDERER | CVAR_BOOL,
 	"Vulkan backend: run the buffer-device-address self-test (a compute kernel sums a storage buffer read through its raw GPU pointer, not a bound buffer) and print PASS/FAIL. Set to 1 to trigger. Validates the Phase-3.2b BDA primitive (docs/gpu-offload-plan.md)" );
 
+static idCVar r_vkTextureUploadAsync( "r_vkTextureUploadAsync", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL,
+	"Vulkan: a texture loaded mid-game (first sight) is copied on a small per-frame command buffer submitted just ahead of the "
+	"frame that draws it, instead of a synchronous upload the CPU waits for. That wait sits behind every queued frame (~2 frame "
+	"times: the 15-25 ms spikes when a new texture comes into view). Same texture, ready before the first draw that samples it. "
+	"Level loads keep the batched upload. 1 = pre-frame (default), 0 = the old synchronous upload" );
 static idCVar r_rtBlasAsync( "r_rtBlasAsync", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL,
 	"Ray tracing: a model that enters the RT scene mid-game (CreateBlasFromBuffers) gets its BLAS built at the head of the next "
 	"frame's command buffer, ahead of the TLAS build that first reads it, instead of draining the GPU queue and building it "
@@ -1417,6 +1422,23 @@ private:
 	VkCommandPool				uploadPool = VK_NULL_HANDLE;
 	VkCommandBuffer				uploadCb = VK_NULL_HANDLE;
 	VkFence						uploadFence = VK_NULL_HANDLE;
+	// r_vkTextureUploadAsync: per-slot "pre-frame" upload cbs. A mid-game texture upload records here instead of a sync
+	// submit + wait; the cb is submitted right before its slot's frame cb (EndFrame), or earlier ahead of any synchronous
+	// submit (BeginSyncUpload) / an idle-path image free (DestroyImage). Queue order + the upload's own barriers put it
+	// before every draw that samples the texture; the slot's frame fence covers it (staging freed at that slot's BeginFrame).
+	VkCommandPool				preUploadPool[FRAMES_IN_FLIGHT] = {};
+	VkCommandBuffer				preUploadCb[FRAMES_IN_FLIGHT] = {};
+	bool						preUploadOpen = false;
+	int							preUploadSlot = -1;
+	int							preUploadBlockedSlot = -1;		// submitted early this frame: its pool can't be reset until the next frame submit
+	std::vector<std::pair<VkBuffer, VmaAllocation>>	preUploadPending;					// staging of the open pre-upload cb
+	std::vector<std::pair<VkBuffer, VmaAllocation>>	preUploadStaging[FRAMES_IN_FLIGHT];	// submitted: freed after the slot's fence
+	uint32_t					frameSubmitSerial = 0;			// frame cbs submitted
+	std::vector<std::pair<uint32_t, uint32_t>>	recentImageFrees;	// (image slot, frameSubmitSerial at DestroyImage): not reused async until aged
+	VkCommandBuffer				OpenPreUpload();
+	enum preUploadSubmit_t { PRE_UPLOAD_BEFORE_FRAME, PRE_UPLOAD_EARLY, PRE_UPLOAD_WAIT_IDLE };
+	void						SubmitPreUpload( preUploadSubmit_t mode );
+	void						DrainPreUploadStaging( int slot );
 	// DUDE: batched texture uploads (BeginTextureUploadBatch / EndTextureUploadBatch): the
 	// level load and the live reload hand over a chunk of worker-built pyramids at a time, and
 	// one command buffer + one submit + one fence wait per chunk replaces one of each per image
@@ -3562,6 +3584,7 @@ void VulkanBackend::BeginFrameRecycleSlot() {
 	DrainRetiredRings( frameIndex );	// buffers replaced by GrowRing last time this slot ran
 	DrainRetiredBuffers( false );		// age out static vertex/index blocks freed by the vertexCache
 	DrainRetiredImages( frameIndex );	// capture/cinematic images replaced by RetireImage
+	DrainPreUploadStaging( frameIndex );	// r_vkTextureUploadAsync: staging of the uploads submitted with this slot's last frame
 	DrainRetiredTargets( frameIndex );	// shadow-map targets evicted by the shadow caches
 	DrainRetiredAnimAs( false );		// R3.5: age out retired animated-caster BLASes (fence-safe destroy)
 	if ( texturePool && !retiredTexSets[frameIndex].empty() ) {
@@ -3898,6 +3921,7 @@ void VulkanBackend::EndFrame() {
 	frameOpen = false;
 	if ( skipFrame ) {
 		skipFrame = false;
+		SubmitPreUpload( PRE_UPLOAD_WAIT_IDLE );	// r_vkTextureUploadAsync: no frame submit to carry them; rare (minimized / resize)
 		return;			// nothing recorded; fence still signaled
 	}
 
@@ -3917,11 +3941,14 @@ void VulkanBackend::EndFrame() {
 			gpuTimerActive = false;
 		}
 		vkEndCommandBuffer( f.cb );
+		SubmitPreUpload( PRE_UPLOAD_BEFORE_FRAME );		// r_vkTextureUploadAsync: this frame's texture uploads, ahead of it
 		VkSubmitInfo si = {};
 		si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
 		si.commandBufferCount = 1;
 		si.pCommandBuffers = &f.cb;
 		vkCheck( QueueSubmit( 1, &si, f.fence ), "vkQueueSubmit" );
+		frameSubmitSerial++;
+		preUploadBlockedSlot = -1;
 		imguiDrawData = NULL;
 		frameIndex = ( frameIndex + 1 ) % FRAMES_IN_FLIGHT;
 		return;
@@ -4052,7 +4079,10 @@ void VulkanBackend::EndFrame() {
 	si.pCommandBuffers = &f.cb;
 	si.signalSemaphoreCount = 1;
 	si.pSignalSemaphores = &releaseSems[imageIndex];
+	SubmitPreUpload( PRE_UPLOAD_BEFORE_FRAME );		// r_vkTextureUploadAsync: this frame's texture uploads, ahead of it
 	vkCheck( QueueSubmit( 1, &si, f.fence ), "vkQueueSubmit" );
+	frameSubmitSerial++;
+	preUploadBlockedSlot = -1;
 
 	VkPresentInfoKHR pi = {};
 	pi.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
@@ -4441,6 +4471,27 @@ bool VulkanBackend::CreateUploadPlumbing() {
 		vkCreateFence( device, &fci, NULL, &batchFence );
 		batchOpen = false;
 	}
+	// r_vkTextureUploadAsync: one pre-frame upload pool + cb per frame slot (reset whole when the slot is reused)
+	for ( int slot = 0; slot < FRAMES_IN_FLIGHT; slot++ ) {
+		VkCommandPoolCreateInfo pci = {};
+		pci.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+		pci.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
+		pci.queueFamilyIndex = gfxFamily;
+		if ( !vkCheck( vkCreateCommandPool( device, &pci, NULL, &preUploadPool[slot] ), "vkCreateCommandPool(pre-upload)" ) ) {
+			preUploadPool[slot] = VK_NULL_HANDLE;
+			continue;		// that slot uploads synchronously
+		}
+		VkCommandBufferAllocateInfo cai = {};
+		cai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+		cai.commandPool = preUploadPool[slot];
+		cai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+		cai.commandBufferCount = 1;
+		if ( !vkCheck( vkAllocateCommandBuffers( device, &cai, &preUploadCb[slot] ), "vkAllocateCommandBuffers(pre-upload)" ) ) {
+			preUploadCb[slot] = VK_NULL_HANDLE;
+		}
+	}
+	preUploadOpen = false;
+	preUploadSlot = preUploadBlockedSlot = -1;
 	return true;
 }
 
@@ -4618,6 +4669,18 @@ void VulkanBackend::DestroyM2Resources() {
 	batchStaging.clear();
 	batchOpen = false;
 	if ( uploadPool )  { vkDestroyCommandPool( device, uploadPool, NULL ); uploadPool = VK_NULL_HANDLE; uploadCb = VK_NULL_HANDLE; batchCb = VK_NULL_HANDLE; }
+	// r_vkTextureUploadAsync: an open pre-upload cb is dropped unsubmitted (its images die with this teardown)
+	for ( size_t i = 0; i < preUploadPending.size(); i++ ) { vmaDestroyBuffer( vma, preUploadPending[i].first, preUploadPending[i].second ); }
+	preUploadPending.clear();
+	for ( int slot = 0; slot < FRAMES_IN_FLIGHT; slot++ ) {
+		DrainPreUploadStaging( slot );
+		if ( preUploadPool[slot] ) { vkDestroyCommandPool( device, preUploadPool[slot], NULL ); }
+		preUploadPool[slot] = VK_NULL_HANDLE;
+		preUploadCb[slot] = VK_NULL_HANDLE;
+	}
+	preUploadOpen = false;
+	preUploadSlot = preUploadBlockedSlot = -1;
+	recentImageFrees.clear();
 
 	DrainRetiredBuffers( true );			// device idle: destroy every retired block now
 	for ( int slot = 0; slot < FRAMES_IN_FLIGHT; slot++ ) {
@@ -10486,7 +10549,76 @@ void VulkanBackend::InitColorImage( VkImage *images, int count, uint32_t mipLeve
 	EndSyncUpload( va( "vkWaitForFences(init %s)", tag ) );
 }
 
+// r_vkTextureUploadAsync: the pre-frame upload cb of the slot the next frame submit uses, begun on first use. NULL = upload
+// synchronously (no pool, or this slot's cb was already submitted early this frame and may still be running).
+VkCommandBuffer VulkanBackend::OpenPreUpload() {
+	if ( preUploadOpen ) {
+		return preUploadCb[preUploadSlot];
+	}
+	const int slot = frameIndex;
+	if ( vkDeviceDead || preUploadCb[slot] == VK_NULL_HANDLE || slot == preUploadBlockedSlot ) {
+		return VK_NULL_HANDLE;		// (a dead device's EndFrame leaves the fence reset with nothing submitted: never wait on it)
+	}
+	if ( !frameOpen || skipFrame ) {
+		// between frames the slot's fence is still the one of its last submitted frame (BeginFrame resets it only after
+		// waiting): that frame - and the pre-upload cb submitted ahead of it - must be done before the pool is reset.
+		// Recording, BeginFrame already waited it (and freed that cb's staging).
+		if ( vkWaitForFences( device, 1, &frames[slot].fence, VK_TRUE, UINT64_MAX ) != VK_SUCCESS ) {
+			return VK_NULL_HANDLE;
+		}
+		DrainPreUploadStaging( slot );
+	}
+	vkResetCommandPool( device, preUploadPool[slot], 0 );
+	VkCommandBufferBeginInfo bi = {};
+	bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+	bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+	if ( !vkCheck( vkBeginCommandBuffer( preUploadCb[slot], &bi ), "vkBeginCommandBuffer(pre-upload)" ) ) {
+		return VK_NULL_HANDLE;
+	}
+	CheckpointMarkCb( preUploadCb[slot], "pre-frame texture uploads" );
+	preUploadOpen = true;
+	preUploadSlot = slot;
+	return preUploadCb[slot];
+}
+
+// Submit the open pre-frame upload cb (no fence of its own). BEFORE_FRAME: the frame cb follows at once and its fence covers
+// both. EARLY: ahead of a synchronous submit or an idle-path free; the slot's pool stays untouched until the next frame
+// submit. WAIT_IDLE: no frame submit follows (a skipped frame): wait here and free the staging now.
+void VulkanBackend::SubmitPreUpload( preUploadSubmit_t mode ) {
+	if ( !preUploadOpen ) {
+		return;
+	}
+	const int slot = preUploadSlot;
+	VkCommandBuffer cb = preUploadCb[slot];
+	preUploadOpen = false;
+	preUploadSlot = -1;
+	vkEndCommandBuffer( cb );
+	VkSubmitInfo si = {};
+	si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+	si.commandBufferCount = 1;
+	si.pCommandBuffers = &cb;
+	const bool ok = vkCheck( QueueSubmit( 1, &si, VK_NULL_HANDLE ), "vkQueueSubmit(pre-frame texture uploads)" );
+	if ( mode == PRE_UPLOAD_WAIT_IDLE && ok ) {
+		vkQueueWaitIdle( gfxQueue );
+		for ( size_t i = 0; i < preUploadPending.size(); i++ ) { vmaDestroyBuffer( vma, preUploadPending[i].first, preUploadPending[i].second ); }
+	} else {
+		preUploadStaging[slot].insert( preUploadStaging[slot].end(), preUploadPending.begin(), preUploadPending.end() );
+	}
+	preUploadPending.clear();
+	if ( mode != PRE_UPLOAD_BEFORE_FRAME ) {
+		preUploadBlockedSlot = slot;
+	}
+}
+
+void VulkanBackend::DrainPreUploadStaging( int slot ) {
+	for ( size_t i = 0; i < preUploadStaging[slot].size(); i++ ) {
+		vmaDestroyBuffer( vma, preUploadStaging[slot][i].first, preUploadStaging[slot][i].second );
+	}
+	preUploadStaging[slot].clear();
+}
+
 void VulkanBackend::BeginSyncUpload( const char *checkpoint ) {
+	SubmitPreUpload( PRE_UPLOAD_EARLY );	// r_vkTextureUploadAsync: anything synchronous may read those textures: they go first
 	vkResetCommandBuffer( uploadCb, 0 );
 	VkCommandBufferBeginInfo bi = {};
 	bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
@@ -10725,6 +10857,7 @@ ImageHandle VulkanBackend::UploadTexture2DImpl( int w, int h, VkFormat format, c
 	// record + submit the upload, wait for it (load-time only) - or, inside a texture upload
 	// batch, record it into the batch's command buffer and let EndTextureUploadBatch submit
 	// the whole chunk at once (DUDE: the level load and the live reload)
+	bool async = false;		// r_vkTextureUploadAsync: recorded on this slot's pre-frame upload cb
 	{
 		VkCommandBuffer cb = uploadCb;
 		if ( batchOpen ) {
@@ -10733,7 +10866,13 @@ ImageHandle VulkanBackend::UploadTexture2DImpl( int w, int h, VkFormat format, c
 			}
 			cb = batchCb;
 		} else {
-			BeginSyncUpload( "sync:UploadTexture2DLevels" );
+			VkCommandBuffer pre = r_vkTextureUploadAsync.GetBool() ? OpenPreUpload() : VK_NULL_HANDLE;
+			if ( pre != VK_NULL_HANDLE ) {
+				cb = pre;
+				async = true;
+			} else {
+				BeginSyncUpload( "sync:UploadTexture2DLevels" );
+			}
 		}
 
 		VkImageMemoryBarrier toDst = {};
@@ -10768,10 +10907,16 @@ ImageHandle VulkanBackend::UploadTexture2DImpl( int w, int h, VkFormat format, c
 		toRead.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
 		toRead.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
 		toRead.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-		vkCmdPipelineBarrier( cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+		// async: no fence wait follows, so the barrier itself must reach every later reader on the queue (compute and
+		// ray-query passes sample textures too, not only fragment shaders)
+		vkCmdPipelineBarrier( cb, VK_PIPELINE_STAGE_TRANSFER_BIT,
+			async ? VK_PIPELINE_STAGE_ALL_COMMANDS_BIT : VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
 			0, 0, NULL, 0, NULL, 1, &toRead );
 
-		if ( batchOpen ) {
+		if ( async ) {
+			preUploadPending.push_back( std::make_pair( staging, stagingAlloc ) );	// freed after the slot's frame fence
+			staging = VK_NULL_HANDLE;
+		} else if ( batchOpen ) {
 			// the batch owns the staging buffer until its submit has completed
 			batchStaging.push_back( std::make_pair( staging, stagingAlloc ) );
 			batchStagingBytes += total;
@@ -10798,6 +10943,9 @@ ImageHandle VulkanBackend::UploadTexture2DImpl( int w, int h, VkFormat format, c
 		vi.subresourceRange.levelCount = (uint32_t)levels.size();
 		vi.subresourceRange.layerCount = 1;
 		if ( !vkCheck( vkCreateImageView( device, &vi, NULL, &rec.view ), "vkCreateImageView(texture)" ) ) {
+			if ( async ) {
+				SubmitPreUpload( PRE_UPLOAD_WAIT_IDLE );	// the unsubmitted pre-upload copies into it: finish that first (OOM path)
+			}
 			vmaDestroyImage( vma, image, alloc );
 			return 0;
 		}
@@ -10807,10 +10955,29 @@ ImageHandle VulkanBackend::UploadTexture2DImpl( int w, int h, VkFormat format, c
 	rec.width = w;
 	rec.height = h;
 
-	// reuse a freed slot when one exists
+	// reuse a freed slot when one exists. r_vkTextureUploadAsync: not one freed while a still-running frame may sample it
+	// through the bindless array - its descriptor is rewritten below, and nothing waited for those frames (the sync path's
+	// fence wait did)
+	if ( async ) {
+		for ( size_t k = 0; k < recentImageFrees.size(); ) {
+			if ( recentImageFrees[k].second + (uint32_t)FRAMES_IN_FLIGHT + 1u <= frameSubmitSerial ) {
+				recentImageFrees[k] = recentImageFrees.back();
+				recentImageFrees.pop_back();
+			} else {
+				k++;
+			}
+		}
+	}
 	ImageHandle handle = 0;
 	for ( size_t i = 0; i < imageTable.size(); i++ ) {
 		if ( !imageTable[i].live ) {
+			bool recent = false;
+			for ( size_t k = 0; async && k < recentImageFrees.size() && !recent; k++ ) {
+				recent = ( recentImageFrees[k].first == (uint32_t)i );
+			}
+			if ( recent ) {
+				continue;
+			}
 			imageTable[i] = rec;
 			handle = (ImageHandle)( i + 1 );
 			break;
@@ -10897,6 +11064,18 @@ void VulkanBackend::DestroyImage( ImageHandle h ) {
 	// advanced frameIndex, so the retire list would drain on the wrong slot's
 	// fence, before the just-submitted frame that used the view has completed.)
 	ImageRec &rec = imageTable[h - 1];
+	if ( r_vkTextureUploadAsync.GetBool() ) {
+		// r_vkTextureUploadAsync: slot ageing (off, nothing reads the list; a later switch-on finds every old slot aged anyway)
+		for ( size_t k = 0; k < recentImageFrees.size(); ) {
+			if ( recentImageFrees[k].second + (uint32_t)FRAMES_IN_FLIGHT + 1u <= frameSubmitSerial ) {
+				recentImageFrees[k] = recentImageFrees.back();
+				recentImageFrees.pop_back();
+			} else {
+				k++;
+			}
+		}
+		recentImageFrees.push_back( std::make_pair( (uint32_t)( h - 1 ), frameSubmitSerial ) );
+	}
 	// defer only when a command buffer is actually recording (frameOpen && !skipFrame). A skipped
 	// frame never began a cb, and frameIndex will not advance, so deferring to this slot's retire list
 	// would drain on the wrong fence; the waitIdle path below is always safe instead.
@@ -10905,6 +11084,7 @@ void VulkanBackend::DestroyImage( ImageHandle h ) {
 	} else {
 		// DUDE: nothing submitted since the last wait = nothing in flight that could read the
 		// image, so a run of destroys (a reload purging the resident textures) waits once
+		SubmitPreUpload( PRE_UPLOAD_EARLY );	// r_vkTextureUploadAsync: an unsubmitted upload may write this image: submit, then the wait covers it
 		if ( !deviceIdle ) {
 			vkDeviceWaitIdle( device );
 			deviceIdle = true;
