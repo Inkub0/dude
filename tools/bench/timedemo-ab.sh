@@ -19,6 +19,7 @@
 #                tools/bench/frametrace_spikes.py <result dir>. WARMUPS=1 ... spikes 1 is enough
 #   set texupload : r_vkTextureUploadAsync 0 vs 1 in Path Tracing emissive + raster Nightmare, frame trace on
 #   set imgdecode : r_parallelImageLoadLive 0 vs 1 in Path Tracing emissive + raster Nightmare, frame trace on
+#   set tlasgrow : r_rtAsGrowNoDrain 0 vs 1 in Path Tracing emissive + placed lights, frame trace on
 #   set blasasync : r_rtBlasAsync 0 vs 1 in Path Tracing emissive + placed lights, frame trace on (frametrace_spikes.py)
 #   set gatherprof : the ReSTIR DI gather's cost split in emissive mode (r_rtDiGatherProfile bits, the image is wrong):
 #                A = nothing removed, B-I = one piece each. One RELEASE build, 2 rounds
@@ -334,6 +335,20 @@ case "$SET" in
 		DESC[B]="Path Tracing Nightmare, placed lights only";          ARGS[B]="$TR";                               BINV[B]="$RB"
 		DESC[C]="raster Nightmare, Vulkan (control)";                  ARGS[C]="+set dude_rtx 0 +dudePreset 5 $TR"; BINV[C]="$RB"
 		;;
+	tlasgrow)
+		# 2026-12-13: r_rtAsGrowNoDrain (perf/tlas-drain) - an outgrown per-frame TLAS / animated-caster BLAS retired instead of a
+		# queue drain (the 3 slot + drain ~20 ms frame pairs per run left after r_parallelImageLoadLive). Frame trace on: wait.drain
+		# should leave those frames. One release build of bench/tlasgrow-trace; r_rtBlasAsync, r_vkTextureUploadAsync and
+		# r_parallelImageLoadLive on (their defaults) in every variant. Raster has no TLAS: no raster pair.
+		PRESET=5; RTX=2; SEED_EMISSIVE=1
+		RB="$REPO/build-linux-release/dude"
+		TR="+set r_frameTrace 1 +set r_vkGpuTime 4 +set r_rtBlasAsync 1 +set r_vkTextureUploadAsync 1 +set r_parallelImageLoadLive 1"
+		NAMES=( A B C D )
+		DESC[A]="Path Tracing emissive, drain on growth";             ARGS[A]="+set r_rtEmissiveLighting 1 +set r_rtAsGrowNoDrain 0 $TR"; BINV[A]="$RB"
+		DESC[B]="Path Tracing emissive, retire on growth";            ARGS[B]="+set r_rtEmissiveLighting 1 +set r_rtAsGrowNoDrain 1 $TR"; BINV[B]="$RB"
+		DESC[C]="Path Tracing placed lights, drain on growth";        ARGS[C]="+set r_rtAsGrowNoDrain 0 $TR";                             BINV[C]="$RB"
+		DESC[D]="Path Tracing placed lights, retire on growth";       ARGS[D]="+set r_rtAsGrowNoDrain 1 $TR";                             BINV[D]="$RB"
+		;;
 	imgdecode)
 		# 2026-12-13: r_parallelImageLoadLive (perf/parallel-image-decode) - the frame's first-sight textures decoded on worker
 		# threads before its backend binds them, instead of serially at each bind (the ~20 ms ev.image frames left after
@@ -393,7 +408,7 @@ case "$SET" in
 		DESC[I]="no dominant shadow ray at the bounce hit";     ARGS[I]="$EM +set r_rtDiGatherProfile 128";  BINV[I]="$RB"
 		;;
 	*)
-		sed -n '2,49p' "$0"
+		sed -n '2,50p' "$0"
 		exit 1
 		;;
 esac
