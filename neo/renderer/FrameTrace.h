@@ -44,6 +44,7 @@ enum frameTraceSlot_t {
 	// events (count + time spent)
 	FTS_EV_PIPELINE,		// graphics / compute pipelines compiled
 	FTS_EV_IMAGE,			// images loaded (idImage::ActuallyLoadImage)
+	FTS_EV_PRELOAD,			// r_parallelImageLoadLive: the frame's first-sight images decoded on workers + uploaded (count = images)
 	FTS_EV_TARGET,			// render targets / images allocated (vmaCreateImage)
 	FTS_EV_BUFFER,			// buffers allocated (vmaCreateBuffer)
 	FTS_EV_BLAS,			// BLAS builds (CreateBlasFromBuffers), synchronous

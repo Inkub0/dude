@@ -32,7 +32,7 @@ static const char * const s_slotNames[FTS_NUM] = {
 	"fe.findvis", "fe.lights", "fe.models", "fe.rtanim", "fe.rtworld", "fe.rtemissive", "fe.sort", "fe.subviews",
 	"be.scenelights",
 	"wait.fence", "wait.slot", "wait.drain", "wait.sync", "wait.acquire", "wait.present",
-	"ev.pipeline", "ev.image", "ev.target", "ev.buffer", "ev.blas", "ev.emrebuild", "ev.emappend", "ev.lightadd", "ev.entadd"
+	"ev.pipeline", "ev.image", "ev.preload", "ev.target", "ev.buffer", "ev.blas", "ev.emrebuild", "ev.emappend", "ev.lightadd", "ev.entadd"
 };
 
 struct frameTraceCpuRow_t {
