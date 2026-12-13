@@ -73,11 +73,11 @@ idCVar idImageManager::image_preload( "image_preload", "1", CVAR_RENDERER | CVAR
 // thread. On by default — user-verified pixel-identical, ~6x (VK) / ~12x (GL3) on the
 // image phase, and the thread-safety locks are inert outside the load window.
 idCVar r_parallelImageLoad( "r_parallelImageLoad", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE, "parallelize per-image load across worker threads at level load (VK: decode+mipmap; GL3: .dds read+inflate)" );
-idCVar r_parallelImageLoadLive( "r_parallelImageLoadLive", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE,
+idCVar r_parallelImageLoadLive( "r_parallelImageLoadLive", "1", CVAR_RENDERER | CVAR_INTEGER | CVAR_ARCHIVE,
 	"Vulkan: the textures of a material first seen mid-game (an entity or light spawned, a surface coming into view) are "
 	"decoded on worker threads (the level load's parallel decode) just before the frame's backend runs, instead of one "
 	"by one on the main thread - several at once otherwise cost ~2 ms each in a single frame. Images it misses still load "
-	"at their bind, as before. Needs r_parallelImageLoad. 0 = load at once, serially (default)" );
+	"at their bind, as before. Needs r_parallelImageLoad. 1 = on (default), 2 = also print each batch, 0 = load at once, serially", 0, 2 );
 idCVar r_parallelImageLoadThreads( "r_parallelImageLoadThreads", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_ARCHIVE, "worker threads for r_parallelImageLoad (0 = auto = hardware threads)" );
 // DUDE: textures are uploaded uncompressed by default, every title and every preset (user, 2026-11-25);
 // compression is an opt-in for low-VRAM cards and texture packs (Graphics settings, Textures)

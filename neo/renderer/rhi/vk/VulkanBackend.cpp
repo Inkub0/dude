@@ -176,6 +176,10 @@ static idCVar r_vkTextureUploadAsync( "r_vkTextureUploadAsync", "1", CVAR_RENDER
 	"frame that draws it, instead of a synchronous upload the CPU waits for. That wait sits behind every queued frame (~2 frame "
 	"times: the 15-25 ms spikes when a new texture comes into view). Same texture, ready before the first draw that samples it. "
 	"Level loads keep the batched upload. 1 = pre-frame (default), 0 = the old synchronous upload" );
+static idCVar r_rtAsGrowNoDrain( "r_rtAsGrowNoDrain", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL,
+	"Ray tracing: when the per-frame TLAS or the animated-caster BLAS outgrows its buffers (entities spawning mid-game), "
+	"retire the old ones for a few frames instead of draining the GPU queue before freeing them. The drain waits out the "
+	"frame still in flight: ~10 ms on each of two consecutive frames (one per frame slot). 0 = drain (default)" );
 static idCVar r_rtBlasAsync( "r_rtBlasAsync", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL,
 	"Ray tracing: a model that enters the RT scene mid-game (CreateBlasFromBuffers) gets its BLAS built at the head of the next "
 	"frame's command buffer, ahead of the TLAS build that first reads it, instead of draining the GPU queue and building it "
@@ -1130,6 +1134,7 @@ private:
 	void		RecordAnimBlasRefit( AnimBlas &e, const BlasGeometry *geoms, int count, VkCommandBuffer cb );
 	void		RetireAnimBlas( AnimBlas &e );				// move to retiredAnimAs (fence-safe destroy later)
 	void		DrainRetiredAnimAs( bool force );			// destroy retired ASes whose TTL elapsed
+	void		RetireFrameAs( VkAccelerationStructureKHR &as, RtBuf &buf, RtBuf &scratch );	// r_rtAsGrowNoDrain: hand to retiredAnimAs, clear
 	void			UpdateAnimCasters( const AnimCaster *casters, int count ) override;
 	void			RefreshAnimBlas() override;
 	void			AnimBlasStats( int &builds, int &refits, int &retires, int &live ) override;
@@ -6828,6 +6833,24 @@ void VulkanBackend::RetireAnimBlas( AnimBlas &e ) {
 	e.scratch = RtBuf();
 }
 
+// r_rtAsGrowNoDrain: an outgrown per-frame AS and its buffers go to retiredAnimAs (freed after FRAMES_IN_FLIGHT + 1
+// BeginFrames, when every frame that could read them has retired) instead of a queue drain + free; the references are
+// cleared, so the caller's own destroy calls that follow are no-ops
+void VulkanBackend::RetireFrameAs( VkAccelerationStructureKHR &as, RtBuf &buf, RtBuf &scratch ) {
+	if ( as == VK_NULL_HANDLE && buf.buf == VK_NULL_HANDLE && scratch.buf == VK_NULL_HANDLE ) {
+		return;
+	}
+	RetiredAs r;
+	r.as = as;
+	r.buf = buf;
+	r.scratch = scratch;
+	r.ttl = FRAMES_IN_FLIGHT + 1;
+	retiredAnimAs.push_back( r );
+	as = VK_NULL_HANDLE;
+	buf = RtBuf();
+	scratch = RtBuf();
+}
+
 void VulkanBackend::DrainRetiredAnimAs( bool force ) {
 	for ( size_t i = 0; i < retiredAnimAs.size(); ) {
 		if ( force || --retiredAnimAs[i].ttl <= 0 ) {
@@ -7220,7 +7243,14 @@ void VulkanBackend::UpdateDynamicGeometry( const float *worldPositions, int numV
 
 	// (re)create the slot's dyn-BLAS when absent or outgrown (growth queue-idles; rare)
 	if ( rtFrameDynBlas[slot] == VK_NULL_HANDLE || nv > rtFrameDynVertCap[slot] || nt > rtFrameDynTriCap[slot] ) {
-		vkQueueWaitIdle( gfxQueue );
+		if ( r_rtAsGrowNoDrain.GetBool() ) {
+			// the slot's fence is waited, but a still-running previous frame may trace a pinned TLAS (r_rtTlasDirty) that
+			// instances this BLAS: retire, don't free (DrainRetiredAnimAs frees it once every frame that could read it is done)
+			RetireFrameAs( rtFrameDynBlas[slot], rtFrameDynBlasBuf[slot], rtFrameDynScratch[slot] );
+			RetireFrameAs( rtFrameDynBlas[slot], rtFrameDynVb[slot], rtFrameDynIb[slot] );	// (the AS is already NULL: buffers only)
+		} else {
+			vkQueueWaitIdle( gfxQueue );
+		}
 		if ( rtFrameDynBlas[slot] != VK_NULL_HANDLE ) {
 			pfnDestroyAs( device, rtFrameDynBlas[slot], NULL );
 			rtFrameDynBlas[slot] = VK_NULL_HANDLE;
@@ -7407,13 +7437,21 @@ void VulkanBackend::UpdateTlas( const RtInstance *instances, int count ) {
 	// (re)create the slot's resources when it has none or the (static+animated) count outgrew them.
 	// Growth stalls the queue - rare (entity counts are near-constant within a map).
 	if ( rtFrameTlas[slot] == VK_NULL_HANDLE || nCap > rtFrameCapacity[slot] ) {
-		vkQueueWaitIdle( gfxQueue );
+		if ( !r_rtAsGrowNoDrain.GetBool() ) {
+			vkQueueWaitIdle( gfxQueue );
+		}
 		// if this slot's TLAS is the one the current frame points at, forget that address now: any
 		// CreateRtBuffer/pfnCreateAs below can fail and return early, and GetTlasAddress must not keep
 		// handing out the address of the TLAS we are about to destroy.
 		if ( rtFrameTlas[slot] != VK_NULL_HANDLE && rtCurrentAddr == rtFrameAddr[slot] ) {
 			rtCurrentAddr = 0;
 			rtCurrentGeoAddr = 0;
+		}
+		if ( r_rtAsGrowNoDrain.GetBool() ) {
+			// r_rtAsGrowNoDrain: the slot's fence is waited (every fence when this TLAS is the pinned one, above), so
+			// no frame in flight reads it - retired all the same, freed FRAMES_IN_FLIGHT + 1 frames from now
+			RetireFrameAs( rtFrameTlas[slot], rtFrameTlasBuf[slot], rtFrameScratch[slot] );
+			RetireFrameAs( rtFrameTlas[slot], rtFrameInstBuf[slot], rtFrameScratch[slot] );	// (AS + scratch already moved)
 		}
 		if ( rtFrameTlas[slot] != VK_NULL_HANDLE ) {
 			pfnDestroyAs( device, rtFrameTlas[slot], NULL );
