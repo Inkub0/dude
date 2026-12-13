@@ -398,6 +398,9 @@ idCVar r_hdrAdaptWhitePoint( "r_hdrAdaptWhitePoint", "0", CVAR_RENDERER | CVAR_A
 // can see whether it is pinned or actually tracking the scene. Needs r_hdrEyeAdaptation.
 idCVar r_hdrEyeAdaptDebug( "r_hdrEyeAdaptDebug", "0", CVAR_RENDERER | CVAR_BOOL, "debug: show the adapted exposure as a flat grayscale (needs r_hdrEyeAdaptation)" );
 idCVar r_fsr( "r_fsr", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "AMD FSR2 temporal anti-aliasing (Native-AA; docs/fsr-temporal-pipeline.md R1; Vulkan only). Forces the RGBA16F scene buffer on (FSR2's HDR input), auto-enables motion vectors + sub-pixel jitter, resolves the scene before the HUD, and replaces FXAA/SMAA with FSR2's RCAS. Off = the frame is unchanged" );
+// DUDE DLSS (docs/dlss.md): NVIDIA DLSS resolves the primary view instead of FSR2 when the driver's NGX
+// runtime and the player's libnvidia-ngx-dlss.so.* are present; otherwise r_fsr decides as before.
+idCVar r_dlss( "r_dlss", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "NVIDIA DLSS temporal anti-aliasing (DLAA; Vulkan on NVIDIA RTX, needs libnvidia-ngx-dlss.so.* next to the executable; falls back to r_fsr when unavailable; docs/dlss.md)" );
 idCVar r_fsrSharpness( "r_fsrSharpness", "0.8", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "FSR2 RCAS sharpening amount (needs r_fsr): 0 = off, 1 = maximum", 0.0f, 1.0f );
 // DUDE FSR2 sub-native upscaling (docs/fsr-temporal-pipeline.md): the primary world view renders
 // at this fraction of the display size and FSR2 upscales it. Every screen-space and ray-traced

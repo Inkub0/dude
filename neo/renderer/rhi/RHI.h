@@ -643,6 +643,8 @@ public:
 	// buffer after closing any open render pass; returns true when it ran and the output (outputRT,
 	// or sceneRT at Native-AA) holds the resolved image. GL3 returns false (frame unchanged).
 	virtual bool	RunTemporalUpscale( const TemporalUpscaleArgs &args ) { return false; }
+	// DLSS Super Resolution can run on this device (NGX up + the player's model library found); cached per device
+	virtual bool	DlssAvailable() { return false; }
 
 	// H4 RTAO (docs/rtx-rtao.md): denoise the noisy AO rays via NRD (see RtaoDenoiseArgs);
 	// the result is sampled through GetRtaoOutputImage (0 until the first successful run)

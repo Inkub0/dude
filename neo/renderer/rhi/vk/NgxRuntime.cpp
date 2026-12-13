@@ -101,6 +101,7 @@ bool NgxRuntime::LoadCore() {
 	NGX_RESOLVE( pDestroyParameters,		"NVSDK_NGX_VULKAN_DestroyParameters" );
 	NGX_RESOLVE( pCreateFeature1,			"NVSDK_NGX_VULKAN_CreateFeature1" );
 	NGX_RESOLVE( pReleaseFeature,			"NVSDK_NGX_VULKAN_ReleaseFeature" );
+	NGX_RESOLVE( pEvaluateFeature,			"NVSDK_NGX_VULKAN_EvaluateFeature" );
 #undef NGX_RESOLVE
 	core = lib;
 	return true;
@@ -160,8 +161,13 @@ NgxRuntime::Shutdown
 ====================
 */
 void NgxRuntime::Shutdown( VkDevice device ) {
+	if ( evalParams != NULL && pDestroyParameters != NULL ) {
+		pDestroyParameters( evalParams );
+	}
+	evalParams = NULL;
 	if ( initialized && pShutdown1 != NULL ) {
-		pShutdown1( device );
+		int out = 0;
+		pShutdown1( device, &out );
 	}
 	initialized = false;
 	initTried = false;
@@ -275,4 +281,46 @@ void NgxRuntime::Release( FeatureHandle *h ) {
 	if ( h != NULL && pReleaseFeature != NULL ) {
 		pReleaseFeature( h );
 	}
+}
+
+/*
+====================
+NgxRuntime::EvaluateSuperResolution
+====================
+*/
+Result NgxRuntime::EvaluateSuperResolution( VkCommandBuffer cmd, FeatureHandle *h, const SrEvaluate &e ) {
+	if ( !initialized || h == NULL ) {
+		return 0;
+	}
+	if ( evalParams == NULL && ( Failed( pAllocateParameters( &evalParams ) ) || evalParams == NULL ) ) {
+		evalParams = NULL;
+		return 0;
+	}
+	ParameterMap *p = evalParams;
+	p->Set( "Color", (void *)e.color );
+	p->Set( "Output", (void *)e.output );
+	p->Set( "Depth", (void *)e.depth );
+	p->Set( "MotionVectors", (void *)e.motionVectors );
+	p->Set( "ExposureTexture", (void *)NULL );					// auto-exposure (set at creation)
+	p->Set( "DLSS.Input.Bias.Current.Color.Mask", (void *)NULL );
+	p->Set( "Jitter.Offset.X", e.jitterX );
+	p->Set( "Jitter.Offset.Y", e.jitterY );
+	p->Set( "MV.Scale.X", e.mvScaleX );
+	p->Set( "MV.Scale.Y", e.mvScaleY );
+	p->Set( "Reset", e.reset ? 1 : 0 );
+	p->Set( "Sharpness", 0.0f );
+	p->Set( "FrameTimeDeltaInMsec", e.frameTimeMs );
+	p->Set( "DLSS.Render.Subrect.Dimensions.Width", e.renderW );
+	p->Set( "DLSS.Render.Subrect.Dimensions.Height", e.renderH );
+	p->Set( "DLSS.Input.Color.Subrect.Base.X", 0u );
+	p->Set( "DLSS.Input.Color.Subrect.Base.Y", 0u );
+	p->Set( "DLSS.Input.Depth.Subrect.Base.X", 0u );
+	p->Set( "DLSS.Input.Depth.Subrect.Base.Y", 0u );
+	p->Set( "DLSS.Input.MV.SubrectBase.X", 0u );
+	p->Set( "DLSS.Input.MV.Subrect.Base.Y", 0u );
+	p->Set( "DLSS.Output.Subrect.Base.X", 0u );
+	p->Set( "DLSS.Output.Subrect.Base.Y", 0u );
+	p->Set( "DLSS.Pre.Exposure", 1.0f );
+	p->Set( "DLSS.Exposure.Scale", 1.0f );
+	return pEvaluateFeature( cmd, h, p, NULL );
 }

@@ -988,6 +988,7 @@ extern idCVar r_rhiAA;					// post-resolve antialiasing (0 = off, 1 = FXAA)
 extern idCVar r_hdr;					// HDR float scene buffer (removes banding); opengl3/Vulkan only
 extern idCVar r_fsr;					// AMD FSR2 temporal AA, Native-AA mode (Vulkan only, R1/C2)
 extern idCVar r_fsrSharpness;			// FSR2 RCAS sharpening amount (0 = off)
+extern idCVar r_dlss;					// NVIDIA DLSS temporal AA (DLAA), Vulkan + NGX only; falls back to r_fsr (docs/dlss.md)
 extern idCVar r_fsrReactive;			// FSR2 auto-reactive mask: deghost additive/translucent content (R1/D)
 extern idCVar r_fsrReactiveScale;		// FSR2 auto-reactive mask strength
 extern idCVar r_fxaaStrength;			// FXAA subpixel smoothing amount (0 = edge-only .. 1)

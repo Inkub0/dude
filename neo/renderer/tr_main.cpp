@@ -4073,10 +4073,18 @@ static const int R_JITTER_PHASE = 8;
 ===============
 R_TemporalUpscaler
 
-The temporal upscaler that resolves the primary view (docs/dlss.md D1): FSR2 when r_fsr is on.
+The temporal upscaler that resolves the primary view (docs/dlss.md): DLSS when r_dlss is on and the
+Vulkan backend can run it, else FSR2 when r_fsr is on. The availability answer is cached per device,
+so a missing NVIDIA library falls back to FSR2 (or nothing) without a per-frame cost.
 ===============
 */
 temporalUpscaler_t R_TemporalUpscaler( void ) {
+	if ( r_dlss.GetBool() && rhi::GetActiveBackendType() == rhi::BT_VULKAN ) {
+		rhi::RHI *r = rhi::GetRHI();
+		if ( r != NULL && r->DlssAvailable() ) {
+			return TU_DLSS;
+		}
+	}
 	return r_fsr.GetBool() ? TU_FSR2 : TU_NONE;
 }
 
@@ -4099,7 +4107,8 @@ float R_FsrRenderScale( void ) {
 	if ( latchedFrame != tr.frameCount ) {
 		latchedFrame = tr.frameCount;
 		latched = 1.0f;
-		if ( R_TemporalUpscaler() != TU_NONE && rhi::GetActiveBackendType() == rhi::BT_VULKAN
+		// DLSS renders at native size (DLAA) until its quality modes land (docs/dlss.md D3)
+		if ( R_TemporalUpscaler() == TU_FSR2 && rhi::GetActiveBackendType() == rhi::BT_VULKAN
 		     && !tr.takingEnvProbe && !tr.takingScreenshot ) {
 			const float s = idMath::ClampFloat( 0.5f, 1.0f, r_fsrScale.GetFloat() );
 			if ( s < 0.999f ) {

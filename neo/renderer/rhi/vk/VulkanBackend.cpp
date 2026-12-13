@@ -372,6 +372,8 @@ public:
 	virtual void	DispatchSync( const ComputeArgs &args );
 	virtual bool	RunTemporalUpscale( const TemporalUpscaleArgs &args );
 	bool			RunFsr2( const TemporalUpscaleArgs &args );	// RunTemporalUpscale's TU_FSR2 path
+	bool			RunDlss( const TemporalUpscaleArgs &args );	// RunTemporalUpscale's TU_DLSS path (docs/dlss.md)
+	virtual bool	DlssAvailable();
 	virtual void	Fsr2CaptureOpaque( RenderTargetHandle sceneRT );
 	virtual ImageHandle	CreateCaptureImage( int w, int h, bool depth, bool hdrFloat );
 	virtual void	CopyFramebufferToImage( ImageHandle dst, int dstX, int dstY,
@@ -765,6 +767,14 @@ private:
 	// DLSS (docs/dlss.md): the NVIDIA driver's NGX runtime, opened at run time. Its device extensions are enabled only
 	// on an NVIDIA GPU whose driver ships NGX and offers all of them (inert otherwise); NGX itself starts on first use.
 	NgxRuntime					ngx;
+	int							dlssAvail = -1;				// DlssAvailable: -1 not asked yet on this device, 0 no, 1 yes
+	dudeNgx::FeatureHandle *	dlssFeature = NULL;
+	uint32_t					dlssRW = 0, dlssRH = 0, dlssDW = 0, dlssDH = 0;
+	VkImage						dlssOut = VK_NULL_HANDLE;		// display-size RGBA16F storage image DLSS writes, copied out like fsr2Out
+	VmaAllocation				dlssOutAlloc = NULL;
+	VkImageView					dlssOutView = VK_NULL_HANDLE;
+	bool						dlssOutWritten = false;		// false until the first copy-out (layout UNDEFINED)
+	bool						dlssFirstEval = true;		// force reset on a new feature's first evaluate
 	PFN_vkCmdSetCheckpointNV			pfnCmdSetCheckpointNV = NULL;
 	// VK_KHR_pipeline_executable_properties (r_vkPipelineStats, docs/rtx-irradiance-cache.md G0): the driver's
 	// per-stage pipeline statistics - register count, spills, binary size - the register-headroom readout the RT
@@ -1582,13 +1592,18 @@ private:
 		VkImageView velView;
 		uint32_t dw, dh;
 	};
+	bool						UpscaleResolveInputs( const TemporalUpscaleArgs &args, fsr2Inputs_t &in );	// FSR2 + DLSS
 	bool						Fsr2ResolveInputs( const TemporalUpscaleArgs &args, fsr2Inputs_t &in );
 	bool						Fsr2EnsureDepthView( const RenderTarget *scene );
-	void						Fsr2PreBarriers( VkCommandBuffer cb, const RenderTarget *scene, VkImageMemoryBarrier pre[2] );
+	void						UpscalePreBarriers( VkCommandBuffer cb, const RenderTarget *scene, VkImage outImage, bool outWritten, VkImageMemoryBarrier pre[2] );
 	void						Fsr2GenerateReactive( VkCommandBuffer cb, const TemporalUpscaleArgs &args, FfxFsr2DispatchDescription &dd, uint32_t w, uint32_t h );
 	void						Fsr2DispatchParms( const TemporalUpscaleArgs &args, FfxFsr2DispatchDescription &dd, uint32_t w, uint32_t h ) const;
 	void						Fsr2DispatchFailed( VkCommandBuffer cb, const VkImageMemoryBarrier &depthPre, FfxErrorCode err );
-	void						Fsr2CopyOut( VkCommandBuffer cb, const RenderTarget *scene, const RenderTarget *out, uint32_t dw, uint32_t dh );
+	void						UpscaleCopyOut( VkCommandBuffer cb, const RenderTarget *scene, const RenderTarget *out, uint32_t dw, uint32_t dh, VkImage src, bool &srcWritten );
+	void						UpscaleDepthBack( VkCommandBuffer cb, const VkImageMemoryBarrier &depthPre );
+	// RunDlss: the Super Resolution feature + its display-size storage output, (re)made on a size change
+	bool						DlssEnsureFeature( VkCommandBuffer cb, uint32_t rw, uint32_t rh, uint32_t dw, uint32_t dh );
+	void						DlssDestroy( bool deviceIdle );
 	// GetPipeline
 	static uint32_t				PipelineStages( const ShaderRec &sh, bool tessellate, VkPipelineShaderStageCreateInfo stages[4] );
 	static void					PipelineVertexInput( const PipelineDesc &desc, VkVertexInputBindingDescription &binding, VkVertexInputAttributeDescription attrs[6], VkPipelineVertexInputStateCreateInfo &vin );
@@ -3185,6 +3200,7 @@ void VulkanBackend::Shutdown() {
 
 	// FSR2 (R1/C2): the context owns device pipelines/images; free while the device lives
 	Fsr2DestroyContext( true );
+	DlssDestroy( true );		// DLSS: the feature + output image, before NGX shuts down below
 
 	// NRD (H2b): denoiser pipelines/pools must die before VMA/device too
 	NrdDestroy( true );
@@ -3224,6 +3240,7 @@ void VulkanBackend::Shutdown() {
 		diskPipelineCache = VK_NULL_HANDLE;
 	}
 	if ( device )  { ngx.Shutdown( device ); }		// DLSS: NGX lets go of the device before it dies (the core stays loaded)
+	dlssAvail = -1;
 	if ( vma )     { vmaDestroyAllocator( vma ); vma = NULL; }
 	if ( device )  { vkDestroyDevice( device, NULL ); device = VK_NULL_HANDLE; }
 	if ( messenger ) {
@@ -3441,7 +3458,7 @@ uint64_t VulkanBackend::ComputeGfxCfgSignature() const {
 	auto mixI = [&]( const idCVar &c ) { mix( (uint32_t)c.GetInteger() ); };
 	auto mixF = [&]( const idCVar &c ) { mix( (uint32_t)( c.GetFloat() * 1000.0f + 0.5f ) ); };
 	// pipeline / pass toggles (each resizes or (de)allocates its targets)
-	mixB( r_hdr ); mixB( r_fsr ); mixB( r_ssao ); mixB( r_ssr ); mixB( r_shadowMapping );
+	mixB( r_hdr ); mixB( r_fsr ); mixB( r_dlss ); mixB( r_ssao ); mixB( r_ssr ); mixB( r_shadowMapping );
 	mixB( r_volumetrics ); mixB( r_motionVectors ); mixB( r_gpuSkinning );
 	mixB( r_motionBlur );		// forces the velocity prepass + allocates the motion blur targets (its sliders resize nothing)
 	mixB( r_postVhs );			// allocates the display-size target the resolve writes for the VHS pass (its sliders resize nothing)
@@ -3507,6 +3524,9 @@ void VulkanBackend::BeginFrameIdleRebuild() {
 	}
 	if ( fsrSizeChanged ) {
 		Fsr2DestroyContext( true );		// FSR size changed: clean teardown so the mid-frame rebuild + its internal wait-idle are skipped
+	}
+	if ( dlssFeature != NULL && ( fsrSizeChanged || ( cfgChanged && !r_dlss.GetBool() ) ) ) {
+		DlssDestroy( true );			// DLSS: same idle point (its history is size-keyed; r_dlss off frees its VRAM)
 	}
 	fsrAppliedW = fsrW;
 	fsrAppliedH = fsrH;
@@ -10125,7 +10145,7 @@ void VulkanBackend::Fsr2CaptureOpaque( RenderTargetHandle sceneRT ) {
 }
 
 // the scene, velocity and output targets of this dispatch (+ the FSR2 context at their sizes); false = nothing to do
-bool VulkanBackend::Fsr2ResolveInputs( const TemporalUpscaleArgs &args, fsr2Inputs_t &in ) {
+bool VulkanBackend::UpscaleResolveInputs( const TemporalUpscaleArgs &args, fsr2Inputs_t &in ) {
 	RenderTarget *scene = LookupTarget( args.sceneRT );
 	// velocity source: the standalone 3-MRT target's attachment 2, or the merged prepass's
 	// velocity attachment when the merge carried it this view (same RG16F contract; the
@@ -10162,11 +10182,12 @@ bool VulkanBackend::Fsr2ResolveInputs( const TemporalUpscaleArgs &args, fsr2Inpu
 	}
 	const uint32_t dw = out ? (uint32_t)out->w : (uint32_t)scene->w;
 	const uint32_t dh = out ? (uint32_t)out->h : (uint32_t)scene->h;
-	if ( !Fsr2EnsureContext( scene->w, scene->h, (int)dw, (int)dh ) ) {
-		return false;
-	}
 	in.scene = scene;	in.out = out;	in.velImage = velImage;	in.velView = velView;	in.dw = dw;	in.dh = dh;
 	return true;
+}
+
+bool VulkanBackend::Fsr2ResolveInputs( const TemporalUpscaleArgs &args, fsr2Inputs_t &in ) {
+	return UpscaleResolveInputs( args, in ) && Fsr2EnsureContext( in.scene->w, in.scene->h, (int)in.dw, (int)in.dh );
 }
 
 // the depth-only-aspect sampled view of the scene target's depth-stencil image
@@ -10196,7 +10217,7 @@ bool VulkanBackend::Fsr2EnsureDepthView( const RenderTarget *scene ) {
 }
 
 // the pre-dispatch layouts: depth to sampled, the output to GENERAL (pre[0] is the depth barrier the failure path reuses)
-void VulkanBackend::Fsr2PreBarriers( VkCommandBuffer cb, const RenderTarget *scene, VkImageMemoryBarrier pre[2] ) {
+void VulkanBackend::UpscalePreBarriers( VkCommandBuffer cb, const RenderTarget *scene, VkImage outImage, bool outWritten, VkImageMemoryBarrier pre[2] ) {
 	// Pre-dispatch layouts. Color + velocity attachments already rest in
 	// SHADER_READ_ONLY between passes (their render passes' finalLayout), which is
 	// exactly FFX_RESOURCE_STATE_COMPUTE_READ's layout — declared as such below, so
@@ -10216,11 +10237,11 @@ void VulkanBackend::Fsr2PreBarriers( VkCommandBuffer cb, const RenderTarget *sce
 	pre[0].subresourceRange.levelCount = 1;
 	pre[0].subresourceRange.layerCount = 1;
 	pre[1] = pre[0];
-	pre[1].srcAccessMask = fsr2OutWritten ? VK_ACCESS_TRANSFER_READ_BIT : 0;
+	pre[1].srcAccessMask = outWritten ? VK_ACCESS_TRANSFER_READ_BIT : 0;
 	pre[1].dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-	pre[1].oldLayout = fsr2OutWritten ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED;
+	pre[1].oldLayout = outWritten ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED;
 	pre[1].newLayout = VK_IMAGE_LAYOUT_GENERAL;
-	pre[1].image = fsr2Out;
+	pre[1].image = outImage;
 	pre[1].subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
 	vkCmdPipelineBarrier( cb,
 		VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
@@ -10317,15 +10338,7 @@ void VulkanBackend::Fsr2DispatchParms( const TemporalUpscaleArgs &args, FfxFsr2D
 
 // a failed dispatch: depth back to attachment layout, the written-flags cleared
 void VulkanBackend::Fsr2DispatchFailed( VkCommandBuffer cb, const VkImageMemoryBarrier &depthPre, FfxErrorCode err ) {
-	// restore depth for the rest of the frame even on failure
-	VkImageMemoryBarrier depthBack = depthPre;
-	depthBack.srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
-	depthBack.dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-	depthBack.oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-	depthBack.newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-	vkCmdPipelineBarrier( cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-		VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
-		0, 0, NULL, 0, NULL, 1, &depthBack );
+	UpscaleDepthBack( cb, depthPre );
 	common->Warning( "FSR2: dispatch failed (code %d)", (int)err );
 	// fsr2Out is in GENERAL (its pre-barrier ran) and the reactive mask's layout is now
 	// indeterminate; both are fully overwritten each frame, so clear the written-flags and let next
@@ -10334,8 +10347,20 @@ void VulkanBackend::Fsr2DispatchFailed( VkCommandBuffer cb, const VkImageMemoryB
 	fsr2ReactiveWritten = false;
 }
 
+// a failed upscale: depth back to attachment layout for the rest of the frame
+void VulkanBackend::UpscaleDepthBack( VkCommandBuffer cb, const VkImageMemoryBarrier &depthPre ) {
+	VkImageMemoryBarrier depthBack = depthPre;
+	depthBack.srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
+	depthBack.dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+	depthBack.oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+	depthBack.newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+	vkCmdPipelineBarrier( cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+		VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+		0, 0, NULL, 0, NULL, 1, &depthBack );
+}
+
 // the resolved image into the composite (sub-native) or back over the scene (Native-AA), depth back to attachment layout
-void VulkanBackend::Fsr2CopyOut( VkCommandBuffer cb, const RenderTarget *scene, const RenderTarget *out, uint32_t dw, uint32_t dh ) {
+void VulkanBackend::UpscaleCopyOut( VkCommandBuffer cb, const RenderTarget *scene, const RenderTarget *out, uint32_t dw, uint32_t dh, VkImage src, bool &srcWritten ) {
 	// Copy the resolved image into the display-size composite (sub-native), or back over the
 	// scene color (Native-AA: same size/format), and return depth to attachment layout. FSR2
 	// leaves the output in GENERAL (UNORDERED_ACCESS was its last use) and the sampled inputs
@@ -10350,7 +10375,7 @@ void VulkanBackend::Fsr2CopyOut( VkCommandBuffer cb, const RenderTarget *scene, 
 	toCopy[0].newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
 	toCopy[0].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
 	toCopy[0].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-	toCopy[0].image = fsr2Out;
+	toCopy[0].image = src;
 	toCopy[0].subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
 	toCopy[0].subresourceRange.levelCount = 1;
 	toCopy[0].subresourceRange.layerCount = 1;
@@ -10368,9 +10393,9 @@ void VulkanBackend::Fsr2CopyOut( VkCommandBuffer cb, const RenderTarget *scene, 
 	region.srcSubresource.layerCount = 1;
 	region.dstSubresource = region.srcSubresource;
 	region.extent = { dw, dh, 1 };
-	vkCmdCopyImage( cb, fsr2Out, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+	vkCmdCopyImage( cb, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
 		dstImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region );
-	fsr2OutWritten = true;		// next frame's pre-barrier: TRANSFER_SRC -> GENERAL
+	srcWritten = true;		// next frame's pre-barrier: TRANSFER_SRC -> GENERAL
 	// NOTE: do NOT mark out->everWritten here. It looks right (the copy defines the composite, so
 	// the next BeginPass could LOAD instead of clear and avoid a one-frame black flash when the
 	// composite is first created), but under a portal-sky map two full-screen views run through this
@@ -10418,6 +10443,9 @@ bool VulkanBackend::RunTemporalUpscale( const TemporalUpscaleArgs &args ) {
 	if ( args.upscaler == TU_FSR2 ) {
 		return RunFsr2( args );
 	}
+	if ( args.upscaler == TU_DLSS ) {
+		return RunDlss( args );
+	}
 	return false;
 }
 
@@ -10462,7 +10490,7 @@ bool VulkanBackend::RunFsr2( const TemporalUpscaleArgs &args ) {
 	const uint32_t w = (uint32_t)scene->w, h = (uint32_t)scene->h;
 
 	VkImageMemoryBarrier pre[2];
-	Fsr2PreBarriers( cb, scene, pre );
+	UpscalePreBarriers( cb, scene, fsr2Out, fsr2OutWritten, pre );
 
 	FfxFsr2DispatchDescription dd = {};
 	dd.commandList = ffxGetCommandListVK( cb );
@@ -10488,8 +10516,210 @@ bool VulkanBackend::RunFsr2( const TemporalUpscaleArgs &args ) {
 		return false;
 	}
 
-	Fsr2CopyOut( cb, scene, out, dw, dh );
+	UpscaleCopyOut( cb, scene, out, dw, dh, fsr2Out, fsr2OutWritten );
 
+	return true;
+}
+
+/*
+====================
+VulkanBackend::DlssAvailable / DlssEnsureFeature / DlssDestroy / RunDlss
+
+DLSS Super Resolution (docs/dlss.md D2): the same render-size inputs as RunFsr2 - the
+HDR scene color, the depth-only view of its depth, the RG16F velocity - resolved by the
+driver's NGX runtime into a display-size storage image that is then copied out exactly
+like FSR2's (UpscaleCopyOut). D2 runs at native size (DLAA). The feature holds DLSS's
+history and is recreated only when the render or display size changes.
+====================
+*/
+bool VulkanBackend::DlssAvailable() {
+	if ( dlssAvail < 0 ) {
+		if ( device == VK_NULL_HANDLE || physical == VK_NULL_HANDLE ) {
+			return false;		// asked before the device exists: answer again later
+		}
+		dlssAvail = 0;
+		if ( !haveSeparateDepthStencilLayouts ) {
+			common->Printf( "DLSS: unavailable (the device lacks separateDepthStencilLayouts) - r_dlss falls back to r_fsr\n" );
+		} else if ( ngx.Init( instance, physical, device ) ) {
+			int initResult = 0;
+			if ( ngx.SuperResolutionAvailable( &initResult ) ) {
+				dlssAvail = 1;
+				common->Printf( "DLSS: Super Resolution ready\n" );
+			} else {
+				common->Printf( "DLSS: Super Resolution unavailable (init result 0x%08x) - place libnvidia-ngx-dlss.so.<version> next to the dude executable; r_dlss falls back to r_fsr\n", (unsigned)initResult );
+			}
+		} else {
+			common->Printf( "DLSS: r_dlss falls back to r_fsr\n" );
+		}
+	}
+	return dlssAvail == 1;
+}
+
+bool VulkanBackend::DlssEnsureFeature( VkCommandBuffer cb, uint32_t rw, uint32_t rh, uint32_t dw, uint32_t dh ) {
+	if ( dlssFeature != NULL && dlssRW == rw && dlssRH == rh && dlssDW == dw && dlssDH == dh ) {
+		return true;
+	}
+	DlssDestroy( false );		// size changed (or first use)
+
+	const int flags = dudeNgx::FLAG_HDR_INPUT | dudeNgx::FLAG_LOW_RES_MOTION_VECTORS | dudeNgx::FLAG_AUTO_EXPOSURE;
+	dudeNgx::Result r = 0;
+	dlssFeature = ngx.CreateSuperResolution( device, cb, rw, rh, dw, dh, dudeNgx::QUALITY_DLAA, dudeNgx::SR_PRESET_DEFAULT, flags, &r );
+	if ( dlssFeature == NULL ) {
+		// no retry every frame: the selector falls back to r_fsr from the next frame
+		common->Warning( "DLSS: creating Super Resolution %ux%u -> %ux%u failed (0x%08x) - r_dlss falls back to r_fsr", rw, rh, dw, dh, (unsigned)r );
+		dlssAvail = 0;
+		return false;
+	}
+
+	// display-size output the driver writes (storage) + its copy source role, like fsr2Out
+	VkImageCreateInfo ici = {};
+	ici.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+	ici.imageType = VK_IMAGE_TYPE_2D;
+	ici.format = VK_FORMAT_R16G16B16A16_SFLOAT;
+	ici.extent = { dw, dh, 1 };
+	ici.mipLevels = 1;
+	ici.arrayLayers = 1;
+	ici.samples = VK_SAMPLE_COUNT_1_BIT;
+	ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+	ici.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+	ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+	VmaAllocationCreateInfo aci = {};
+	aci.usage = VMA_MEMORY_USAGE_AUTO;
+	if ( !vkCheck( vmaCreateImage( vma, &ici, &aci, &dlssOut, &dlssOutAlloc, NULL ), "vmaCreateImage(DLSS output)" ) ) {
+		DlssDestroy( false );
+		return false;
+	}
+	VkImageViewCreateInfo vwi = {};
+	vwi.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+	vwi.image = dlssOut;
+	vwi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+	vwi.format = VK_FORMAT_R16G16B16A16_SFLOAT;
+	vwi.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+	vwi.subresourceRange.levelCount = 1;
+	vwi.subresourceRange.layerCount = 1;
+	if ( !vkCheck( vkCreateImageView( device, &vwi, NULL, &dlssOutView ), "vkCreateImageView(DLSS output)" ) ) {
+		DlssDestroy( false );
+		return false;
+	}
+	dlssRW = rw;	dlssRH = rh;	dlssDW = dw;	dlssDH = dh;
+	dlssOutWritten = false;
+	dlssFirstEval = true;
+	return true;
+}
+
+void VulkanBackend::DlssDestroy( bool deviceIdle ) {
+	if ( dlssFeature != NULL ) {
+		if ( !deviceIdle && device != VK_NULL_HANDLE ) {
+			vkDeviceWaitIdle( device );		// the feature's history / pipelines may still be in use by in-flight frames
+		}
+		ngx.Release( dlssFeature );
+		dlssFeature = NULL;
+	}
+	// mid-frame (a size change inside RunDlss): retire on the slot fence like fsr2Out; between frames destroy now
+	if ( frameOpen && !skipFrame ) {
+		if ( dlssOut || dlssOutView ) { retiredImages[frameIndex].push_back( { dlssOut, dlssOutAlloc, dlssOutView } ); }
+		dlssOutView = VK_NULL_HANDLE; dlssOut = VK_NULL_HANDLE; dlssOutAlloc = NULL;
+	} else {
+		if ( dlssOutView != VK_NULL_HANDLE ) { vkDestroyImageView( device, dlssOutView, NULL ); dlssOutView = VK_NULL_HANDLE; }
+		if ( dlssOut != VK_NULL_HANDLE )     { vmaDestroyImage( vma, dlssOut, dlssOutAlloc ); dlssOut = VK_NULL_HANDLE; dlssOutAlloc = NULL; }
+	}
+	dlssRW = dlssRH = dlssDW = dlssDH = 0;
+	dlssOutWritten = false;
+	dlssFirstEval = true;
+}
+
+static dudeNgx::Resource DlssImage( VkImageView view, VkImage image, VkImageAspectFlags aspect, VkFormat format, uint32_t w, uint32_t h, bool readWrite ) {
+	dudeNgx::Resource res;
+	memset( &res, 0, sizeof( res ) );
+	res.type = 0;		// image view
+	res.r.image.view = view;
+	res.r.image.image = image;
+	res.r.image.range.aspectMask = aspect;
+	res.r.image.range.levelCount = 1;
+	res.r.image.range.layerCount = 1;
+	res.r.image.format = format;
+	res.r.image.width = w;
+	res.r.image.height = h;
+	res.readWrite = readWrite;
+	return res;
+}
+
+bool VulkanBackend::RunDlss( const TemporalUpscaleArgs &args ) {
+	if ( device == VK_NULL_HANDLE || !frameOpen || skipFrame || dlssAvail != 1 ) {
+		return false;
+	}
+	fsr2Inputs_t in;
+	if ( !UpscaleResolveInputs( args, in ) ) {
+		return false;
+	}
+	RenderTarget *scene = in.scene;
+	if ( !Fsr2EnsureDepthView( scene ) ) {		// the shared depth-only sampled view
+		return false;
+	}
+
+	VkCommandBuffer cb = frames[frameIndex].cb;
+	// NGX records compute; close any open render pass (resumed on the next Draw, as for FSR2)
+	if ( insideScenePass ) {
+		vkCmdEndRenderPass( cb );
+		insideScenePass = false;
+	}
+	if ( insideTargetPass ) {
+		return false;
+	}
+
+	const uint32_t w = (uint32_t)scene->w, h = (uint32_t)scene->h;
+	if ( !DlssEnsureFeature( cb, w, h, in.dw, in.dh ) ) {
+		return false;
+	}
+
+	VkImageMemoryBarrier pre[2];
+	UpscalePreBarriers( cb, scene, dlssOut, dlssOutWritten, pre );
+
+	dudeNgx::Resource color = DlssImage( scene->colorSampleView[0] != VK_NULL_HANDLE ? scene->colorSampleView[0] : scene->colorView[0],
+		scene->colorImage[0], VK_IMAGE_ASPECT_COLOR_BIT, scene->colorFormat[0], w, h, false );
+	dudeNgx::Resource depth = DlssImage( fsr2DepthView, scene->dsImage, VK_IMAGE_ASPECT_DEPTH_BIT, sceneDepthFormat, w, h, false );
+	dudeNgx::Resource mv = DlssImage( in.velView, in.velImage, VK_IMAGE_ASPECT_COLOR_BIT, VK_FORMAT_R16G16_SFLOAT, w, h, false );
+	dudeNgx::Resource output = DlssImage( dlssOutView, dlssOut, VK_IMAGE_ASPECT_COLOR_BIT, VK_FORMAT_R16G16B16A16_SFLOAT, in.dw, in.dh, true );
+
+	// The motion vectors and jitter use FSR2's derivation (Fsr2DispatchParms): DLSS takes the same
+	// (prev - curr) motion in top-left +Y-down pixels and the same content jitter displacement in
+	// render pixels (user-verified 2026-12-13: no boil on a static scene, no smear on a fast pan).
+	dudeNgx::SrEvaluate e;
+	memset( &e, 0, sizeof( e ) );
+	e.color = &color;
+	e.depth = &depth;
+	e.motionVectors = &mv;
+	e.output = &output;
+	e.jitterX = -args.jitterX;
+	e.jitterY = args.jitterY;
+	e.mvScaleX = -(float)w;
+	e.mvScaleY = (float)h;
+	e.renderW = w;
+	e.renderH = h;
+	e.frameTimeMs = args.frameTimeMs;
+	e.reset = args.reset || dlssFirstEval;
+
+	const dudeNgx::Result r = ngx.EvaluateSuperResolution( cb, dlssFeature, e );
+	dlssFirstEval = false;
+
+	// NGX bound its own pipelines / descriptors / push constants in this command buffer: forget
+	// every binding the draw path caches so the resumed scene pass rebinds from scratch
+	boundPipeline = VK_NULL_HANDLE;
+	boundTexKey = TexSetKey{};
+	boundTexSet = VK_NULL_HANDLE;
+	boundIb = VK_NULL_HANDLE;
+	bindlessBoundThisCb = false;
+	dynStateDirty = true;
+
+	if ( dudeNgx::Failed( r ) || r == 0 ) {
+		UpscaleDepthBack( cb, pre[0] );
+		dlssOutWritten = false;		// the output sits in GENERAL now; next pre-barrier starts from UNDEFINED
+		common->Warning( "DLSS: evaluate failed (0x%08x) - r_dlss falls back to r_fsr", (unsigned)r );
+		dlssAvail = 0;
+		return false;
+	}
+
+	UpscaleCopyOut( cb, scene, in.out, in.dw, in.dh, dlssOut, dlssOutWritten );
 	return true;
 }
 

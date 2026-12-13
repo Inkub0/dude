@@ -124,6 +124,37 @@ struct ParameterMap {
 
 struct FeatureHandle;					// opaque, owned by the driver
 
+// a Vulkan image handed to an evaluate: the driver reads the view, image, range, format and size
+struct ImageView {
+	VkImageView				view;
+	VkImage					image;
+	VkImageSubresourceRange	range;
+	VkFormat				format;
+	unsigned int			width;
+	unsigned int			height;
+};
+struct Resource {
+	union {
+		ImageView			image;
+		struct { VkBuffer buffer; unsigned int sizeInBytes; } buffer;	// unused by DUDE; sizes the union
+	} r;
+	int						type;		// 0 = image view
+	bool					readWrite;	// true for the storage image the driver writes
+};
+
+// one Super Resolution evaluate (render-size inputs, display-size output)
+struct SrEvaluate {
+	Resource *	color;			// pre-tonemap HDR scene, render size
+	Resource *	depth;			// depth-only view, render size
+	Resource *	motionVectors;	// render size
+	Resource *	output;			// display size, storage
+	float		jitterX, jitterY;	// pixels, the driver's convention
+	float		mvScaleX, mvScaleY;	// engine velocity -> the driver's pixel motion
+	unsigned	renderW, renderH;
+	float		frameTimeMs;
+	bool		reset;
+};
+
 }	// namespace dudeNgx
 
 /*
@@ -167,6 +198,8 @@ public:
 	dudeNgx::FeatureHandle *CreateSuperResolution( VkDevice device, VkCommandBuffer cmd, unsigned renderW, unsigned renderH,
 						unsigned outW, unsigned outH, dudeNgx::QualityMode mode, dudeNgx::SrPreset preset, int flags, dudeNgx::Result *result );
 	void			Release( dudeNgx::FeatureHandle *h );
+	// record one Super Resolution evaluate into cmd (outside a render pass; inputs in SHADER_READ_ONLY, output in GENERAL)
+	dudeNgx::Result	EvaluateSuperResolution( VkCommandBuffer cmd, dudeNgx::FeatureHandle *h, const dudeNgx::SrEvaluate &e );
 
 private:
 	void *			core;
@@ -174,16 +207,20 @@ private:
 	bool			initialized;
 	bool			initTried;
 	VkDevice		initDevice;
+	dudeNgx::ParameterMap *evalParams;		// reused by every evaluate (allocated on first use, freed at Shutdown)
 
 	// driver entry points (resolved by name from the core)
 	dudeNgx::Result	( *pInitProjectId )( const char *projectId, int engineType, const char *engineVersion, const wchar_t *dataPath,
 						VkInstance instance, VkPhysicalDevice physical, VkDevice device, int interfaceVersion, const dudeNgx::ParameterMap *params );
-	dudeNgx::Result	( *pShutdown1 )( VkDevice device );
+	// the driver's export takes an out-pointer the public SDK wrapper hides: it stores an int through it (0 after a
+	// clean shutdown). Calling it with the device alone made it write through a stale register and corrupt the heap
+	dudeNgx::Result	( *pShutdown1 )( VkDevice device, int *out );
 	dudeNgx::Result	( *pGetCapabilityParameters )( dudeNgx::ParameterMap **out );
 	dudeNgx::Result	( *pAllocateParameters )( dudeNgx::ParameterMap **out );
 	dudeNgx::Result	( *pDestroyParameters )( dudeNgx::ParameterMap *p );
 	dudeNgx::Result	( *pCreateFeature1 )( VkDevice device, VkCommandBuffer cmd, int feature, dudeNgx::ParameterMap *params, dudeNgx::FeatureHandle **out );
 	dudeNgx::Result	( *pReleaseFeature )( dudeNgx::FeatureHandle *h );
+	dudeNgx::Result	( *pEvaluateFeature )( VkCommandBuffer cmd, const dudeNgx::FeatureHandle *h, const dudeNgx::ParameterMap *params, void *progressCallback );
 };
 
 #endif /* !__NGX_RUNTIME_H__ */

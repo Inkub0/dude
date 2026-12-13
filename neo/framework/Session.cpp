@@ -1324,7 +1324,7 @@ idStr idSessionLocal::TimeDemoReport( const char *demoName, float demoSeconds ) 
 		renderSystem->IsFullScreen() ? "fullscreen" : "windowed", vsync ? "ON (caps the result)" : "off", maxFps,
 		maxFps ? " (caps the result)" : "" );
 	static const char * const featureCvars[] = {
-		"r_multiSamples", "r_rhiAA", "r_fsr", "r_hdr", "r_pbr", "r_ssao", "r_ssr", "r_shadowMapping", "r_volumetrics",
+		"r_multiSamples", "r_rhiAA", "r_fsr", "r_dlss", "r_hdr", "r_pbr", "r_ssao", "r_ssr", "r_shadowMapping", "r_volumetrics",
 		"r_parallax", "r_tessellation", "r_gpuSkinning", "r_occlusionMaps", "r_skinShading", "r_dof", "r_useSoftParticles",
 		"r_rtWorld", "r_rtAllLights", "r_rtSunShadows", "r_rtShadowBlur", "r_rtao", "r_rtgi", "r_rtReflections",
 		"r_rtPerforatedShadows", "r_rtOpacityMicromaps"

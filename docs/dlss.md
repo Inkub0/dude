@@ -1,7 +1,7 @@
 # DLSS Super Resolution through the driver's NGX runtime
 
-Status: **D0 (b8c2c403) and D1 built + user-verified** (branch `feat/dlss-sr`, 2026-12-13: `r_dlssTest 1` PASS on the RTX 3080 Ti at
-2560x1440, K / M / L features created and released). Vulkan only, Linux
+Status: **D0 (b8c2c403) and D1 (571ef915) built + user-verified; D2 user-verified (DLAA, 1.29 ms at 2560x1440)** (branch `feat/dlss-sr`,
+2026-12-13: `r_dlssTest 1` PASS on the RTX 3080 Ti at 2560x1440, K / M / L features created and released). Vulkan only, Linux
 first. Opt-in like everything else: with DLSS off the frame is unchanged.
 
 ## The rule: no NVIDIA code in DUDE
@@ -49,8 +49,14 @@ A standalone probe (never the game; `~/dude-ngx/probe/`) gave:
 - **Presets:** features were created for K (DLAA, Performance), M (Performance), L (Ultra Performance) and the
   library default (Quality). M and L are the "DLSS 4.5" models. NVIDIA advises RTX 20/30 to stay on K for cost
   (M 2.04 ms vs K 1.02 ms at 1440p on a 3080 Ti, SDK table).
-- **Exit crash:** the probe segfaults at process exit after NGX shutdown and device destroy (not under gdb), an
-  exit-time race with NGX's worker threads. DUDE never unloads the core; watch the quit path.
+- **Shutdown takes an out-pointer:** the driver's `NVSDK_NGX_VULKAN_Shutdown1` is `(VkDevice, int *out)`. The SDK's
+  public wrapper takes only the device. The core stores an int through the second argument (0 after a clean
+  shutdown).
+  - Called with the device alone, it wrote through whatever the register held. The probe segfaulted inside the
+    shutdown, and DUDE corrupted VMA's heap, so `vmaDestroyAllocator` crashed in `vkFreeMemory` at quit (D2 test,
+    2026-12-13).
+  - With a real `int *` both exit cleanly.
+  - Every other entry point DUDE calls reads only the arguments it is given (checked in the disassembly).
 
 ## Increments
 
@@ -73,10 +79,31 @@ A standalone probe (never the game; `~/dude-ngx/probe/`) gave:
     for FSR2 (`dlss` for DLSS).
   - Not yet touched: the settings / System menu AA rows, the presets, and `ComputeGfxCfgSignature` (still mixes
     `r_fsr`); those join in D2 / D4.
-- **D2 - DLAA dispatch:**
-  - Evaluate next to `RunFsr2`, at native render size.
-  - Re-derive the jitter and motion-vector signs for NGX (static-scene boil + pan-smear tests).
-  - Mark the backend's cached pipeline / descriptor state dirty after the evaluate (NGX binds its own).
+- **D2 - DLAA dispatch (built, user-verified 2026-12-13):**
+  - `r_dlss` (archived, default 0). `R_TemporalUpscaler()` returns `TU_DLSS` when it is on and the Vulkan backend
+    answers `DlssAvailable()`; otherwise `r_fsr` decides as before. The answer is cached per device: the first ask
+    starts NGX and checks for the player's library, printing one line either way. A failed feature creation or
+    evaluate sets it to "no", so the next frame falls back to FSR2 (or no temporal AA).
+  - DLSS renders at native size (DLAA, the library's default preset): `R_FsrRenderScale` only scales for FSR2.
+  - `RunDlss` (VulkanBackend.cpp) takes the same inputs as `RunFsr2`. The shared parts are now helpers both use:
+    - `UpscaleResolveInputs`: the scene, velocity and output targets.
+    - `UpscalePreBarriers` and `UpscaleCopyOut`: the output image is a parameter.
+    - `UpscaleDepthBack`: the depth restore on failure.
+    - The depth-only view is FSR2's.
+  - The feature is created with HDR input, render-size motion vectors and auto-exposure; depth is not inverted. It
+    is recreated on a size change (with a device wait before the release), freed at the frame-boundary idle point
+    when the FSR size changes or `r_dlss` turns off, and released at shutdown before NGX.
+  - The driver writes a display-size RGBA16F storage image, copied out exactly like FSR2's output.
+  - After the evaluate, the backend forgets its cached graphics bindings (pipeline, texture set, bindless set,
+    index buffer, viewport / scissor), because NGX recorded its own work into the frame's command buffer.
+  - Signs are FSR2's: motion-vector scale {-renderW, +renderH}, jitter {-jx, +jy}. The user saw no boiling on a
+    static scene and no smearing on a fast pan. The bring-up flip cvar is removed.
+  - Cost: `dlss` 1.29 ms at 2560x1440 DLAA, RTX 3080 Ti (`r_vkGpuTime 2`, the library's default preset).
+  - The first in-game test exposed the quit crash described under "What the probe established" (`Shutdown1`
+    takes an out-pointer); fixed in this increment.
+  - `r_dlss` joins `ComputeGfxCfgSignature` and the benchmark report's feature list.
+  - Off = unchanged: with `r_dlss 0` the selector never calls the backend. The FSR2 path records the same commands
+    through the shared helpers.
 - **D3 - sub-native + presets:**
   - The render size comes from the recommended-size query.
   - `r_dlssPreset` auto: K on Turing/Ampere, M / L on Ada and newer.
