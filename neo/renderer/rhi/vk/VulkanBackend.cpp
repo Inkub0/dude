@@ -171,11 +171,11 @@ static idCVar r_vkIndirectTest( "r_vkIndirectTest", "0", CVAR_RENDERER | CVAR_BO
 static idCVar r_vkBdaTest( "r_vkBdaTest", "0", CVAR_RENDERER | CVAR_BOOL,
 	"Vulkan backend: run the buffer-device-address self-test (a compute kernel sums a storage buffer read through its raw GPU pointer, not a bound buffer) and print PASS/FAIL. Set to 1 to trigger. Validates the Phase-3.2b BDA primitive (docs/gpu-offload-plan.md)" );
 
-static idCVar r_vkTextureUploadAsync( "r_vkTextureUploadAsync", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL,
+static idCVar r_vkTextureUploadAsync( "r_vkTextureUploadAsync", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL,
 	"Vulkan: a texture loaded mid-game (first sight) is copied on a small per-frame command buffer submitted just ahead of the "
 	"frame that draws it, instead of a synchronous upload the CPU waits for. That wait sits behind every queued frame (~2 frame "
 	"times: the 15-25 ms spikes when a new texture comes into view). Same texture, ready before the first draw that samples it. "
-	"Level loads keep the batched upload. 0 = synchronous (default)" );
+	"Level loads keep the batched upload. 1 = pre-frame (default), 0 = the old synchronous upload" );
 static idCVar r_rtBlasAsync( "r_rtBlasAsync", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL,
 	"Ray tracing: a model that enters the RT scene mid-game (CreateBlasFromBuffers) gets its BLAS built at the head of the next "
 	"frame's command buffer, ahead of the TLAS build that first reads it, instead of draining the GPU queue and building it "

@@ -2826,6 +2826,7 @@ PurgeImage
 ===============
 */
 void idImage::PurgeImage() {
+	r_imagePurgeGen++;		// DUDE: R_PreloadFrameImages re-checks every material (an image of one may be gone)
 	if ( texnum != TEXTURE_NOT_LOADED ) {
 		// DUDE Phase 4: after a GL→Vulkan backend switch there is no GL and
 		// qgl is NULL — the old context died with the switch, taking its

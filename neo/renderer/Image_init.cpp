@@ -72,6 +72,11 @@ idCVar idImageManager::image_preload( "image_preload", "1", CVAR_RENDERER | CVAR
 // thread. On by default — user-verified pixel-identical, ~6x (VK) / ~12x (GL3) on the
 // image phase, and the thread-safety locks are inert outside the load window.
 idCVar r_parallelImageLoad( "r_parallelImageLoad", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE, "parallelize per-image load across worker threads at level load (VK: decode+mipmap; GL3: .dds read+inflate)" );
+idCVar r_parallelImageLoadLive( "r_parallelImageLoadLive", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE,
+	"Vulkan: before a frame's backend runs, decode the 2D images it is about to bind for the first time on worker threads "
+	"(the level load's parallel decode), instead of one by one on the main thread as each is bound. Several new textures "
+	"coming into view at once otherwise cost ~2 ms each in a single frame. Images it misses still load at the bind, as "
+	"before. Needs r_parallelImageLoad. 0 = load at the bind (default)" );
 idCVar r_parallelImageLoadThreads( "r_parallelImageLoadThreads", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_ARCHIVE, "worker threads for r_parallelImageLoad (0 = auto = hardware threads)" );
 // DUDE: textures are uploaded uncompressed by default, every title and every preset (user, 2026-11-25);
 // compression is an opt-in for low-VRAM cards and texture packs (Graphics settings, Textures)
@@ -1201,7 +1206,8 @@ The thread-safe heap / filesystem window spans the whole run (the main thread's 
 it too; both gates are plain recursive mutexes). The workers' prints are flushed once at the end.
 ===============
 */
-static int R_ParallelLoadImages( idImage **list, int count, const char *workerWarning, bool pacifier, parallelLoadStats_t &stats ) {
+static int R_ParallelLoadImages( idImage **list, int count, const char *workerWarning, bool pacifier, parallelLoadStats_t &stats,
+		bool uploadBatch = true ) {
 	static const int MAX_PENDING = 64;	// decoded images awaiting upload, workers' in-flight ones included (> the 32-thread cap)
 	static const int BATCH = 64;		// uploads per RHI submit (what one chunk was)
 
@@ -1262,8 +1268,8 @@ static int R_ParallelLoadImages( idImage **list, int count, const char *workerWa
 			stats.decodeMsec += Sys_Milliseconds() - t0;
 
 			t0 = Sys_Milliseconds();
-			if ( r && inBatch == 0 ) {
-				r->BeginTextureUploadBatch();
+			if ( r && uploadBatch && inBatch == 0 ) {
+				r->BeginTextureUploadBatch();		// (mid-game: no batch - its submit waits behind the frames in flight)
 			}
 			const idImage::parallelLoad_t *pd = list[idx]->parallelData;
 			if ( pd ) {
@@ -1284,7 +1290,7 @@ static int R_ParallelLoadImages( idImage **list, int count, const char *workerWa
 				pending--;
 			}
 			cvSlot.notify_one();
-			if ( r && ( inBatch == BATCH || uploaded == count ) ) {
+			if ( r && uploadBatch && ( inBatch == BATCH || uploaded == count ) ) {
 				r->EndTextureUploadBatch();
 				inBatch = 0;
 			}
@@ -1304,6 +1310,117 @@ static int R_ParallelLoadImages( idImage **list, int count, const char *workerWa
 	R_HeightFieldCacheFlush();		// the height fields the workers solved, kept for the next load
 	R_ImageWorkerTimersGet( stats.workerSource, stats.workerGenerators, stats.workerStats, stats.workerMips, stats.workerEncode );
 	return stats.threads;
+}
+
+/*
+===============
+R_PreloadFrameImages
+
+DUDE (r_parallelImageLoadLive): the frame's first-sight images, decoded in parallel before its backend binds them.
+Under Vulkan idImage::Bind loads an unloaded image on demand, one by one on the main thread (decode + mips, ~2 ms
+for a 1K texture): a frame that brings 10 new textures into view stalls ~20 ms. R_IssueRenderCommands calls this
+first: it walks the command chain's views (their draw surfaces' materials, their lights' shaders + falloffs and
+lit surfaces), collects every 2D image the level load would decode on a worker (same filter) that is not resident,
+and runs R_ParallelLoadImages over them - without the upload batch, whose submit + wait would queue behind the frames in
+flight (the uploads take the normal per-image path: r_vkTextureUploadAsync's pre-frame cb when on). An image it
+misses still loads at its bind, as before; one image alone is left to the bind too.
+
+A material whose images were all resident is stamped with the purge generation (r_imagePurgeGen, bumped by
+idImage::PurgeImage) in a side array by decl index, so a steady frame costs one array read per draw surface - and
+idMaterial's layout (the frozen game ABI) is untouched.
+===============
+*/
+unsigned int r_imagePurgeGen = 1;
+static std::vector<unsigned int> s_materialResidentGen;		// by material decl index: r_imagePurgeGen when last seen all-resident
+
+static void R_PreloadWant( idImage *image, std::vector<idImage *> &want ) {
+	if ( image == NULL || image->texnum != idImage::TEXTURE_NOT_LOADED || image->rhiHandle != 0 || image->partialImage
+			|| image->isPartialImage || image->cubeFiles != CF_2D || image->IsPermanentGenerator() ) {
+		return;		// resident, or not a level-load worker image (cube maps, partial images, permanent generators)
+	}
+	if ( std::find( want.begin(), want.end(), image ) == want.end() ) {
+		want.push_back( image );
+	}
+}
+
+static void R_PreloadMaterial( const idMaterial *mat, std::vector<idImage *> &want ) {
+	if ( mat == NULL ) {
+		return;
+	}
+	const int index = mat->Index();
+	if ( index < 0 ) {
+		return;
+	}
+	if ( (size_t)index < s_materialResidentGen.size() && s_materialResidentGen[index] == r_imagePurgeGen ) {
+		return;
+	}
+	const size_t before = want.size();
+	for ( int i = 0; i < mat->GetNumStages(); i++ ) {
+		const shaderStage_t *stage = mat->GetStage( i );
+		if ( stage->newStage ) {
+			for ( int j = 0; j < stage->newStage->numFragmentProgramImages; j++ ) {
+				R_PreloadWant( stage->newStage->fragmentProgramImages[j], want );
+			}
+		} else {
+			R_PreloadWant( stage->texture.image, want );
+		}
+		const shaderStageExtra_t &extra = mat->GetStageExtra( stage );
+		R_PreloadWant( extra.parallaxImage, want );
+		R_PreloadWant( extra.tessHeightImage, want );
+	}
+	if ( r_pbr.GetBool() && r_pbrTextureMaps.GetBool() ) {
+		int layout = 0;
+		R_PreloadWant( R_PbrTextureMap( mat, layout ), want );	// the <diffuse>_orm / _rmao sidecar (cached per material)
+	}
+	if ( want.size() == before ) {
+		// nothing to load: until an image is purged, skip this material
+		if ( (size_t)index >= s_materialResidentGen.size() ) {
+			s_materialResidentGen.resize( index + 1, 0 );
+		}
+		s_materialResidentGen[index] = r_imagePurgeGen;
+	}
+}
+
+void R_PreloadFrameImages( const emptyCommand_t *cmds ) {
+	if ( !r_parallelImageLoadLive.GetBool() || !r_parallelImageLoad.GetBool() || !glConfig.isInitialized
+			|| rhi::GetActiveBackendType() != rhi::BT_VULKAN ) {
+		return;
+	}
+	static std::vector<idImage *> want;
+	want.clear();
+	for ( const emptyCommand_t *cmd = cmds; cmd != NULL; cmd = (const emptyCommand_t *)cmd->next ) {
+		if ( cmd->commandId != RC_DRAW_VIEW ) {
+			continue;
+		}
+		const viewDef_t *viewDef = ( (const drawSurfsCommand_t *)cmd )->viewDef;
+		if ( viewDef == NULL ) {
+			continue;
+		}
+		for ( int i = 0; i < viewDef->numDrawSurfs; i++ ) {
+			R_PreloadMaterial( viewDef->drawSurfs[i]->material, want );
+		}
+		for ( const viewLight_t *vLight = viewDef->viewLights; vLight != NULL; vLight = vLight->next ) {
+			R_PreloadMaterial( vLight->lightShader, want );
+			R_PreloadWant( vLight->falloffImage, want );
+			// the lit surfaces (a translucent one may be on a light's chain only); mostly materials seen above
+			const drawSurf_t *chains[3] = { vLight->localInteractions, vLight->globalInteractions, vLight->translucentInteractions };
+			for ( int c = 0; c < 3; c++ ) {
+				for ( const drawSurf_t *surf = chains[c]; surf != NULL; surf = surf->nextOnLight ) {
+					R_PreloadMaterial( surf->material, want );
+				}
+			}
+		}
+	}
+	if ( want.size() < 2 ) {
+		return;		// none, or one: the bind loads it as before
+	}
+	parallelLoadStats_t stats = {};
+	R_ParallelLoadImages( want.data(), (int)want.size(),
+		"r_parallelImageLoadLive: a worker hit an error during decode (see above); affected images use the default texture",
+		false, stats, /*uploadBatch*/ false );
+	if ( r_parallelImageLoadLive.GetInteger() > 1 ) {
+		common->Printf( "r_parallelImageLoadLive: %d images on %d threads\n", (int)want.size(), stats.threads );
+	}
 }
 
 /*

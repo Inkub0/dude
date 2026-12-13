@@ -173,6 +173,7 @@ static void R_IssueRenderCommands( void ) {
 	// r_skipRender is usually more usefull, because it will still
 	// draw 2D graphics
 	if ( !r_skipBackEnd.GetBool() ) {
+		R_PreloadFrameImages( frameData->cmdHead );	// DUDE r_parallelImageLoadLive: first-sight images decoded in parallel
 		RB_ExecuteBackEndCommands( frameData->cmdHead );
 	}
 
