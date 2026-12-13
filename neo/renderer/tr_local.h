@@ -1276,6 +1276,7 @@ extern idCVar r_volResScale;
 extern idCVar r_volMaxDist;
 extern idCVar r_volExtinction;
 extern idCVar r_volPointLightScale;
+extern idCVar r_volEmitterSamples;			// emissive mode: equi-angular samples per emitter row in the volumetric march (vol_march.frag; 0 = off)
 extern idCVar r_volEmissiveScale;			// emissive mode: the emitters' share of the volumetric haze (vol_scatter.glsl)
 extern idCVar r_volFlashlightScale;
 extern idCVar r_volLargeLightRadius;

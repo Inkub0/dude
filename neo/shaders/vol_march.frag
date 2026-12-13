@@ -14,6 +14,8 @@
 //   u_diffuseModifier   = (point-light scale, first-person weapon light scale, point-light shadows enable,
 //                          point-light scale inside stock fog volumes)
 //   u_screenCorrection = 1 / target size; u_depthTexRecip = target px -> depth-texture tc
+//   u_specularModifier.x = emissive mode: equi-angular samples per emitter row (r_volEmitterSamples; 0 = the emitters
+//                          ride the march steps like every other light)
 #extension GL_EXT_ray_query : require
 #extension GL_EXT_buffer_reference_uvec2 : require
 
@@ -60,6 +62,8 @@ void main() {
 	vec4  candSph[ DUDE_VOL_MAX_LIGHTS ];
 	vec2  lit;																// [near, far] of the ray the candidate lights cover
 	uint  nCand = dudeVolCullRay( lights, nLights, lightMode, eyeW, viewDir, dist, cand, candSph, lit );
+	uint  nLightCand = nCand;												// candidates [0, nLightCand) are lights, the rest emitter rows
+	vec2  litLights  = lit;
 	// emissive mode: the strongest emitter rows join the free slots (they replace point lights: only with r_volLights 2)
 	uint  nEmHaze = uint( u_rtParms.z );
 	if ( nEmHaze > 0u && lightMode >= 2u ) {
@@ -90,24 +94,94 @@ void main() {
 	if ( ( fh & 4u ) != 0u ) { jc.y = -jc.y; }
 	float jitter = fract( 52.9829189 * fract( dot( jc, vec2( 0.06711056, 0.00583715 ) ) ) );
 
+	// Emissive mode, r_volEmitterSamples > 0: the emitter rows leave the march and get their own samples below, so the
+	// march covers only the lights' stretch (with no light candidate it does not run). 0 = one march for everything.
+	int   emSamples = ( nCand > nLightCand ) ? int( u_specularModifier.x + 0.5 ) : 0;
+	uint  nMarch    = ( emSamples > 0 ) ? nLightCand : nCand;
+	vec2  litM      = ( emSamples > 0 ) ? litLights : lit;
+	int   mSteps    = ( nMarch > 0u && litM.y > litM.x ) ? steps : 0;
+
 	// quadratic step distribution over the LIT stretch: denser toward the eye, where a shaft's edge subtends more pixels
 	vec3  rgb = vec3( 0.0 );
 	float T   = 1.0;
 	float inv = 1.0 / float( steps );
-	for ( int i = 0; i < steps; i++ ) {
+	for ( int i = 0; i < mSteps; i++ ) {
 		float b0 = float( i ) * inv;
 		float b1 = b0 + inv;
 		float a  = b0 + jitter * inv;
-		float span = lit.y - lit.x;
+		float span = litM.y - litM.x;
 		float dt = span * ( b1 * b1 - b0 * b0 );
-		vec3  p  = eyeW + viewDir * ( lit.x + span * a * a );
+		vec3  p  = eyeW + viewDir * ( litM.x + span * a * a );
 		float pointScale = u_diffuseModifier.x;
 		if ( nFogCand > 0u ) {
 			pointScale = mix( pointScale, max( pointScale, u_diffuseModifier.w ), dudeVolFogFactor( lights, fogIdx, fogSph, nFogCand, p ) );
 		}
-		rgb += dudeVolInScatter( lights, cand, candSph, nCand, tlasAddr, shadows, u_diffuseModifier.z > 0.5, p, viewDir, g, pointScale, u_diffuseModifier.y, u_rtParms.w ) * ( T * sigmaS * dt );
+		rgb += dudeVolInScatter( lights, cand, candSph, nMarch, tlasAddr, shadows, u_diffuseModifier.z > 0.5, p, viewDir, g, pointScale, u_diffuseModifier.y, u_rtParms.w ) * ( T * sigmaS * dt );
 		T   *= exp( -sigmaT * dt );
 	}
-	T *= exp( -sigmaT * ( dist - ( lit.y - lit.x ) ) );					// extinction over the unlit remainder of the ray
+	T *= exp( -sigmaT * ( dist - max( litM.y - litM.x, 0.0 ) * float( mSteps > 0 ) ) );	// extinction over the unlit remainder of the ray
+
+	// EQUI-ANGULAR emitter sampling (Kulla & Fajardo 2012, "Importance Sampling Techniques for Path Tracing in
+	// Participating Media"). An emitter row's haze falls off as 1/d^2 from its centroid, floored only at its small bound
+	// radius: along a ray passing close to a strong lamp the integrand is a narrow, tall spike. The march's few steps
+	// (bunched toward the eye, jittered per pixel and per frame) land on that spike in some pixels and frames and miss it
+	// in others - the boiling / frying halo around strong emitters. Sampling the ANGLE subtended at the centroid
+	// uniformly instead puts the samples where the spike is, and its pdf ~ 1 / (D^2 + x^2) cancels the 1/d^2 exactly,
+	// leaving only the slow terms to vary: same expected value, a fraction of the variance. The Cauchy width D is floored
+	// at the bound radius, as the shading floors d^2. Each row is sampled over its own chord of the ray (its cull sphere),
+	// stratified by the same per-pixel jitter as the march.
+	// The PHASE is folded in too: at angle th the point->centroid direction has cos = -sin( th ) to the view ray, so the
+	// HG lobe is a known function of th - ~12x brighter before the closest approach than after it at g 0.4, a step the
+	// few strata straddle. An 8-bin piecewise-constant table of it over [thA, thB] (ALU only, no rays) shapes the angle
+	// pdf. Offline (numpy, 3x3-blurred IGN): raw per-pixel noise next to a strong emitter 1.75 -> 0.10 of the mean.
+	if ( emSamples > 0 ) {
+		bool  pointShadows = u_diffuseModifier.z > 0.5;
+		float invN = 1.0 / float( emSamples );
+		for ( uint k = nLightCand; k < nCand; k++ ) {
+			uint  li = cand[ k ];
+			vec4  cs = candSph[ k ];
+			vec3  oc = cs.xyz - eyeW;
+			float tc = dot( oc, viewDir );									// closest approach to the centroid along the ray
+			float D2 = max( dot( oc, oc ) - tc * tc, 0.0 );
+			float hc2 = cs.w * cs.w - D2;
+			if ( hc2 <= 0.0 ) { continue; }
+			float hc = sqrt( hc2 );
+			float ta = clamp( tc - hc, 0.0, dist );
+			float tb = clamp( tc + hc, 0.0, dist );
+			if ( tb - ta < 1e-3 ) { continue; }
+			float br = max( cs.w - lights.l[ li ].radius, 0.0 );
+			float D  = max( sqrt( D2 ), max( br, 1.0 ) );
+			float thA = atan( ta - tc, D );
+			float thB = atan( tb - tc, D );
+			float dTh = thB - thA;
+			if ( !( dTh > 1e-6 ) ) { continue; }
+			uint  fl = lights.l[ li ].flags;
+			const int EQ_BINS = 8;
+			float binW = dTh * ( 1.0 / float( EQ_BINS ) );
+			float cdf[ EQ_BINS + 1 ];
+			cdf[ 0 ] = 0.0;
+			for ( int b = 0; b < EQ_BINS; b++ ) {
+				cdf[ b + 1 ] = cdf[ b ] + dudeVolPhase( -sin( thA + ( float( b ) + 0.5 ) * binW ), g );
+			}
+			float total = cdf[ EQ_BINS ];
+			for ( int i = 0; i < emSamples; i++ ) {
+				float u  = ( float( i ) + jitter ) * invN * total;
+				int   b  = 0;
+				while ( b < EQ_BINS - 1 && cdf[ b + 1 ] <= u ) { b++; }
+				float wb = cdf[ b + 1 ] - cdf[ b ];
+				float x  = D * tan( thA + ( float( b ) + clamp( ( u - cdf[ b ] ) / wb, 0.0, 1.0 ) ) * binW );
+				float t  = clamp( tc + x, ta, tb );
+				vec3  p  = eyeW + viewDir * t;
+				float pointScale = u_diffuseModifier.x;
+				if ( nFogCand > 0u ) {
+					pointScale = mix( pointScale, max( pointScale, u_diffuseModifier.w ), dudeVolFogFactor( lights, fogIdx, fogSph, nFogCand, p ) );
+				}
+				// weight = 1 / ( pdf( t ) * N ): pdf( t ) = pdf( th ) * D / ( D^2 + x^2 ), pdf( th ) = ( wb / total ) / binW
+				float w = ( D * D + x * x ) / D * ( binW * total / wb ) * invN;
+				rgb += dudeVolEmitterScatter( lights, li, fl, tlasAddr, shadows, pointShadows, p, viewDir, g, pointScale, u_rtParms.w )
+				       * ( exp( -sigmaT * t ) * sigmaS * w );
+			}
+		}
+	}
 	fragColor = vec4( rgb * u_localParam0.w, T );
 }

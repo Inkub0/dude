@@ -232,6 +232,27 @@ candidate list once per view ray (bounding sphere vs the ray segment + the light
 `dudeVolInScatter` iterates only that list; rays with no candidate return immediately. For Route B the
 same function takes a per-froxel-cluster list — which is what a froxel pipeline wants anyway.
 
+**Boiling haze around strong emitters, Emissive Mode (2026-12-13) → equi-angular emitter sampling,
+`r_volEmitterSamples` (default 0 = off, bit-identical).** In Emissive Mode (`r_volLights 2`) the strongest
+emitter rows join the candidate list and are shaded as a small light at their centroid, `1/d²` floored only
+at their bound radius. Along a view ray that passes close to a bright fixture that integrand is a narrow, tall
+spike, and the march's 6 quadratic steps (bunched toward the eye, spread over the union of every candidate's
+stretch) hit it in some pixels/frames and miss it in others — the air around the lamp fries. The textbook
+cure (Kulla & Fajardo 2012) is to sample the *angle* the emitter subtends along the ray uniformly:
+`t = tc + D·tan θ`, whose pdf `D / (Δθ (D² + x²))` cancels the `1/d²`. On top, the HG phase is a known
+function of that angle (`cos = −sin θ` between point→centroid and the view ray) — ~12× brighter before the
+closest approach than after it at g 0.4 — so an 8-bin piecewise-constant table of it shapes the angle pdf
+(ALU only). With N > 0 the emitter rows leave the march (which then spans only the lights' own stretch) and
+each gets N stratified samples over its own cull-sphere chord, sharing the march's per-pixel jitter and the
+fog boost; the shading is the same function (`dudeVolEmitterScatter`, factored out of `dudeVolInScatter`).
+Offline (numpy, the real emitter falloff + fade + phase, a spot light widening the march stretch to
+[0, 1200], 3×3-blurred IGN): raw per-pixel noise of a ray grazing the emitter (D = 2–16 units) 1.05–1.75 →
+0.07–0.11 of the mean; after the blur 0.02–0.21 → ~0.01; rays passing 60–120 units away stay ~0.01 either
+way. Unbiased (mean within 0.01 % of the reference). Cost: N visibility rays per emitter in reach instead of
+up to `r_volSteps` (6), so N = 4 should be no dearer. One difference: emitter samples take the physical
+transmittance from the eye `exp(−σt·t)`; the march weights from the start of its lit stretch — only visible
+with `r_volExtinction` > 0 (default 0).
+
 **Route-B readiness contract.** `rt_light_eval.glsl` and `vol_scatter.glsl` are **stage-agnostic**: no
 `gl_FragCoord`, samplers, uniforms or derivatives — every input is a function argument. A froxel inject
 kernel includes both unchanged and calls `dudeVolInScatter( lights, clusterList, count, tlas, shadows,
@@ -316,5 +337,5 @@ point for Route A); it just needs the light buffer as a UBO/SSBO instead of a de
 
 `r_volumetrics` (master) · `r_volIntensity` · `r_volDensity` · `r_volAnisotropy` (HG g) · `r_volLights`
 (1 spots, 2 all) · `r_volSteps` · `r_volResScale` (Quarter/Half) · `r_volMaxDist` · `r_volExtinction` ·
-`r_volFogBoost` · `r_volFlashlightScale` · `r_volTemporalFeedback` · debug: `r_volDebug` (raw march /
+`r_volFogBoost` · `r_volFlashlightScale` · `r_volEmitterSamples` (Emissive Mode, 0 off) · `r_volTemporalFeedback` · debug: `r_volDebug` (raw march /
 transmittance / per-pixel ray count).

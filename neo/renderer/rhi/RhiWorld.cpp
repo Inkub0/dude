@@ -9387,6 +9387,8 @@ void RB_RHI_VolumetricLighting( rhi::RHI *r, const viewDef_t *viewDef ) {
 		const int   VOL_EM_MAX = 32;
 		mp.rtParms[2] = ( r_rtEmissiveLighting.GetBool() && emHaze > 0.0f ) ? (float)Min( s_sceneEmitterCount, VOL_EM_MAX ) : 0.0f;
 		mp.rtParms[3] = emHaze;
+		// equi-angular samples per emitter row (vol_march.frag; 0 = the emitters ride the march steps)
+		mp.specularModifier[0] = ( mp.rtParms[2] > 0.0f ) ? (float)idMath::ClampInt( 0, 16, r_volEmitterSamples.GetInteger() ) : 0.0f;
 	}
 	mp.localParam0[0] = ( viewDef->projectionMatrix[0] != 0.0f ) ? 1.0f / viewDef->projectionMatrix[0] : 1.0f;
 	mp.localParam0[1] = ( viewDef->projectionMatrix[5] != 0.0f ) ? 1.0f / viewDef->projectionMatrix[5] : 1.0f;
