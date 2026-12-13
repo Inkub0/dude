@@ -149,10 +149,10 @@ static idCVar r_vkTextureUploadAsync( "r_vkTextureUploadAsync", "1", CVAR_RENDER
 	"frame that draws it, instead of a synchronous upload the CPU waits for. That wait sits behind every queued frame (~2 frame "
 	"times: the 15-25 ms spikes when a new texture comes into view). Same texture, ready before the first draw that samples it. "
 	"Level loads keep the batched upload. 1 = pre-frame (default), 0 = the old synchronous upload" );
-static idCVar r_rtAsGrowNoDrain( "r_rtAsGrowNoDrain", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL,
+static idCVar r_rtAsGrowNoDrain( "r_rtAsGrowNoDrain", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL,
 	"Ray tracing: when the per-frame TLAS or the animated-caster BLAS outgrows its buffers (entities spawning mid-game), "
 	"retire the old ones for a few frames instead of draining the GPU queue before freeing them. The drain waits out the "
-	"frame still in flight: ~10 ms on each of two consecutive frames (one per frame slot). 0 = drain (default)" );
+	"frame still in flight: ~10 ms on each of two consecutive frames (one per frame slot). 1 = retire (default), 0 = drain" );
 static idCVar r_rtBlasAsync( "r_rtBlasAsync", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL,
 	"Ray tracing: a model that enters the RT scene mid-game (CreateBlasFromBuffers) gets its BLAS built at the head of the next "
 	"frame's command buffer, ahead of the TLAS build that first reads it, instead of draining the GPU queue and building it "
