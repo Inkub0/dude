@@ -2428,7 +2428,7 @@ static int RB_RHI_RtShadowNearStart() {
 // stays put (no temporal resolve to hide a per-frame change: it would shimmer). A screenshot's frame is static too.
 static float RB_RHI_QuadTurnPhase( void ) {
 	const viewDef_t *vd = backEnd.viewDef;
-	const bool temporal = r_fsr.GetBool() && rhi::GetActiveBackendType() == rhi::BT_VULKAN
+	const bool temporal = R_TemporalUpscaler() != TU_NONE && rhi::GetActiveBackendType() == rhi::BT_VULKAN
 		&& vd != NULL && !vd->isSubview && vd->isWindowView && !tr.takingEnvProbe && !tr.takingScreenshot;
 	return temporal ? (float)( 1 + ( tr.frameCount & 1023 ) ) : 0.0f;
 }
@@ -6506,7 +6506,7 @@ static bool RB_RHI_NormalPrepassWants( rhi::RHI *r, const viewDef_t *viewDef, bo
 	// so velocity rides the merge by default; the standalone 3-MRT target is only the fallback.
 	// r_fsr (C2) implies them: FSR2 is unusable without a velocity buffer, and MV/jitter are
 	// internal infrastructure, not user-facing toggles (plan section E). r_motionBlur reads them too.
-	velWants = ( ( r_motionVectors.GetBool() || r_fsr.GetBool() || r_motionBlur.GetBool() )
+	velWants = ( ( r_motionVectors.GetBool() || R_TemporalUpscaler() != TU_NONE || r_motionBlur.GetBool() )
 		&& rhi::GetActiveBackendType() == rhi::BT_VULKAN ) || wantAlbedo;
 	if ( !ssaoWants && !ssrWants && !velWants ) {
 		return false;
@@ -13960,7 +13960,7 @@ rhi::RenderTargetHandle RB_RHI_VelocityTargetThisView( void ) {
 
 void RB_RHI_MotionVectorDebugOverlay( rhi::RHI *r, const viewDef_t *viewDef ) {
 	const int mode = r_mvDebug.GetInteger();
-	if ( mode <= 0 || !( r_motionVectors.GetBool() || r_fsr.GetBool() || r_motionBlur.GetBool() ) || !R_BackendSupportsEnhancements() ) {
+	if ( mode <= 0 || !( r_motionVectors.GetBool() || R_TemporalUpscaler() != TU_NONE || r_motionBlur.GetBool() ) || !R_BackendSupportsEnhancements() ) {
 		return;		// velocity is produced by r_motionVectors OR implied by r_fsr (C2) / r_motionBlur
 	}
 	if ( rhi::GetActiveBackendType() != rhi::BT_VULKAN

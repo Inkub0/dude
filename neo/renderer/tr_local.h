@@ -1992,6 +1992,11 @@ extern idCVar r_fsrScale;				// FSR2 render scale: the world view's size as a fr
 // render size, and the backend's "primary fullscreen view" reference size
 float	R_FsrRenderScale( void );
 void	R_FsrWorldSize( int &w, int &h );
+// DUDE temporal upscaler (docs/dlss.md): which one resolves the primary view. The jitter, motion vectors,
+// HDR scene buffer and sub-native render size are shared infrastructure, requested whenever one is
+// selected (each caller still checks it runs on Vulkan); TU_FSR2-only parts (the reactive mask) test for it.
+enum temporalUpscaler_t { TU_NONE = 0, TU_FSR2 = 1, TU_DLSS = 2 };
+temporalUpscaler_t	R_TemporalUpscaler( void );
 bool RB_RHI_HdrFrameActive( void );
 
 void R_CreateEntityRefs( idRenderEntityLocal *def );

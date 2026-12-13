@@ -1,6 +1,6 @@
 # DLSS Super Resolution through the driver's NGX runtime
 
-Status: **D0 built + user-verified** (branch `feat/dlss-sr`, 2026-12-13: `r_dlssTest 1` PASS on the RTX 3080 Ti at
+Status: **D0 (b8c2c403) and D1 built + user-verified** (branch `feat/dlss-sr`, 2026-12-13: `r_dlssTest 1` PASS on the RTX 3080 Ti at
 2560x1440, K / M / L features created and released). Vulkan only, Linux
 first. Opt-in like everything else: with DLSS off the frame is unchanged.
 
@@ -61,8 +61,18 @@ A standalone probe (never the game; `~/dude-ngx/probe/`) gave:
   - NGX starts on first use.
   - `r_dlssTest 1` prints availability, the recommended render sizes for the window, and creates + releases a K,
     an M and an L feature.
-- **D1 - vendor-neutral upscaler interface:** `Fsr2DispatchArgs` becomes the shared upscaler input; `r_fsr` grows
-  into an upscaler choice. Bit-identical refactor.
+- **D1 - shared upscaler interface (built, user-verified: FSR2 looks and times the same):** a bit-identical refactor.
+  - `R_TemporalUpscaler()` (tr_main.cpp) names the upscaler that resolves the primary view: `TU_FSR2` when `r_fsr`
+    is on, else `TU_NONE`. D2 adds `TU_DLSS`.
+  - The shared infrastructure asks `!= TU_NONE` instead of reading `r_fsr`: temporal jitter, motion vectors
+    (+ the `r_mvDebug` gate), the HDR scene buffer, the display-size composite, the sub-native render scale, and
+    the per-frame quad-turn phase.
+  - FSR2-only parts ask `== TU_FSR2`: the opaque snapshot for the auto-reactive mask.
+  - `Fsr2DispatchArgs` is now `TemporalUpscaleArgs` with an `upscaler` field. The RHI entry point is
+    `RunTemporalUpscale`; the Vulkan backend routes `TU_FSR2` to `RunFsr2`. The GPU scope keeps the name `fsr2`
+    for FSR2 (`dlss` for DLSS).
+  - Not yet touched: the settings / System menu AA rows, the presets, and `ComputeGfxCfgSignature` (still mixes
+    `r_fsr`); those join in D2 / D4.
 - **D2 - DLAA dispatch:**
   - Evaluate next to `RunFsr2`, at native render size.
   - Re-derive the jitter and motion-vector signs for NGX (static-scene boil + pan-smear tests).

@@ -4071,6 +4071,17 @@ static const int R_JITTER_PHASE = 8;
 
 /*
 ===============
+R_TemporalUpscaler
+
+The temporal upscaler that resolves the primary view (docs/dlss.md D1): FSR2 when r_fsr is on.
+===============
+*/
+temporalUpscaler_t R_TemporalUpscaler( void ) {
+	return r_fsr.GetBool() ? TU_FSR2 : TU_NONE;
+}
+
+/*
+===============
 R_FsrRenderScale / R_FsrWorldSize
 
 DUDE FSR2 sub-native upscaling (docs/fsr-temporal-pipeline.md, the parked "real FSR" lever):
@@ -4088,7 +4099,7 @@ float R_FsrRenderScale( void ) {
 	if ( latchedFrame != tr.frameCount ) {
 		latchedFrame = tr.frameCount;
 		latched = 1.0f;
-		if ( r_fsr.GetBool() && rhi::GetActiveBackendType() == rhi::BT_VULKAN
+		if ( R_TemporalUpscaler() != TU_NONE && rhi::GetActiveBackendType() == rhi::BT_VULKAN
 		     && !tr.takingEnvProbe && !tr.takingScreenshot ) {
 			const float s = idMath::ClampFloat( 0.5f, 1.0f, r_fsrScale.GetFloat() );
 			if ( s < 0.999f ) {
@@ -4139,7 +4150,7 @@ void R_SetupProjection( viewDef_t * viewDef ) {
 	// DUDE: and only a full-window view (isWindowView, set by RenderScene before this): FSR2 never
 	// resolves the others - a world view the game renders into a crop (Quake 4's double vision),
 	// a GUI's 3D model view (the PDA, the menu planet) - so jittered they shimmered
-	const bool wantTemporalJitter = r_fsr.GetBool()
+	const bool wantTemporalJitter = R_TemporalUpscaler() != TU_NONE
 		&& rhi::GetActiveBackendType() == rhi::BT_VULKAN
 		&& !viewDef->isSubview && viewDef->isWindowView && !tr.takingEnvProbe && !tr.takingScreenshot;
 	if ( wantTemporalJitter ) {

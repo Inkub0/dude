@@ -370,7 +370,8 @@ public:
 	virtual void	PostComputeBarrier();
 	virtual void	FragmentStorageBarrier();
 	virtual void	DispatchSync( const ComputeArgs &args );
-	virtual bool	RunFsr2( const Fsr2DispatchArgs &args );
+	virtual bool	RunTemporalUpscale( const TemporalUpscaleArgs &args );
+	bool			RunFsr2( const TemporalUpscaleArgs &args );	// RunTemporalUpscale's TU_FSR2 path
 	virtual void	Fsr2CaptureOpaque( RenderTargetHandle sceneRT );
 	virtual ImageHandle	CreateCaptureImage( int w, int h, bool depth, bool hdrFloat );
 	virtual void	CopyFramebufferToImage( ImageHandle dst, int dstX, int dstY,
@@ -1581,11 +1582,11 @@ private:
 		VkImageView velView;
 		uint32_t dw, dh;
 	};
-	bool						Fsr2ResolveInputs( const Fsr2DispatchArgs &args, fsr2Inputs_t &in );
+	bool						Fsr2ResolveInputs( const TemporalUpscaleArgs &args, fsr2Inputs_t &in );
 	bool						Fsr2EnsureDepthView( const RenderTarget *scene );
 	void						Fsr2PreBarriers( VkCommandBuffer cb, const RenderTarget *scene, VkImageMemoryBarrier pre[2] );
-	void						Fsr2GenerateReactive( VkCommandBuffer cb, const Fsr2DispatchArgs &args, FfxFsr2DispatchDescription &dd, uint32_t w, uint32_t h );
-	void						Fsr2DispatchParms( const Fsr2DispatchArgs &args, FfxFsr2DispatchDescription &dd, uint32_t w, uint32_t h ) const;
+	void						Fsr2GenerateReactive( VkCommandBuffer cb, const TemporalUpscaleArgs &args, FfxFsr2DispatchDescription &dd, uint32_t w, uint32_t h );
+	void						Fsr2DispatchParms( const TemporalUpscaleArgs &args, FfxFsr2DispatchDescription &dd, uint32_t w, uint32_t h ) const;
 	void						Fsr2DispatchFailed( VkCommandBuffer cb, const VkImageMemoryBarrier &depthPre, FfxErrorCode err );
 	void						Fsr2CopyOut( VkCommandBuffer cb, const RenderTarget *scene, const RenderTarget *out, uint32_t dw, uint32_t dh );
 	// GetPipeline
@@ -10124,7 +10125,7 @@ void VulkanBackend::Fsr2CaptureOpaque( RenderTargetHandle sceneRT ) {
 }
 
 // the scene, velocity and output targets of this dispatch (+ the FSR2 context at their sizes); false = nothing to do
-bool VulkanBackend::Fsr2ResolveInputs( const Fsr2DispatchArgs &args, fsr2Inputs_t &in ) {
+bool VulkanBackend::Fsr2ResolveInputs( const TemporalUpscaleArgs &args, fsr2Inputs_t &in ) {
 	RenderTarget *scene = LookupTarget( args.sceneRT );
 	// velocity source: the standalone 3-MRT target's attachment 2, or the merged prepass's
 	// velocity attachment when the merge carried it this view (same RG16F contract; the
@@ -10227,7 +10228,7 @@ void VulkanBackend::Fsr2PreBarriers( VkCommandBuffer cb, const RenderTarget *sce
 }
 
 // R1/D auto-reactive: the reactive mask from opaque-vs-final, fed to the dispatch when it generates
-void VulkanBackend::Fsr2GenerateReactive( VkCommandBuffer cb, const Fsr2DispatchArgs &args, FfxFsr2DispatchDescription &dd, uint32_t w, uint32_t h ) {
+void VulkanBackend::Fsr2GenerateReactive( VkCommandBuffer cb, const TemporalUpscaleArgs &args, FfxFsr2DispatchDescription &dd, uint32_t w, uint32_t h ) {
 	// R1/D auto-reactive: generate the reactive mask from opaque-vs-final before the main
 	// dispatch. Where translucent/additive content diverges from the opaque snapshot
 	// (particles, muzzle flashes, GUI screens), FSR2 trusts history less — killing ghost
@@ -10283,7 +10284,7 @@ void VulkanBackend::Fsr2GenerateReactive( VkCommandBuffer cb, const Fsr2Dispatch
 }
 
 // the dispatch's scalar parameters: motion-vector scale, jitter, sharpening, timing, camera
-void VulkanBackend::Fsr2DispatchParms( const Fsr2DispatchArgs &args, FfxFsr2DispatchDescription &dd, uint32_t w, uint32_t h ) const {
+void VulkanBackend::Fsr2DispatchParms( const TemporalUpscaleArgs &args, FfxFsr2DispatchDescription &dd, uint32_t w, uint32_t h ) const {
 	// Motion-vector scale, derived in the plan (docs/fsr-temporal-pipeline.md C2) and
 	// verified against the vendored shaders: A2 stores (currUV - prevUV) in +Y-up UV;
 	// FSR2 wants (prevUV - currUV) in top-left +Y-down UV, in PIXELS. Reversing the
@@ -10413,7 +10414,14 @@ void VulkanBackend::Fsr2CopyOut( VkCommandBuffer cb, const RenderTarget *scene, 
 		0, 0, NULL, 0, NULL, numPost, post );
 }
 
-bool VulkanBackend::RunFsr2( const Fsr2DispatchArgs &args ) {
+bool VulkanBackend::RunTemporalUpscale( const TemporalUpscaleArgs &args ) {
+	if ( args.upscaler == TU_FSR2 ) {
+		return RunFsr2( args );
+	}
+	return false;
+}
+
+bool VulkanBackend::RunFsr2( const TemporalUpscaleArgs &args ) {
 	if ( device == VK_NULL_HANDLE || !frameOpen || skipFrame ) {
 		return false;
 	}

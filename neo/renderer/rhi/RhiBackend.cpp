@@ -1115,7 +1115,7 @@ static void RB_RHI_HdrBeginFrame( rhi::RHI *r, const emptyCommand_t *cmds ) {
 	// (which already de-bands and gates worldless frames out). At C1 this is the whole effect —
 	// bit-identical to r_hdr on; the scene/HUD reorder + the FSR2 dispatch come in C2.
 	const bool wantHdr = ( r_hdr.GetBool()
-	                       || ( r_fsr.GetBool() && rhi::GetActiveBackendType() == rhi::BT_VULKAN ) )
+	                       || ( R_TemporalUpscaler() != TU_NONE && rhi::GetActiveBackendType() == rhi::BT_VULKAN ) )
 	                     && R_BackendSupportsEnhancements();
 
 	// Off-HDR post (Vulkan only): the GL backend runs film grain / chromatic
@@ -1153,7 +1153,7 @@ static void RB_RHI_HdrBeginFrame( rhi::RHI *r, const emptyCommand_t *cmds ) {
 	// frame is pixel-identical to the copy-back path this replaces.
 	int w, h;
 	R_FsrWorldSize( w, h );
-	const bool wantFsr = wantHdr && r_fsr.GetBool() && vkMode;
+	const bool wantFsr = wantHdr && R_TemporalUpscaler() != TU_NONE && vkMode;
 
 	// (re)create on resolution change, a format change (HDR toggled on/off — the
 	// off-HDR post target is RGBA8, the HDR one RGBA16F), or a lost context (vid_restart
@@ -4259,7 +4259,7 @@ split of the primary fullscreen view. Only when this frame will actually dispatc
 =============
 */
 static void RB_RHI_FsrCaptureOpaque( rhi::RHI *r, const viewDef_t *viewDef ) {
-	if ( !r_fsr.GetBool() || !r_fsrReactive.GetBool() || !rbHdrActiveThisFrame || !rhiHdrRT
+	if ( R_TemporalUpscaler() != TU_FSR2 || !r_fsrReactive.GetBool() || !rbHdrActiveThisFrame || !rhiHdrRT
 	     || rhi::GetActiveBackendType() != rhi::BT_VULKAN ) {
 		return;
 	}
@@ -4641,7 +4641,8 @@ static void RB_RHI_DrawViewFsr2( rhi::RHI *r, const viewDef_t *viewDef ) {
 	// the main view resolves ("only sky, geometry gone" with r_fsr on). RenderScene sets
 	// tr.primaryView before each top-level view, so by backend time it names the LAST one = the
 	// main view; the sky view fails this test and renders plainly for its _currentRender capture.
-	if ( r_fsr.GetBool() && rbHdrActiveThisFrame && rhiHdrRT && viewDef == tr.primaryView
+	const temporalUpscaler_t upscaler = R_TemporalUpscaler();
+	if ( upscaler != TU_NONE && rbHdrActiveThisFrame && rhiHdrRT && viewDef == tr.primaryView
 	     && rhi::GetActiveBackendType() == rhi::BT_VULKAN ) {
 		const rhi::RenderTargetHandle velRT = RB_RHI_VelocityTargetThisView();
 		if ( velRT != 0 ) {
@@ -4653,8 +4654,9 @@ static void RB_RHI_DrawViewFsr2( rhi::RHI *r, const viewDef_t *viewDef ) {
 			fsrPrevMs = nowMs;
 			dtMs = idMath::ClampFloat( 0.1f, 200.0f, dtMs );
 
-			rhi::Fsr2DispatchArgs fa;
+			rhi::TemporalUpscaleArgs fa;
 			memset( &fa, 0, sizeof( fa ) );
+			fa.upscaler = upscaler;
 			fa.sceneRT = rhiHdrRT;
 			fa.velocityRT = velRT;
 			fa.jitterX = viewDef->jitter[0];
@@ -4678,8 +4680,8 @@ static void RB_RHI_DrawViewFsr2( rhi::RHI *r, const viewDef_t *viewDef ) {
 			// sub-native: the display-size composite receives the output (0 = the Native-AA
 			// copy-back over the scene, kept as the fallback when no composite exists)
 			fa.outputRT = rhiHdrCompositeRT;
-			r->GpuScopeBegin( "fsr2" );
-			rbFsrRanThisFrame = r->RunFsr2( fa );
+			r->GpuScopeBegin( upscaler == TU_DLSS ? "dlss" : "fsr2" );
+			rbFsrRanThisFrame = r->RunTemporalUpscale( fa );
 			r->GpuScopeEnd();
 			// the scene/HUD reorder: from here on the frame draws into the display-size
 			// composite -- the eye-adapt/bloom measurement, chroma, the HUD / console / menus,
