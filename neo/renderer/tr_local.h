@@ -642,6 +642,10 @@ extern	frameData_t	*frameData;
 //=======================================================================
 
 void R_ClearCommandChain( void );
+// DUDE r_parallelImageLoadLive (Image_init.cpp): decode the frame's first-sight 2D images on worker threads before the
+// backend binds them; r_imagePurgeGen is bumped by idImage::PurgeImage (re-checks its per-material residency stamps)
+void R_PreloadFrameImages( const emptyCommand_t *cmds );
+extern unsigned int r_imagePurgeGen;
 void R_AddDrawViewCmd( viewDef_t *parms );
 
 void R_ReloadGuis_f( const idCmdArgs &args );
