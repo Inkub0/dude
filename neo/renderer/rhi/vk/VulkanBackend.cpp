@@ -176,10 +176,14 @@ static idCVar r_vkTextureUploadAsync( "r_vkTextureUploadAsync", "1", CVAR_RENDER
 	"frame that draws it, instead of a synchronous upload the CPU waits for. That wait sits behind every queued frame (~2 frame "
 	"times: the 15-25 ms spikes when a new texture comes into view). Same texture, ready before the first draw that samples it. "
 	"Level loads keep the batched upload. 1 = pre-frame (default), 0 = the old synchronous upload" );
-static idCVar r_rtAsGrowNoDrain( "r_rtAsGrowNoDrain", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL,
+static idCVar r_vkCubeUploadAsync( "r_vkCubeUploadAsync", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL,
+	"Vulkan: a cube map loaded mid-game (an entity spawning with a cubeMap / cameraCubeMap material) takes the same pre-frame "
+	"upload as r_vkTextureUploadAsync (which must be on) instead of a synchronous upload that waits out the frames in flight "
+	"(~17 ms). 1 = pre-frame, 0 = synchronous (default)" );
+static idCVar r_rtAsGrowNoDrain( "r_rtAsGrowNoDrain", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL,
 	"Ray tracing: when the per-frame TLAS or the animated-caster BLAS outgrows its buffers (entities spawning mid-game), "
 	"retire the old ones for a few frames instead of draining the GPU queue before freeing them. The drain waits out the "
-	"frame still in flight: ~10 ms on each of two consecutive frames (one per frame slot). 0 = drain (default)" );
+	"frame still in flight: ~10 ms on each of two consecutive frames (one per frame slot). 1 = retire (default), 0 = drain" );
 static idCVar r_rtBlasAsync( "r_rtBlasAsync", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL,
 	"Ray tracing: a model that enters the RT scene mid-game (CreateBlasFromBuffers) gets its BLAS built at the head of the next "
 	"frame's command buffer, ahead of the TLAS build that first reads it, instead of draining the GPU queue and building it "
@@ -11826,8 +11830,18 @@ ImageHandle VulkanBackend::CreateTextureCube( int size, const void * const pics[
 		}
 	}
 
+	// r_vkCubeUploadAsync: recorded on this slot's pre-frame upload cb like a 2D texture (see UploadTexture2DLevels).
+	// No bindless rewrite here (cubes are not in the array), so the 2D path's recently-freed-slot skip is not needed.
+	bool async = false;
 	{
-		BeginSyncUpload( "sync:CreateTextureCube" );
+		VkCommandBuffer cb = uploadCb;
+		VkCommandBuffer pre = ( r_vkCubeUploadAsync.GetBool() && r_vkTextureUploadAsync.GetBool() ) ? OpenPreUpload() : VK_NULL_HANDLE;
+		if ( pre != VK_NULL_HANDLE ) {
+			cb = pre;
+			async = true;
+		} else {
+			BeginSyncUpload( "sync:CreateTextureCube" );
+		}
 
 		VkImageMemoryBarrier toDst = {};
 		toDst.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
@@ -11841,7 +11855,7 @@ ImageHandle VulkanBackend::CreateTextureCube( int size, const void * const pics[
 		toDst.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
 		toDst.subresourceRange.levelCount = numLevels;
 		toDst.subresourceRange.layerCount = 6;
-		vkCmdPipelineBarrier( uploadCb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+		vkCmdPipelineBarrier( cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
 			0, 0, NULL, 0, NULL, 1, &toDst );
 
 		VkDeviceSize bufOfs = 0;
@@ -11854,7 +11868,7 @@ ImageHandle VulkanBackend::CreateTextureCube( int size, const void * const pics[
 				c.imageSubresource.baseArrayLayer = (uint32_t)f;
 				c.imageSubresource.layerCount = 1;
 				c.imageExtent = { (uint32_t)levels[f][l].size, (uint32_t)levels[f][l].size, 1 };
-				vkCmdCopyBufferToImage( uploadCb, staging, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c );
+				vkCmdCopyBufferToImage( cb, staging, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c );
 				bufOfs += (VkDeviceSize)levels[f][l].size * levels[f][l].size * 4;
 			}
 		}
@@ -11864,12 +11878,22 @@ ImageHandle VulkanBackend::CreateTextureCube( int size, const void * const pics[
 		toRead.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
 		toRead.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
 		toRead.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-		vkCmdPipelineBarrier( uploadCb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+		// async: no fence wait follows, so the barrier must reach every later reader on the queue (compute and ray-query
+		// passes too), as in UploadTexture2DLevels
+		vkCmdPipelineBarrier( cb, VK_PIPELINE_STAGE_TRANSFER_BIT,
+			async ? VK_PIPELINE_STAGE_ALL_COMMANDS_BIT : VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
 			0, 0, NULL, 0, NULL, 1, &toRead );
 
-		EndSyncUpload( "vkWaitForFences(CreateTextureCube)" );
+		if ( async ) {
+			preUploadPending.push_back( std::make_pair( staging, stagingAlloc ) );	// freed after the slot's frame fence
+			staging = VK_NULL_HANDLE;
+		} else {
+			EndSyncUpload( "vkWaitForFences(CreateTextureCube)" );
+		}
 	}
-	vmaDestroyBuffer( vma, staging, stagingAlloc );
+	if ( staging != VK_NULL_HANDLE ) {
+		vmaDestroyBuffer( vma, staging, stagingAlloc );
+	}
 
 	ImageRec rec;
 	rec.image = image;
@@ -11884,6 +11908,9 @@ ImageHandle VulkanBackend::CreateTextureCube( int size, const void * const pics[
 		vi.subresourceRange.levelCount = numLevels;
 		vi.subresourceRange.layerCount = 6;
 		if ( !vkCheck( vkCreateImageView( device, &vi, NULL, &rec.view ), "vkCreateImageView(cube)" ) ) {
+			if ( async ) {
+				SubmitPreUpload( PRE_UPLOAD_WAIT_IDLE );	// the unsubmitted pre-upload copies into it: finish that first (OOM path)
+			}
 			vmaDestroyImage( vma, image, alloc );
 			return 0;
 		}
