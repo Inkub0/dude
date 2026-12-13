@@ -19,6 +19,7 @@
 #                tools/bench/frametrace_spikes.py <result dir>. WARMUPS=1 ... spikes 1 is enough
 #   set texupload : r_vkTextureUploadAsync 0 vs 1 in Path Tracing emissive + raster Nightmare, frame trace on
 #   set imgdecode : r_parallelImageLoadLive 0 vs 1 in Path Tracing emissive + raster Nightmare, frame trace on
+#   set cubeupload : r_vkCubeUploadAsync 0 vs 1 in Path Tracing emissive + raster Nightmare, frame trace on
 #   set tlasgrow : r_rtAsGrowNoDrain 0 vs 1 in Path Tracing emissive + placed lights, frame trace on
 #   set blasasync : r_rtBlasAsync 0 vs 1 in Path Tracing emissive + placed lights, frame trace on (frametrace_spikes.py)
 #   set gatherprof : the ReSTIR DI gather's cost split in emissive mode (r_rtDiGatherProfile bits, the image is wrong):
@@ -335,6 +336,20 @@ case "$SET" in
 		DESC[B]="Path Tracing Nightmare, placed lights only";          ARGS[B]="$TR";                               BINV[B]="$RB"
 		DESC[C]="raster Nightmare, Vulkan (control)";                  ARGS[C]="+set dude_rtx 0 +dudePreset 5 $TR"; BINV[C]="$RB"
 		;;
+	cubeupload)
+		# 2026-12-13: r_vkCubeUploadAsync (perf/cube-upload-async) - a mid-game cube map on the pre-frame upload instead of a sync
+		# upload (the one 27-29 ms PT frame per run left after r_rtAsGrowNoDrain: 1 serial image, wait.sync ~17, at the 44-entity
+		# spawn). Frame trace on: wait.sync should leave that frame. One release build of bench/cubeupload-trace; r_rtBlasAsync,
+		# r_vkTextureUploadAsync, r_parallelImageLoadLive and r_rtAsGrowNoDrain on (their defaults) in every variant.
+		PRESET=5; RTX=2; SEED_EMISSIVE=1
+		RB="$REPO/build-linux-release/dude"
+		TR="+set r_frameTrace 1 +set r_vkGpuTime 4 +set r_rtBlasAsync 1 +set r_vkTextureUploadAsync 1 +set r_parallelImageLoadLive 1 +set r_rtAsGrowNoDrain 1"
+		NAMES=( A B C D )
+		DESC[A]="Path Tracing emissive, sync cube upload";            ARGS[A]="+set r_rtEmissiveLighting 1 +set r_vkCubeUploadAsync 0 $TR"; BINV[A]="$RB"
+		DESC[B]="Path Tracing emissive, pre-frame cube upload";       ARGS[B]="+set r_rtEmissiveLighting 1 +set r_vkCubeUploadAsync 1 $TR"; BINV[B]="$RB"
+		DESC[C]="raster Nightmare, sync cube upload";                 ARGS[C]="+set dude_rtx 0 +dudePreset 5 +set r_vkCubeUploadAsync 0 $TR"; BINV[C]="$RB"
+		DESC[D]="raster Nightmare, pre-frame cube upload";            ARGS[D]="+set dude_rtx 0 +dudePreset 5 +set r_vkCubeUploadAsync 1 $TR"; BINV[D]="$RB"
+		;;
 	tlasgrow)
 		# 2026-12-13: r_rtAsGrowNoDrain (perf/tlas-drain) - an outgrown per-frame TLAS / animated-caster BLAS retired instead of a
 		# queue drain (the 3 slot + drain ~20 ms frame pairs per run left after r_parallelImageLoadLive). Frame trace on: wait.drain
@@ -408,7 +423,7 @@ case "$SET" in
 		DESC[I]="no dominant shadow ray at the bounce hit";     ARGS[I]="$EM +set r_rtDiGatherProfile 128";  BINV[I]="$RB"
 		;;
 	*)
-		sed -n '2,50p' "$0"
+		sed -n '2,51p' "$0"
 		exit 1
 		;;
 esac
