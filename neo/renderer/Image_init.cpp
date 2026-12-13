@@ -74,10 +74,10 @@ idCVar idImageManager::image_preload( "image_preload", "1", CVAR_RENDERER | CVAR
 // image phase, and the thread-safety locks are inert outside the load window.
 idCVar r_parallelImageLoad( "r_parallelImageLoad", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE, "parallelize per-image load across worker threads at level load (VK: decode+mipmap; GL3: .dds read+inflate)" );
 idCVar r_parallelImageLoadLive( "r_parallelImageLoadLive", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE,
-	"Vulkan: before a frame's backend runs, decode the 2D images it is about to bind for the first time on worker threads "
-	"(the level load's parallel decode), instead of one by one on the main thread as each is bound. Several new textures "
-	"coming into view at once otherwise cost ~2 ms each in a single frame. Images it misses still load at the bind, as "
-	"before. Needs r_parallelImageLoad. 0 = load at the bind (default)" );
+	"Vulkan: the textures of a material first seen mid-game (an entity or light spawned, a surface coming into view) are "
+	"decoded on worker threads (the level load's parallel decode) just before the frame's backend runs, instead of one "
+	"by one on the main thread - several at once otherwise cost ~2 ms each in a single frame. Images it misses still load "
+	"at their bind, as before. Needs r_parallelImageLoad. 0 = load at once, serially (default)" );
 idCVar r_parallelImageLoadThreads( "r_parallelImageLoadThreads", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_ARCHIVE, "worker threads for r_parallelImageLoad (0 = auto = hardware threads)" );
 // DUDE: textures are uploaded uncompressed by default, every title and every preset (user, 2026-11-25);
 // compression is an opt-in for low-VRAM cards and texture packs (Graphics settings, Textures)
@@ -1334,10 +1334,57 @@ idMaterial's layout (the frozen game ABI) is untouched.
 unsigned int r_imagePurgeGen = 1;
 static std::vector<unsigned int> s_materialResidentGen;		// by material decl index: r_imagePurgeGen when last seen all-resident
 
+// resident, or not a level-load worker image (cube maps, partial images, permanent generators): false
+static bool R_PreloadCandidate( const idImage *image ) {
+	return image != NULL && image->texnum == idImage::TEXTURE_NOT_LOADED && image->rhiHandle == 0 && !image->partialImage
+		&& !image->isPartialImage && image->cubeFiles == CF_2D && !image->IsPermanentGenerator();
+}
+
+/*
+The mid-game load queue. With image_preload on, ImageFromFile (and a level generator's creation) loads a new image AT
+ONCE when it is outside a level load: a material parsed mid-game - an entity, light or effect spawned in the game tick -
+decodes its textures serially right there (the demo1 frame trace: 9-13 images, ~20 ms, in neither the renderer's
+frontend nor its backend). Under r_parallelImageLoadLive those images queue here instead, and R_PreloadFrameImages
+decodes the queue on the workers with the frame's first-sight images, before the backend binds any of them. A reader
+that needs one earlier (a GUI window sizing itself from idMaterial::GetImageWidth) loads it serially on the spot
+(R_EnsureImageLoaded). Cleared at a level load's start (EndLevelLoad loads what the new level references) and when
+images are purged wholesale.
+*/
+static std::vector<idImage *> s_liveLoadQueue;
+
+static bool R_ParallelImageLoadLiveActive( void ) {
+	return r_parallelImageLoadLive.GetBool() && r_parallelImageLoad.GetBool() && glConfig.isInitialized
+		&& rhi::GetActiveBackendType() == rhi::BT_VULKAN;
+}
+
+// ImageFromFile / ImageFromFunction outside a level load: true = queued (the caller skips its immediate load)
+static bool R_QueueLiveLoad( idImage *image ) {
+	if ( !R_ParallelImageLoadLiveActive() || !R_PreloadCandidate( image ) ) {
+		return false;
+	}
+	if ( std::find( s_liveLoadQueue.begin(), s_liveLoadQueue.end(), image ) == s_liveLoadQueue.end() ) {
+		s_liveLoadQueue.push_back( image );
+	}
+	return true;
+}
+
+void R_EnsureImageLoaded( idImage *image ) {
+	if ( image == NULL || s_liveLoadQueue.empty() ) {
+		return;
+	}
+	std::vector<idImage *>::iterator it = std::find( s_liveLoadQueue.begin(), s_liveLoadQueue.end(), image );
+	if ( it == s_liveLoadQueue.end() ) {
+		return;
+	}
+	s_liveLoadQueue.erase( it );
+	if ( R_PreloadCandidate( image ) ) {
+		image->ActuallyLoadImage( true, false );
+	}
+}
+
 static void R_PreloadWant( idImage *image, std::vector<idImage *> &want ) {
-	if ( image == NULL || image->texnum != idImage::TEXTURE_NOT_LOADED || image->rhiHandle != 0 || image->partialImage
-			|| image->isPartialImage || image->cubeFiles != CF_2D || image->IsPermanentGenerator() ) {
-		return;		// resident, or not a level-load worker image (cube maps, partial images, permanent generators)
+	if ( !R_PreloadCandidate( image ) ) {
+		return;
 	}
 	if ( std::find( want.begin(), want.end(), image ) == want.end() ) {
 		want.push_back( image );
@@ -1383,12 +1430,22 @@ static void R_PreloadMaterial( const idMaterial *mat, std::vector<idImage *> &wa
 }
 
 void R_PreloadFrameImages( const emptyCommand_t *cmds ) {
-	if ( !r_parallelImageLoadLive.GetBool() || !r_parallelImageLoad.GetBool() || !glConfig.isInitialized
-			|| rhi::GetActiveBackendType() != rhi::BT_VULKAN ) {
-		return;
-	}
 	static std::vector<idImage *> want;
 	want.clear();
+	if ( !R_ParallelImageLoadLiveActive() ) {
+		// switched off with images queued: load them as ImageFromFile would have (none queue while it is off)
+		for ( size_t i = 0; i < s_liveLoadQueue.size(); i++ ) {
+			if ( R_PreloadCandidate( s_liveLoadQueue[i] ) ) {
+				s_liveLoadQueue[i]->ActuallyLoadImage( true, false );
+			}
+		}
+		s_liveLoadQueue.clear();
+		return;
+	}
+	const int queued = (int)s_liveLoadQueue.size();
+	for ( size_t i = 0; i < s_liveLoadQueue.size(); i++ ) {
+		R_PreloadWant( s_liveLoadQueue[i], want );		// the mid-game ImageFromFile loads (drawn this frame or not)
+	}
 	for ( const emptyCommand_t *cmd = cmds; cmd != NULL; cmd = (const emptyCommand_t *)cmd->next ) {
 		if ( cmd->commandId != RC_DRAW_VIEW ) {
 			continue;
@@ -1412,8 +1469,13 @@ void R_PreloadFrameImages( const emptyCommand_t *cmds ) {
 			}
 		}
 	}
-	if ( want.size() < 2 ) {
-		return;		// none, or one: the bind loads it as before
+	s_liveLoadQueue.clear();	// after the scan: a sidecar it found for the first time queued itself, and is in want too
+	if ( want.empty() ) {
+		return;
+	}
+	if ( want.size() == 1 ) {
+		want[0]->ActuallyLoadImage( true, false );	// one alone: no workers to share it with
+		return;
 	}
 	const double ftStart = g_frameTraceOn ? Sys_MillisecondsPrecise() : 0.0;	// bench: r_frameTrace
 	parallelLoadStats_t stats = {};
@@ -1424,7 +1486,7 @@ void R_PreloadFrameImages( const emptyCommand_t *cmds ) {
 		R_FrameTraceAdd( FTS_EV_PRELOAD, Sys_MillisecondsPrecise() - ftStart, (int)want.size() );
 	}
 	if ( r_parallelImageLoadLive.GetInteger() > 1 ) {
-		common->Printf( "r_parallelImageLoadLive: %d images on %d threads\n", (int)want.size(), stats.threads );
+		common->Printf( "r_parallelImageLoadLive: %d images (%d queued mid-game) on %d threads\n", (int)want.size(), queued, stats.threads );
 	}
 }
 
@@ -1981,7 +2043,9 @@ idImage *idImageManager::ImageFromLevelGenerator( const char *_name, void (*gene
 	image->levelLoadReferenced = true;
 
 	if ( !( insideLevelLoad && r_deferLevelGenerators.GetBool() ) && image_preload.GetBool() ) {
-		image->ActuallyLoadImage( true, false );
+		if ( insideLevelLoad || !R_QueueLiveLoad( image ) ) {	// DUDE: mid-game, r_parallelImageLoadLive decodes it on a worker
+			image->ActuallyLoadImage( true, false );
+		}
 	}
 
 	return image;
@@ -2137,6 +2201,11 @@ idImage	*idImageManager::ImageFromFile( const char *_name, textureFilter_t filte
 	// load it if we aren't in a level preload
 	if ( image_preload.GetBool() && !insideLevelLoad ) {
 		image->referencedOutsideLevelLoad = true;
+		if ( R_QueueLiveLoad( image ) ) {
+			// DUDE r_parallelImageLoadLive: decoded on a worker before the frame's backend runs (R_PreloadFrameImages)
+			declManager->MediaPrint( "%s (queued)\n", image->imgName.c_str() );
+			return image;
+		}
 		image->ActuallyLoadImage( true, false );	// check for precompressed, load is from front end
 		declManager->MediaPrint( "%ix%i %s\n", image->uploadWidth, image->uploadHeight, image->imgName.c_str() );
 	} else {
@@ -2187,6 +2256,8 @@ PurgeAllImages
 void idImageManager::PurgeAllImages() {
 	int		i;
 	idImage	*image;
+
+	s_liveLoadQueue.clear();	// DUDE r_parallelImageLoadLive: a purged image loads at its next bind
 
 	for ( i = 0; i < images.Num() ; i++ ) {
 		image = images[i];
@@ -2529,6 +2600,7 @@ Shutdown
 */
 void idImageManager::Shutdown() {
 	R_TessFlatHeightForget();		// DUDE: cached raw idImage * would dangle past this
+	s_liveLoadQueue.clear();		// DUDE: likewise (r_parallelImageLoadLive)
 	images.DeleteContents( true );
 }
 
@@ -2544,6 +2616,7 @@ loading the actual data.
 */
 void idImageManager::BeginLevelLoad() {
 	insideLevelLoad = true;
+	s_liveLoadQueue.clear();	// DUDE r_parallelImageLoadLive: EndLevelLoad loads what the new level references
 
 	for ( int i = 0 ; i < images.Num() ; i++ ) {
 		idImage	*image = images[ i ];
