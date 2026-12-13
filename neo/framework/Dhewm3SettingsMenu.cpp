@@ -4099,6 +4099,13 @@ static void DrawEnhGroup_NewLightEffects()
 				"fill lights; kept low they are a faint ambience under the spot-light cones instead of drowning them." );
 			CvarSliderF( "Point Light Haze In Fog", r_volFogPointLightScale, 0.0f, 1.0f, "%.2f", "What Point Light Haze rises to inside the game's own fog volumes: foggy rooms hold more "
 				"haze, so their lights glow more in the air. Follows each fog's thickness and fades in at its edges." );
+			// r_volEmitterSamples (docs/volumetric-lighting.md): only Emissive Mode puts emitter rows in the haze
+			ImGui::BeginDisabled( !r_rtEmissiveLighting.GetBool() );
+			CvarSliderI( "Emitter Haze Samples", r_volEmitterSamples, 0, 16, "Emissive Mode: samples per glowing fixture per pixel for its glow in the haze. "
+				"Each fixture is sampled on its own, where its glow is brightest, so the air around a strong lamp stays "
+				"smooth instead of boiling. Higher = smoother, each step costs one more ray per fixture; 4 is clean and "
+				"cheaper than 0. 0 = the old way (fixtures share the march steps - the air around them fries)." );
+			ImGui::EndDisabled();
 			ImGui::EndDisabled();
 
 			CvarSliderF( "Flashlight Beam", r_volFlashlightScale, 0.0f, 2.0f, "%.2f", "Brightness of your own flashlight beam (and muzzle flashes) in the haze. The beam starts "
