@@ -3505,6 +3505,7 @@ idMaterial::GetImageWidth
 */
 int idMaterial::GetImageWidth( void ) const {
 	assert( GetStage(0) && GetStage(0)->texture.image );
+	R_EnsureImageLoaded( GetStage(0)->texture.image );	// DUDE: queued by r_parallelImageLoadLive -> load it now
 	return GetStage(0)->texture.image->uploadWidth;
 }
 
@@ -3515,6 +3516,7 @@ idMaterial::GetImageHeight
 */
 int idMaterial::GetImageHeight( void ) const {
 	assert( GetStage(0) && GetStage(0)->texture.image );
+	R_EnsureImageLoaded( GetStage(0)->texture.image );	// DUDE: queued by r_parallelImageLoadLive -> load it now
 	return GetStage(0)->texture.image->uploadHeight;
 }
 
