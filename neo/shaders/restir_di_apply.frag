@@ -34,6 +34,8 @@
 //   u_aoParms.z           = r_rtReStirDIGiSeparate: the GI bounce was denoised APART (units 9 / 10, same res as u_src) and is added
 //                           back here, before the SH resolve and the spec re-shade - the sum the combined buffer carried.
 //                           0 = none (combined / no GI), 1 = its ReLAX SH output (SH0 YCoCg), 2 = the raw copy (linear)
+//   u_aoParms.w           = r_rtFlashBounce: the weapon lights' bounce (restir_di_flashbounce.frag, units 13 / 14, same res as
+//                           u_src, linear SH0 + SH1, never denoised) is added here too, beside the GI: 1 = on, 0 = none
 
 #include "renderparms.glsl"
 #include "restir_di_common.glsl"
@@ -47,6 +49,8 @@ SAMPLER_BINDING(5) uniform sampler2D u_ssao;
 SAMPLER_BINDING(6) uniform sampler2D u_sh1;			// SH mode: direction * luminance (denoised OUT_DIFF_SH1, else the raw gather's)
 SAMPLER_BINDING(9) uniform sampler2D u_giSrc;		// the separate bounce's SH0 (u_aoParms.z), black when combined
 SAMPLER_BINDING(10) uniform sampler2D u_giSh1;		// its SH1
+SAMPLER_BINDING(13) uniform sampler2D u_flashSrc;	// r_rtFlashBounce: the weapon lights' bounce SH0 (linear), u_aoParms.w
+SAMPLER_BINDING(14) uniform sampler2D u_flashSh1;	// its SH1
 
 VARY(0) in vec2 var_TexCoord;
 
@@ -61,7 +65,8 @@ vec3 nrdYCoCgToLinear( vec3 c ) {
 	return max( vec3( t + c.y, c.x + c.z, t - c.y ), vec3( 0.0 ) );
 }
 
-// the DI buffer's radiance / SH1 at t, plus the separately denoised bounce when there is one (u_aoParms.z)
+// the DI buffer's radiance / SH1 at t, plus the separately denoised bounce when there is one (u_aoParms.z) and the weapon lights'
+// bounce (u_aoParms.w)
 vec3 diSrcAt( vec2 t ) {
 	vec3 v = nrdYCoCgToLinear( texture( u_src, t ).rgb );
 	if ( u_aoParms.z > 0.5 ) {
@@ -69,11 +74,13 @@ vec3 diSrcAt( vec2 t ) {
 		if ( u_aoParms.z < 1.5 ) { float q = g.x - g.z; g = vec3( q + g.y, g.x + g.z, q - g.y ); }	// ReLAX SH0: YCoCg
 		v += max( g, vec3( 0.0 ) );
 	}
+	if ( u_aoParms.w > 0.5 ) { v += max( texture( u_flashSrc, t ).rgb, vec3( 0.0 ) ); }	// the weapon lights' bounce (linear)
 	return v;
 }
 vec3 diSh1At( vec2 t ) {
 	vec3 v = texture( u_sh1, t ).xyz;
 	if ( u_aoParms.z > 0.5 ) { v += texture( u_giSh1, t ).xyz; }
+	if ( u_aoParms.w > 0.5 ) { v += texture( u_flashSh1, t ).xyz; }
 	return v;
 }
 

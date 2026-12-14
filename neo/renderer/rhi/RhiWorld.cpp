@@ -510,6 +510,18 @@ static int   rhiReStirDIGiW = 0, rhiReStirDIGiH = 0;
 static bool  rhiReStirDIGiSepThisView = false;			// the bounce is NOT in the DI buffer this view: the apply must add rhiReStirDIGiRT / its denoise
 static bool  rhiReStirDIGiDenoisedThisView = false;		// GetRtgiBounceImage / Sh1Image hold this view's denoised bounce
 static bool  rhiReStirDIGiPrevValid = false;			// the bounce denoised last frame (else its history restarts)
+// r_rtFlashBounce (docs/rtx-restir-di.md "Weapon-light bounce"): the weapon lights' bounce from virtual point lights, rebuilt every
+// frame. The VPL record buffer is allocated once at its largest size (2 lights x 32 x 32 x 12 floats) and the VPL pass draws a fixed
+// 32 x 64 dummy target, so r_rtFlashBounceGrid never re-creates a buffer or a target mid-frame.
+static rhi::BufferHandle		rhiFlashVplBuf = 0;
+static unsigned long long		rhiFlashVplAddr = 0;
+static const int				FLASH_VPL_BYTES = 4 * 1024 * 12 * 4;		// restir_di_flashvpl.frag: 2 slots of surface VPLs + 2 of haze VPLs, FLASH_VPL_SLOT x FLASH_VPL_FLOATS
+static rhi::RenderTargetHandle	rhiFlashVplRT = 0;
+static int						rhiFlashVplW = 0, rhiFlashVplH = 0;
+static rhi::RenderTargetHandle	rhiFlashBounceRT = 0;						// the gathered bounce (the RTGI MRT layout: SH0 att0, SH1 att2)
+static int						rhiFlashBounceW = 0, rhiFlashBounceH = 0;
+static bool						rhiFlashBounceThisView = false;				// the apply adds rhiFlashBounceRT this view
+static bool						rhiRtgiFlashThisView = false;				// RT tier: rtgi_apply adds rhiFlashBounceRT this view
 static void RB_RHI_RtgiFogCoefs( const viewDef_t *viewDef, float &strength, float &coef );	// defined with RB_RHI_RtgiApply below
 // ReSTIR DI world-only G-buffer: when DI lights the scene, the normal + depth prepasses run in two phases - the
 // WORLD first, the DI chain on that (depth / normals / albedo / velocity without the weapon), then the view weapon
@@ -5773,6 +5785,8 @@ void RB_RHI_ResetWorldTargets( void ) {
 	s_diLightMapBuf = 0;	s_diLightMapAddr = 0;
 	rhiReStirDIGiBuf = 0;	rhiReStirDIGiAddr = 0;	rhiReStirDIGiCells = 0;	// the boost's GI side buffer
 	rhiReStirDIGiRT = 0;	rhiReStirDIGiW = rhiReStirDIGiH = 0;	rhiReStirDIGiPrevValid = false;	// the separate bounce's NRD input
+	rhiFlashVplBuf = 0;	rhiFlashVplAddr = 0;	rhiFlashVplRT = 0;	rhiFlashVplW = rhiFlashVplH = 0;	// r_rtFlashBounce
+	rhiFlashBounceRT = 0;	rhiFlashBounceW = rhiFlashBounceH = 0;	rhiFlashBounceThisView = false;	rhiRtgiFlashThisView = false;
 	s_sceneLightSlotFrame[0] = s_sceneLightSlotFrame[1] = s_sceneLightSlotFrame[2] = -1;
 	rhiRtaoVelRT = 0;			rhiRtaoVelW = rhiRtaoVelH = 0;
 	rhiRtBlurRayRT = rhiRtBlurPingRT = rhiRtBlurMaskRT = rhiRtBlurTileRT[0] = rhiRtBlurTileRT[1] = 0;
@@ -7217,9 +7231,11 @@ static bool R_InvertGLMatrix( const float in[16], float out[16] ) {
 // (idImage) inputs must already be bound by the caller; rtInput0 (0 = none) is an
 // RHI render-target texture bound on unit 0. extraStateBits ORs blend modes on top
 // of the replace-mode default (the SSR composite draws additively).
+// unit13 / unit14 (VK): images for sampler units 13 / 14, which the unit table never carries (DrawArgs shadowMask / decalMask);
+// 0 = the backend's white default, as before
 static void RB_RHI_DrawFullscreen( rhi::RHI *r, rhi::ShaderHandle prog,
                                    const rhi::RenderParams &parms, rhi::ImageHandle rtInput0,
-                                   int extraStateBits = 0 ) {
+                                   int extraStateBits = 0, rhi::ImageHandle unit13 = 0, rhi::ImageHandle unit14 = 0 ) {
 	idDrawVert quad[4];
 	memset( quad, 0, sizeof( quad ) );
 	quad[0].xyz.Set( -1.0f, -1.0f, 0.0f ); quad[0].st[0] = 0.0f; quad[0].st[1] = 0.0f;
@@ -7255,6 +7271,8 @@ static void RB_RHI_DrawFullscreen( rhi::RHI *r, rhi::ShaderHandle prog,
 	if ( rtInput0 != 0 ) {
 		da.textures[0] = rtInput0;	// the unit-0 param wins on both backends
 	}
+	da.shadowMask = unit13;
+	da.decalMask  = unit14;
 	r->Draw( da );
 
 	backEnd.pc.c_drawElements++;
@@ -7774,6 +7792,11 @@ static bool RB_RHI_SceneLightCovered( const viewDef_t *viewDef, int lightDefInde
 // a view fills the slot, later callers in the same view get the cached address/count.
 // Why an IN-VIEW light (one the frontend lit) did not reach the scene-light buffer this view - the coverage line
 // (r_shadowMapDebug) prints them next to "not-in-buffer" so a forward residue under the DI apply can be read off.
+// r_rtFlashBounce (docs/rtx-restir-di.md "Weapon-light bounce"): the light-buffer rows of this view's DIFORWARD lights (the
+// first-person weapon lights), recorded by RB_RHI_GatherSceneLightsFill after its sort; valid with the cached fill of the view
+static const int RT_FAST_ROWS_MAX = 2;
+static int s_sceneFastRows[ RT_FAST_ROWS_MAX ] = { 0, 0 };
+static int s_sceneFastRowCount = 0;
 static int s_diSkipDark = 0, s_diSkipSuppressed = 0, s_diSkipCapacity = 0, s_diSkipNoShader = 0, s_diSkipFogBlendAmb = 0;
 
 // The hybrid RT shadow blur's per-light blur scale (docs/rtx-shadow-blur.md): a length in world units - the radius a
@@ -8319,6 +8342,7 @@ static int RB_RHI_GatherSceneLightsFill( rhi::RHI *r, const viewDef_t *viewDef, 
 		return cacheCount;
 	}
 	s_sceneLightCacheView = viewDef;	s_sceneLightCacheFrame = tr.frameCount;	cacheCount = 0;	cacheAddr = 0;	s_sceneRowCount = 0;
+	s_sceneFastRowCount = 0;
 	s_sceneLightGen++;		// every lightDef's stamp is now stale until the fill below re-includes it
 	s_sceneFogCount = 0;
 	s_sceneEmitterCount = 0;
@@ -8414,6 +8438,10 @@ static int RB_RHI_GatherSceneLightsFill( rhi::RHI *r, const viewDef_t *viewDef, 
 	}
 	for ( int i = 0; i < n; i++ ) { sorted[ i ] = lights[ order[ i ] ]; }
 	for ( int i = 0; i < nFog; i++ ) { sorted[ n + i ] = fogs[ i ]; }		// fog volumes ride behind the lights
+	// r_rtFlashBounce: the first DIFORWARD rows (the flashlight, a muzzle flash) in buffer order, so the VPL pass reads them directly
+	for ( int i = 0; i < n && s_sceneFastRowCount < RT_FAST_ROWS_MAX; i++ ) {
+		if ( ( sorted[ i ].flags & 32u ) != 0u ) { s_sceneFastRows[ s_sceneFastRowCount++ ] = i; }
+	}
 	s_sceneFogCount = nFog;
 	// E2 v3: the EMITTER rows, behind the fog rows (the fog consumers index [n, n + nFog) and never see them; DI, the
 	// grid fill and the bounce iterate every row and skip the fog rows by flag). One row per emissive surface run
@@ -10256,7 +10284,12 @@ static void RB_RHI_RtgiDenoise( rhi::RHI *r, const viewDef_t *viewDef, int rw, i
 	r->GpuScopeEnd();
 }
 
+static bool RB_RHI_FlashBounceEnsure( rhi::RHI *r, int gw, int gh, const char *gatherShader,
+		rhi::ShaderHandle &vplProg, rhi::ShaderHandle &gatherProg );
+static void RB_RHI_FlashBounceVpls( rhi::RHI *r, rhi::RenderParams &fp, rhi::ShaderHandle vplProg, idImage *depthImg, const char *scope );
+
 static void RB_RHI_RtgiPass( rhi::RHI *r, const viewDef_t *viewDef ) {
+	rhiRtgiFlashThisView = false;		// r_rtFlashBounce on the RT tier: decided with the lights, below
 	rhiRtgiRanThisView = false;
 	rhiRtgiDenoisedThisView = false;	// reset on every early-out (the apply gates on it)
 	rhiRtgiAppliedThisView = false;		// re-armed each view: the apply fires once from whichever site is first
@@ -10362,6 +10395,15 @@ static void RB_RHI_RtgiPass( rhi::RHI *r, const viewDef_t *viewDef ) {
 	parms.diffuseModifier[1] = idMath::ClampFloat( 0.0f, 8.0f, r_rtgiLightScale.GetFloat() );	// diffuse brightness at the hit
 	parms.diffuseModifier[2] = 1.0f;				// confine each light to its Doom projection volume (RR16c-style)
 	parms.diffuseModifier[3] = ( giNumLights > 0 ) ? 1.0f : 0.0f;	// real-lights enable
+	// r_rtFlashBounce on the RT tier (docs/rtx-restir-di.md "Weapon-light bounce"): the weapon lights' bounce is rebuilt every
+	// frame from virtual point lights (no history, no lag), so this gather - whose result goes through the GI denoiser and
+	// trails the beam - skips them (u_particleRadius.x, rtgi_ray.frag). Decided before the trace, resources included, so a
+	// failed allocation leaves them in the GI as before instead of dropping their bounce.
+	rhi::ShaderHandle flashVplProg = 0, flashGatherProg = 0;
+	const bool flashRt = r_rtFlashBounce.GetBool() && r_rtReStirDIDynamicForward.GetBool() && r_rtgiDebug.GetInteger() == 0
+		&& giLightAddr != 0 && s_sceneFastRowCount > 0
+		&& RB_RHI_FlashBounceEnsure( r, rw, rh, "rtgi_flashbounce", flashVplProg, flashGatherProg );
+	parms.particleRadius[0] = flashRt ? 1.0f : 0.0f;
 	// RT irradiance cache (docs/rtx-irradiance-cache.md): the bounce's multi-bounce feedback; slot address in u_alphaTest.xy
 	// (u_particleRadius carries the IGN rotation here). Off (default) packs nothing and the shader never touches it.
 	const bool giCache = RB_RHI_RtgiCacheBegin( r, viewDef, false );	// the standalone RTGI pass has no DI direct estimate at P: indirect-only (C2)
@@ -10396,6 +10438,25 @@ static void RB_RHI_RtgiPass( rhi::RHI *r, const viewDef_t *viewDef ) {
 	rhiRtgiDenoisedThisView = false;
 	if ( giCache ) {
 		RB_RHI_RtgiCacheResolve( r );				// fold this frame's accumulated bounce estimates into the cells
+	}
+	if ( flashRt ) {
+		// the gather rebuilds each pixel exactly as the ray pass does (its packing: inverse view, inverse projection, the
+		// rw x rh -> depth / normal mapping, the view-Y sign), unpacked even under checkerboard: every rw x rh pixel, the
+		// size of the denoised GI the apply reads. The VPL pass reads the DI gather's packing: the geometry table moves to
+		// u_particleRadius.xy and the bounce light scale to u_pbrParms.w.
+		rhi::RenderParams fp = parms;
+		fp.particleRadius[0] = fp.particleRadius[1] = fp.particleRadius[2] = fp.particleRadius[3] = 0.0f;
+		memcpy( &fp.particleRadius[0], &geoTable, sizeof( geoTable ) );
+		fp.pbrParms[3] = parms.diffuseModifier[1];
+		RB_RHI_FlashBounceVpls( r, fp, flashVplProg, globalImages->currentDepthImage, "rtgi.flash.vpl" );
+		r->GpuScopeBegin( "rtgi.flash.gather" );
+		r->BeginTargetPass( rhiFlashBounceRT, NULL );
+		RB_RHI_BindUnit( 0, globalImages->currentDepthImage );
+		RB_RHI_BindRTUnit( r, 1, rhiNormalResultRT );
+		RB_RHI_DrawFullscreen( r, flashGatherProg, fp, 0 );
+		r->EndPass();
+		r->GpuScopeEnd();
+		rhiRtgiFlashThisView = true;
 	}
 
 	// H6g: full-res NRD guides for checkerboard (the half-packed gather can't carry them)
@@ -11113,6 +11174,140 @@ static bool RB_RHI_ReStirDIGiCopy( rhi::RHI *r, const diPassCtx_t &c ) {
 	return true;
 }
 
+// r_rtFlashBounce (docs/rtx-restir-di.md "Weapon-light bounce"): the first-person weapon lights' GI bounce, rebuilt EVERY frame
+// with no random sampling, so it needs no denoiser and has no lag. The GI gather skips these lights (rtgi_bounce.glsl
+// skipForwardLights: their bounce would trail in the history); this restores it.
+//   1. restir_di_flashvpl.frag: a fixed N x N grid of rays from each weapon light (two at most: the flashlight + a muzzle flash)
+//      -> one virtual point light per hit, written to rhiFlashVplBuf
+//   2. restir_di_flashbounce.frag: every gather-res pixel sums every VPL analytically -> rhiFlashBounceRT, in the GI bounce's own
+//      encoding (demodulated SH0 + SH1); the apply adds it beside the GI (restir_di_apply.frag u_aoParms.w)
+// gp = the gather's uniforms (the surface reconstruction, the bounce scales, the light buffer, the TLAS + geometry table).
+// Needs DI lighting the scene with the combined GI in SH mode, and the weapon lights on the forward path (only that marks
+// their rows DIFORWARD - with r_rtReStirDIDynamicForward 0 they go through DI, bounce included).
+// r_rtFlashBounce rides the ReSTIR DI apply (Path Tracing, dude_rtx 2) or the RT GI pass (RT tier, dude_rtx 1). Where it
+// cannot run, say why once per cause (primary window view; re-armed when the cvar goes off or the cause changes).
+static void RB_RHI_FlashBounceWarnInactive( rhi::RHI *r, const viewDef_t *viewDef, bool vkMode ) {
+	static const char *lastWhy = NULL;
+	if ( !r_rtFlashBounce.GetBool() ) {
+		lastWhy = NULL;
+		return;
+	}
+	if ( viewDef->isSubview || !viewDef->isWindowView ) {
+		return;
+	}
+	const char *why = NULL;
+	const bool pathTraced = r_rtReStirDI.GetBool();		// dude_rtx 2: the bounce rides the DI apply; else the RT GI pass
+	if ( !vkMode || !r->SupportsRayQuery() ) {
+		why = "needs Vulkan with ray tracing hardware";
+	} else if ( !r_rtgi.GetBool() ) {
+		why = "needs RT GI (r_rtgi 1: the RT or Path Tracing tier)";
+	} else if ( !r_rtReStirDIDynamicForward.GetBool() ) {
+		why = "needs Weapon Lights Forward (r_rtReStirDIDynamicForward 1)";
+	} else if ( pathTraced && !r_rtReStirDIApply.GetBool() ) {
+		why = "on Path Tracing it needs r_rtReStirDIApply 1";
+	} else if ( pathTraced && !r_rtReStirDISH.GetBool() ) {
+		why = "on Path Tracing it needs r_rtReStirDISH 1";
+	} else if ( !pathTraced && r_rtgiDebug.GetInteger() != 0 ) {
+		why = "off while r_rtgiDebug shows the raw GI";
+	}
+	if ( why != NULL && why != lastWhy ) {
+		common->Warning( "r_rtFlashBounce is on but inactive: %s", why );
+	}
+	lastWhy = why;
+}
+
+// r_rtFlashBounce, both tiers: the VPL buffer, the VPL pass's dummy target and the gathered-bounce target at gw x gh, and the
+// two programs (the gather's differs per tier). false = no bounce this frame (the caller then leaves the weapon lights in the
+// GI as before).
+static bool RB_RHI_FlashBounceEnsure( rhi::RHI *r, int gw, int gh, const char *gatherShader,
+		rhi::ShaderHandle &vplProg, rhi::ShaderHandle &gatherProg ) {
+	if ( rhiFlashVplBuf == 0 ) {
+		rhiFlashVplBuf = RB_RHI_CreateDeviceBuffer( r, FLASH_VPL_BYTES, rhiFlashVplAddr );
+		if ( rhiFlashVplBuf == 0 ) { rhiFlashVplAddr = 0; }
+	}
+	if ( rhiFlashVplAddr == 0 ) {
+		return false;
+	}
+	if ( !RB_RHI_EnsureRTWith( r, rhiFlashVplRT, rhiFlashVplW, rhiFlashVplH, 32, 64, false,
+			[&]() { return r->CreateRenderTarget( rhi::IF_R16F, 32, 64 ); } ) ) {
+		return false;
+	}
+	if ( !RB_RHI_EnsureRTWith( r, rhiFlashBounceRT, rhiFlashBounceW, rhiFlashBounceH, gw, gh, false,
+			[&]() { return r->CreateRenderTargetRtgiMrt( gw, gh ); } ) ) {
+		return false;
+	}
+	vplProg    = r->LoadShader( "restir_di_flashvpl" );
+	gatherProg = r->LoadShader( gatherShader );
+	return vplProg && gatherProg;
+}
+
+// r_rtFlashBounce, both tiers: pack the VPL buffer / grid / light rows / scale into fp (u_clipPlane, u_parallaxParms2 - both
+// gathers read the same) and run pass 1, the VPLs. fp must already carry restir_di_flashvpl.frag's inputs in the DI gather's
+// packing (u_color.xy lights, u_rtParms.xy TLAS, u_particleRadius.xy geometry table, u_windowCoord.w light textures,
+// u_pbrParms.w the bounce light scale).
+static void RB_RHI_FlashBounceVpls( rhi::RHI *r, rhi::RenderParams &fp, rhi::ShaderHandle vplProg, idImage *depthImg, const char *scope ) {
+	const int grid  = idMath::ClampInt( 4, 32, r_rtFlashBounceGrid.GetInteger() );
+	const int nSlot = Min( s_sceneFastRowCount, RT_FAST_ROWS_MAX );
+	RB_RHI_PackAddr( &fp.clipPlane[0], rhiFlashVplAddr );			// bit-cast, NOT a value cast
+	fp.clipPlane[2] = (float)grid;
+	fp.clipPlane[3] = (float)nSlot;
+	const unsigned int rows[2] = { (unsigned int)s_sceneFastRows[0], (unsigned int)( nSlot > 1 ? s_sceneFastRows[1] : 0 ) };
+	memcpy( &fp.parallaxParms2[0], rows, sizeof( rows ) );			// bit-cast row indices
+	fp.parallaxParms2[2] = Max( 0.0f, r_rtFlashBounceScale.GetFloat() );
+	// r_rtFlashBounceHaze: the beam's glow through the haze - sigma_s exactly as vol_march (0.001 per unit at
+	// r_volDensity 1) times the haze's own weapon-light and intensity scales, so it matches the visible beam. Both gathers read
+	// .w > 0 as "loop the haze records"; 0 = off (they never touch the region).
+	float hazeCoef = 0.0f;
+	if ( r_volumetrics.GetBool() && r_rtFlashBounceHaze.GetFloat() > 0.0f ) {
+		hazeCoef = 0.001f * idMath::ClampFloat( 0.0f, 16.0f, r_volDensity.GetFloat() )
+			* idMath::ClampFloat( 0.0f, 4.0f, r_volFlashlightScale.GetFloat() )
+			* idMath::ClampFloat( 0.0f, 16.0f, r_volIntensity.GetFloat() )
+			* idMath::ClampFloat( 0.0f, 8.0f, r_rtFlashBounceHaze.GetFloat() );
+	}
+	fp.parallaxParms2[3] = hazeCoef;
+	// the VPL pass's own copy: the haze's reach (r_volMaxDist) and anisotropy, in fields its gathers read for other things
+	rhi::RenderParams vp = fp;
+	vp.pbrParms[0] = idMath::ClampFloat( 128.0f, 16384.0f, r_volMaxDist.GetFloat() );
+	vp.pbrParms[1] = idMath::ClampFloat( -0.9f, 0.9f, r_volAnisotropy.GetFloat() );
+
+	// Storage barriers on both sides: these writes after last frame's gather reads, the gather's reads after them.
+	r->FragmentStorageBarrier();
+	r->GpuScopeBegin( scope );
+	r->BeginTargetPass( rhiFlashVplRT, NULL );
+	RB_RHI_BindUnit( 0, depthImg );									// declared by the shader, unused
+	RB_RHI_DrawFullscreen( r, vplProg, vp, 0 );
+	r->EndPass();
+	r->GpuScopeEnd();
+	r->FragmentStorageBarrier();
+}
+
+static void RB_RHI_ReStirDIFlashBounce( rhi::RHI *r, const diPassCtx_t &c, const rhi::RenderParams &gp ) {
+	rhiFlashBounceThisView = false;
+	if ( !r_rtFlashBounce.GetBool() || !c.diApply || !c.combineGI || !c.shMode || !r_rtReStirDIDynamicForward.GetBool()
+			|| c.tlas == 0 || c.geoTable == 0 || c.lightAddr == 0 || s_sceneFastRowCount <= 0 ) {
+		return;
+	}
+	rhi::ShaderHandle vplProg = 0, bounceProg = 0;
+	if ( !RB_RHI_FlashBounceEnsure( r, c.rw, c.rh, "restir_di_flashbounce", vplProg, bounceProg ) ) {
+		return;
+	}
+	rhi::RenderParams fp = gp;
+	// 1. the VPLs
+	RB_RHI_FlashBounceVpls( r, fp, vplProg, c.diDepthImg, "restir.di.flash.vpl" );
+
+	// 2. the gather at the DI resolution, unpacked (sfrag = gl_FragCoord), on the gather's units 0-3
+	r->GpuScopeBegin( "restir.di.flash.gather" );
+	r->BeginTargetPass( rhiFlashBounceRT, NULL );
+	RB_RHI_BindUnit( 0, c.diDepthImg );
+	RB_RHI_BindRTUnit( r, 1, rhiNormalResultRT );
+	RB_RHI_BindRTImage( r, 2, c.diAlbedoImg );
+	RB_RHI_BindRTImage( r, 3, c.diMatImg );
+	RB_RHI_DrawFullscreen( r, bounceProg, fp, 0 );
+	r->EndPass();
+	r->GpuScopeEnd();
+	rhiFlashBounceThisView = true;
+}
+
 static void RB_RHI_ReStirDIDenoise( rhi::RHI *r, const diPassCtx_t &c, rhi::ImageHandle diConfImg, rhi::RenderTargetHandle diGuideRT, rhi::ImageHandle nrdVel, int diMainF, bool diCut, bool giSep ) {
 	const viewDef_t *viewDef = c.viewDef;
 	const int rw = c.rw;
@@ -11220,6 +11415,7 @@ static void RB_RHI_ReStirDIPass( rhi::RHI *r, const viewDef_t *viewDef ) {
 	rhiReStirDIRanThisView = false;
 	rhiReStirDIDenoisedThisView = false;	// reset on every early-out (the debug overlay gates on it)
 	rhiReStirDIGiSepThisView = false;		// (the separate bounce: decided at the gather, below)
+	rhiFlashBounceThisView = false;			// r_rtFlashBounce: decided after the gather, below
 	rhiReStirDIGiDenoisedThisView = false;
 	rhiReStirDIApplyThisView = false;		// Stage D: set below only when DI will light this view (the forward loop + apply key off it)
 	rhiReStirDIAppliedThisView = false;
@@ -11377,6 +11573,7 @@ static void RB_RHI_ReStirDIPass( rhi::RHI *r, const viewDef_t *viewDef ) {
 	if ( giSep && !RB_RHI_ReStirDIGiCopy( r, c ) ) {
 		rhiReStirDIGiSepThisView = false;		// no NRD input: the bounce of this view is lost (one frame), never mis-added
 	}
+	RB_RHI_ReStirDIFlashBounce( r, c, parms );		// r_rtFlashBounce: the weapon lights' bounce, every frame (default off: no-op)
 
 	const rhi::ImageHandle diGradConfImg = RB_RHI_ReStirDIGradient( r, c, parms, diPrevSideValid, diPrevSide, diPrevCb, nrdVel, diMainF );
 	// RT irradiance cache: resolve AFTER the gather (its accumulation atomics) and the gradient (its C3 cell resets),
@@ -12085,12 +12282,17 @@ void RB_RHI_RtgiApply( rhi::RHI *r, const viewDef_t *viewDef ) {
 	// primary fog light, so where the fog goes opaque the bounce goes with it. localParam1.z = strength,
 	// localParam1.w = the exp() coef; both 0 (no attenuation) when attenuation is off or the view has no fog.
 	RB_RHI_RtgiFogCoefs( viewDef, parms.localParam1[2], parms.localParam1[3] );
+	// r_rtFlashBounce (RT tier): the weapon lights' bounce, the GI's size, added beside it (u_color.x, unit 4)
+	const rhi::ImageHandle flashImg = ( rhiRtgiFlashThisView && rhiFlashBounceRT != 0
+		&& rhiFlashBounceW == rhiRtgiW && rhiFlashBounceH == rhiRtgiH ) ? r->GetRenderTargetImage( rhiFlashBounceRT ) : 0;
+	parms.color[0] = ( flashImg != 0 ) ? 1.0f : 0.0f;
 
 	// full-view scissor + viewport (same latent issue as RB_RHI_ReStirDIApply: the last surface draw's scissorRect
 	// is still set here whenever the SSR pass before this site early-outs, clipping the fullscreen apply to it)
 	RB_RHI_SetViewViewportScissor( r, viewDef, w, h );
 
 	RB_RHI_BindRTImage( r, 1, albedoImg );					// unit 1 = receiver albedo (prepass att3)
+	if ( flashImg != 0 ) { RB_RHI_BindRTImage( r, 4, flashImg ); } else { RB_RHI_BindUnit( 4, globalImages->whiteImage ); }
 	RB_RHI_BindUnit( 2, globalImages->currentDepthImage );	// unit 2 = depth (sky skip + bilateral)
 	// unit 3 = full-res view normal (bilateral weight). Bound even when bilat is off (the shader just doesn't
 	// sample it then) so the descriptor set is always complete; falls back to depth if the normal RT is absent.
@@ -12783,6 +12985,12 @@ void RB_RHI_ReStirDIApply( rhi::RHI *r, const viewDef_t *viewDef ) {
 		: ( rhiReStirDIGiDenoisedThisView && r->GetRtgiBounceSh1Image() != 0 ) ? r->GetRtgiBounceSh1Image() : r->GetRenderTargetImage3( rhiReStirDIGiRT );
 	const bool giAdd = giSrcImg != 0 && giSh1Img != 0;
 	parms.aoParms[2] = !giAdd ? 0.0f : ( ( rhiReStirDIGiDenoisedThisView && r->GetRtgiBounceImage() != 0 ) ? 1.0f : 2.0f );
+	// r_rtFlashBounce: the weapon lights' bounce (never denoised), added beside the GI the same way (units 13 / 14)
+	const rhi::ImageHandle flashSrcImg = ( rhiFlashBounceThisView && shResolve && rhiFlashBounceRT != 0
+		&& rhiFlashBounceW == rhiReStirDIW && rhiFlashBounceH == rhiReStirDIH ) ? r->GetRenderTargetImage( rhiFlashBounceRT ) : 0;
+	const rhi::ImageHandle flashSh1Img = ( flashSrcImg != 0 ) ? r->GetRenderTargetImage3( rhiFlashBounceRT ) : 0;
+	const bool flashAdd = flashSrcImg != 0 && flashSh1Img != 0;
+	parms.aoParms[3] = flashAdd ? 1.0f : 0.0f;
 	// SH resolve (u_sh1 on unit 6, inverse view below). 2 = + full-res specular re-shade (r_rtReStirDISpecReshade): the
 	// buffer is diffuse-only, so the apply rebuilds a sharp GGX highlight from the SH direction + the full-res normal.
 	const bool diSpecReshade = shResolve && r_rtReStirDISpecReshade.GetBool();
@@ -12858,7 +13066,8 @@ void RB_RHI_ReStirDIApply( rhi::RHI *r, const viewDef_t *viewDef ) {
 		RB_RHI_BindUnit( 9, globalImages->blackImage );
 		RB_RHI_BindUnit( 10, globalImages->blackImage );
 	}
-	RB_RHI_DrawFullscreen( r, prog, parms, srcImg, GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE );
+	RB_RHI_DrawFullscreen( r, prog, parms, srcImg, GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE,
+		flashAdd ? flashSrcImg : 0, flashAdd ? flashSh1Img : 0 );
 	RB_RHI_ForgetTexBinds();
 	rhiReStirDIAppliedThisView = true;
 }
@@ -14360,6 +14569,7 @@ static void RB_RHI_PrepareViewLighting( rhi::RHI *r, const viewDef_t *viewDef, b
 	// (rtgi.ray / rtgi.guides / rtgi.conf / rtgi.denoise) for r_vkGpuTime 2, so the ray trace and the NRD
 	// denoise are timed separately — scopes do not nest, so there is no outer "rtgi" scope here.
 	RB_RHI_RtgiPass( r, viewDef );
+	RB_RHI_FlashBounceWarnInactive( r, viewDef, vkMode );
 	// H7 ReSTIR DI (docs/rtx-restir-di.md): fresh 1-spp direct-lighting gather of the scene lights, then the
 	// shared NRD REBLUR_DIFFUSE denoise (+ history-confidence), RTGI-style. Behind r_rtReStirDI (default off).
 	// Reuses the same sealed depth + normal G-buffer; nothing consumes its output in the lit scene yet

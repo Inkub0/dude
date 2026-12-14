@@ -143,6 +143,7 @@ exclusive until DI gets its own NRD instance (fine while DI is debug-only).
 | `r_rtReStirDICheckerboard` | 1 | trace a half-pixel checkerboard (packed left), NRD reconstructs via a full-res guide pass + IN_MV. |
 | `r_rtReStirDIBilateralUpscale` | 1 | depth+normal-aware upscale of a reduced-res gather (vs bilinear); inert at full res. |
 | `r_rtReStirDIDynamicForward` | 1 | **R6 bool:** 1 = first-person weapon lights stay forward (masked out of DI anyway), 0 = none (every light through DI). The gradient handles all other lights; the old mode-1 fast-light rules + handover crossfade were removed. |
+| `r_rtFlashBounce` | 1 | the weapon lights' GI bounce from virtual point lights, rebuilt every frame (zero lag, no denoiser), on the RT and Path Tracing tiers. Needs RT GI + `r_rtReStirDIDynamicForward 1` (Path Tracing also DI apply + SH). See "Weapon-light bounce". `r_rtFlashBounceGrid` 32 (N x N rays per light, 4..32), `r_rtFlashBounceScale` 4, `r_rtFlashBounceHaze` 2 (the beam's glow through the haze; needs `r_volumetrics`). |
 | `r_rtReStirDIHistory` | 2 | NRD history length (its own; no longer borrows `r_rtgiHistory`). 2..63. |
 | `r_rtReStirDIHistoryFix` | 4 | `historyFixFrameNum`; moving-part lever. 0 = NRD default (3). |
 | `r_rtReStirDIEdgeStop` | 1.3 | edge-stopping scale (ReLAX `lobeAngleFraction`); grate lever, costs detail. 0/1 = no scaling. |
@@ -1298,3 +1299,84 @@ got its own prepass / phi / fast clamp / anti-firefly (30 / 2.0 / 2.5 / on). Ret
 **Default ON** (user decision, an exception to the opt-in rule): inert unless ReSTIR DI + RT GI + SH run, and NRD only adds the
 second ReLAX's history pool in that case. Exposed in the settings menu, DI Denoiser -> Separate GI Denoise.
 
+## Weapon-light bounce (2026-12-14, `feat/restir-flashlight-bounce`, USER-VERIFIED on the RT tier 12-14; DEFAULT ON 12-14 with the user's values: grid 32, scale 4, haze 2)
+
+**Problem.** The flashlight and muzzle flashes stay on the forward path (`r_rtReStirDIDynamicForward 1`) because DI's
+denoiser history made them trail (2026-10-08). Their direct light is instant, but they have **no GI bounce**: the GI
+gather skips them (`rtgi_bounce.glsl` `skipForwardLights`), because a bounce that went through the GI history (2 s since
+the separate GI denoise) would trail even worse. A flashlight in a dark room lights a spot and nothing around it.
+
+**Tiers.** Both RT GI tiers. Path Tracing (`dude_rtx 2`): the gather is `restir_di_flashbounce.frag` at the DI resolution,
+added at the DI apply in the GI's SH encoding. RT tier (`dude_rtx 1`, added 12-14 after the first test there showed no change):
+the standalone RT GI gather (`rtgi_ray.frag`) bounced the weapon lights itself, through its denoiser history (they trailed);
+with the cvar on it skips them (`u_particleRadius.x` -> `skipForwardLights`), `rtgi_flashbounce.frag` gathers the same VPLs at
+the RT GI resolution (unpacked even under checkerboard, the size of the denoised GI), and `rtgi_apply.frag` adds it to the
+decoded GI per bilateral tap (unit 4, `u_color.x`), before the fog fade, `r_rtgiIntensity` and the receiver albedo. The skip is
+decided before the trace with the resources already ensured, so a failed allocation leaves the weapon lights in the GI. GPU
+scopes: `rtgi.flash.vpl`, `rtgi.flash.gather`. The ImGui controls sit in the ReSTIR DI group on Path Tracing and in the RT GI
+group (Appearance) on the RT tier. Where the bounce cannot run, the cvar prints the reason once to the console.
+
+**Approach: instant radiosity, deterministic.** Lag comes from temporal accumulation, and accumulation exists only to
+remove noise. So the weapon-light bounce is built with no random sampling at all, and needs no history:
+
+1. `restir_di_flashvpl.frag` traces a **fixed** N x N grid of rays from each weapon light (two at most) and stores one
+   virtual point light (VPL) per hit: its position, normal, patch area and outgoing light. A projected light's grid is its
+   own (s, t) texture square: the ray through (s, t) is where the planes `S - sQ` and `T - tQ` meet, and the cell's
+   solid angle comes from central differences. A point light uses a Fibonacci sphere. The grid is fixed in the light's
+   space, so as the beam sweeps, each VPL slides over the geometry instead of jumping between random spots.
+2. `restir_di_flashbounce.frag` runs at the DI gather resolution and sums every VPL at every pixel analytically:
+   `(1/pi) Li cos_receiver cos_vpl A / (d^2 + A/pi)`. This is the disc form of the point-light formula: it stays bounded on
+   top of the patch, where the classic `1/d^2` blows up. The output uses the GI bounce's own encoding (demodulated SH0 +
+   SH1, with `r_rtgiIntensity`, fog and the same demodulation factor).
+3. The apply adds it beside the separate GI before the SH resolve (`restir_di_apply.frag` `u_aoParms.w`, units 13 / 14 via
+   new optional `RB_RHI_DrawFullscreen` arguments). The bump ratio, the specular re-shade, AO and the remodulation then
+   treat it exactly like the rest of the bounce.
+
+Nothing in it depends on a previous frame, so the bounce follows the beam the frame it moves. No double counting: DI and
+the GI gather still skip the weapon lights, and their direct light stays forward.
+
+**Units.** A VPL stores `Li = albedo(H) * colour * atten * cos * r_rtgiLightScale`, the GI bounce's `Li` exactly, and
+`A = omega r^2 / cos` (the cosine floored at 0.1 in both, so `Li * A` stays exact). A cosine-sampled bounce ray estimates
+`(1/pi) Int Li cos`, which is what the sum computes.
+
+**Cost.** Fixed and small: the VPL pass is 2 x N^2 rays; the gather is N^2 (x 2 with a muzzle flash) cheap loop
+iterations per DI-res pixel, with uniform (non-divergent) buffer reads. GPU scopes `restir.di.flash.vpl` /
+`restir.di.flash.gather` in `r_vkGpuTime 2`. Off = no pass runs and the apply's branch is never taken (bit-identical).
+
+**Known limits (v1).**
+- No visibility between a VPL and the receiver: light can reach round a corner. The light sits at the camera, so the
+  VPLs are mostly surfaces the camera sees too, which limits the leaks. If they show, the follow-up is one shadow ray per
+  pixel to the strongest VPL.
+- Only the first bounce of the weapon light; the irradiance cache never learns it (as before).
+- Only active with the combined GI in SH mode (the PT tiers' defaults) and `r_rtReStirDIDynamicForward 1`.
+
+**Test plan (user).** Path Tracing tier, dark room, flashlight on:
+1. `r_rtFlashBounce 0/1` A/B: walls and floor around the beam's spot should pick up soft coloured light; the spot itself
+   should not change much (its direct light is forward, as before).
+2. Sweep the flashlight fast: the bounce must move with the beam with no trail or ghost.
+3. Look for leaks (light behind a pillar or through a thin wall from a spot on the other side) and for a bright glow
+   right next to the camera (would mean the rays hit the player's own weapon or body).
+4. `r_vkGpuTime 2`: the two `restir.di.flash.*` scopes at grid 16, and at 8 / 32.
+5. `r_rtFlashBounceScale` if the bounce reads too strong or weak against the GI from the placed lights.
+
+
+### Beam haze glow (2026-12-14, `r_rtFlashBounceHaze`, USER-VERIFIED 12-14, default 2)
+
+The visible beam (volumetric haze, `r_volumetrics`) lights nothing: in real fog the light the haze scatters out of the beam
+also reaches the walls beside it. The prototype adds that as more deterministic VPLs, so it has no lag either:
+
+- `restir_di_flashvpl.frag`: every 2 x 2 block of the ray grid (its even cell's ray) drops `FLASH_HAZE_K` = 4 point lights
+  along the ray, evenly spaced from the light to the hit (or the light's reach on a miss), capped at `r_volMaxDist`. A
+  segment `dt` at distance `t` carries flux `E * omega_block * t^2` (E = colour * atten across the beam, Doom units) and the
+  haze scatters `sigma_s * dt` of it. Records sit in their own region of the VPL buffer (now 4 x 1024 records: two slots of
+  surface VPLs, two of haze VPLs).
+- Both gathers: `E_P = flux * sigma_s * dt * phase / (4 pi) * cos_receiver / (d^2 + s^2)`, with the haze's own normalized
+  Henyey-Greenstein phase (`r_volAnisotropy`, isotropic = 1 as `vol_scatter.glsl`) toward the receiver, and `s^2 =
+  dt^2 / 4 + omega_block t^2` (the segment's size) bounding it next to the beam. No normal on the source (it is air).
+- `sigma_s` is the march's (`0.001 * r_volDensity` per unit) times `r_volFlashlightScale * r_volIntensity *
+  r_rtFlashBounceHaze`, so 1 matches the visible beam. Needs `r_volumetrics`; the gathers skip the region when it is 0.
+- Cost: `ceil(N/2)^2 * 4` extra VPLs per light at every pixel (256 at grid 16, the same as the surface VPLs: about double
+  the gather).
+- Limits: no visibility from a haze VPL to the receiver (as the surface VPLs); a muzzle flash's Fibonacci grid takes every
+  other index in each direction, which is uneven but sums to the full sphere; Doom's spots do not fall off with distance,
+  so the far beam is the brightest source (the visible haze shows the same).

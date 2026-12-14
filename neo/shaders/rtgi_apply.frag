@@ -13,6 +13,8 @@
 //   u_screenCorrection.xy = 1 / viewSize   (gl_FragCoord -> [0,1] uv; the reduced-res GI buffer
 //                           bilinear-upscales at this uv, the full-res albedo samples 1:1)
 //   u_depthTexRecip.xy    = gl_FragCoord -> _currentDepth tc (sky skip)
+//   u_color.x             = r_rtFlashBounce: 1 = add the weapon lights' bounce (unit 4, linear, the GI buffer's size;
+//                           rtgi_flashbounce.frag) to the decoded GI, footprint for footprint
 
 #include "renderparms.glsl"
 
@@ -20,6 +22,7 @@ SAMPLER_BINDING(0) uniform sampler2D u_gi;            // gathered indirect radia
 SAMPLER_BINDING(1) uniform sampler2D u_albedo;        // receiver albedo (RTGI prepass attachment 3), full res
 SAMPLER_BINDING(2) uniform sampler2D u_currentDepth;
 SAMPLER_BINDING(3) uniform sampler2D u_normalBuffer;  // full-res view-space normal (xyz), for the bilateral weight
+SAMPLER_BINDING(4) uniform sampler2D u_flash;         // r_rtFlashBounce: the weapon lights' bounce (linear, GI res), u_color.x
 
 VARY(0) in vec2 var_TexCoord;
 
@@ -32,6 +35,13 @@ layout(location = 0) out vec4 fragColor;
 vec3 nrdYCoCgToLinear( vec3 c ) {
 	float t = c.x - c.z;
 	return max( vec3( t + c.y, c.x + c.z, t - c.y ), vec3( 0.0 ) );
+}
+
+// the GI at uv, decoded, plus the weapon lights' bounce when r_rtFlashBounce made one this view
+vec3 giAt( vec2 uv ) {
+	vec3 g = nrdYCoCgToLinear( texture( u_gi, uv ).rgb );
+	if ( u_color.x > 0.5 ) { g += max( texture( u_flash, uv ).rgb, vec3( 0.0 ) ); }
+	return g;
 }
 
 float linDepth( float raw ) { return -1.0 / ( min( raw, 0.9994 ) * depth_consts.x + depth_consts.y ); }	// positive linear view depth
@@ -70,12 +80,12 @@ void main() {
 			float dw  = exp( -abs( d0 - dk ) / max( d0, 1.0 ) * u_localParam1.x );		// relative depth (scale-invariant)
 			float nw  = pow( max( dot( n0, nk ), 0.0 ), u_localParam1.y );
 			float w   = bw[k] * dw * nw;
-			sum  += nrdYCoCgToLinear( texture( u_gi, gUV ).rgb ) * w;
+			sum  += giAt( gUV ) * w;
 			wsum += w;
 		}
-		gi = ( wsum > 1.0e-4 ) ? sum / wsum : nrdYCoCgToLinear( texture( u_gi, uv ).rgb );	// degenerate: fall back to bilinear
+		gi = ( wsum > 1.0e-4 ) ? sum / wsum : giAt( uv );	// degenerate: fall back to bilinear
 	} else {
-		gi = nrdYCoCgToLinear( texture( u_gi, uv ).rgb );			// plain bilinear (baseline)
+		gi = giAt( uv );			// plain bilinear (baseline)
 	}
 	// Fog-aware GI (r_rtgiFogAttenuate): this additive apply runs BEFORE the fog blend, so without this a
 	// far surface keeps its full bounce and the distance fog reads washed out. Fade GI by the same ramp the
