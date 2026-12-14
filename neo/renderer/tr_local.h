@@ -1173,6 +1173,10 @@ extern idCVar r_rtReStirDI;					// H7 ReSTIR DI: reservoir resampling of the sce
 extern idCVar r_rtLightTextures;			// RT scene-light buffer carries + samples each light's projection cookie / falloff ramp (bindless); 0 = analytic frustum attenuation
 extern idCVar r_rtReStirDIApply;			// ReSTIR DI lights the scene: deferred G-buffer shade + additive apply + forward per-light suppression (Stage D)
 extern idCVar r_rtReStirDIDynamicForward;	// ReSTIR DI: keep first-person weapon lights forward (R6: bool; the gradient confidence handles every other light in DI)
+extern idCVar r_rtFlashBounce;			// ReSTIR DI + RT GI: the weapon lights' bounce from virtual point lights, every frame (zero lag)
+extern idCVar r_rtFlashBounceGrid;		// its VPL grid side per light (N x N)
+extern idCVar r_rtFlashBounceScale;
+extern idCVar r_rtFlashBounceHaze;			// r_rtFlashBounce: the beam's haze glow (0 = off)		// its strength
 extern idCVar r_rtReStirDISH;				// ReSTIR DI: SH denoise (direction + full-res cosine resolve) so bump detail survives
 extern idCVar r_rtReStirDISpecReshade;		// ReSTIR DI: diffuse-only buffer + full-res GGX specular rebuilt in the apply (sharp glint)
 extern idCVar r_rtReStirDICandidates;		// ReSTIR DI: light candidates per pixel before the reservoir pick (0 = every light, exhaustive RIS)

@@ -15,7 +15,7 @@
 //   u_modelViewMatrix     = inverse view (view -> world)
 //   u_localParam0         = ( 1/proj00, 1/proj11, gatherRadius, emissive peak clamp )
 //   u_localParam1         = ( frameIndex (advances the R2 bounce-direction sequence, rtgi_bounce.glsl), shadow-ray gate, checkerboard parity, eye-pullback per unit depth )
-//   u_particleRadius      = ( unused - was the IGN rotation, replaced by the per-fragment R2 sequence )
+//   u_particleRadius.x    = r_rtFlashBounce: 1 = skip the weapon (DIFORWARD) lights, rtgi_flashbounce.frag bounces them lag-free
 //   u_color               = ( scene-light buffer addr lo/hi bit-cast, light count, ambient floor at the hit )
 //   u_diffuseModifier     = ( emissive glow scale, light brightness scale, frustum gate, real-lights enable )
 //   u_screenCorrection.xy = 1 / raySize   (gl_FragCoord -> [0,1] uv)
@@ -144,7 +144,7 @@ void main() {
 	bp.gate           = u_diffuseModifier.z > 0.5;
 	bp.texturedLights = u_windowCoord.w > 0.5;
 	bp.shadowRay      = u_localParam1.y > 0.5;
-	bp.skipForwardLights = false;			// RTGI's own pass bounces every light (no forward/DI split here)
+	bp.skipForwardLights = u_particleRadius.x > 0.5;	// every light, unless r_rtFlashBounce bounces the weapon lights (rtgi_flashbounce.frag)
 	bp.grid.gridAddr  = uvec2( 0u );		// L3: no light grid in the standalone RTGI pass (it bounces every light, incl. DIFORWARD; the grid excludes those)
 	bp.grid.slots     = 0u;
 	bp.radius         = u_localParam0.z;

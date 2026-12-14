@@ -5565,6 +5565,27 @@ static void DrawDbgGroup_RTShadows()
 	}
 }
 
+// r_rtFlashBounce: shown in ONE group at a time (the same labels twice would share ImGui ids) - the ReSTIR DI group on Path
+// Tracing (r_rtReStirDI), the RT GI group on the RT tier, matching where the engine runs it
+static void DrawFlashBounceControls() {
+	CvarCheckbox( "Weapon Light Bounce", r_rtFlashBounce, "Give the flashlight and muzzle flashes a GI bounce with no lag: "
+		"rebuilt every frame from a fixed grid of rays from the light (virtual point lights), with no random sampling and "
+		"so no denoiser to trail behind the beam. The direct light stays as it was. Needs RT GI and 'Weapon Lights "
+		"Forward' (ReSTIR group, on by default). Light can reach round a corner (no visibility test yet). (r_rtFlashBounce)" );
+	if ( r_rtFlashBounce.GetBool() ) {
+		CvarSliderI( "Bounce Grid", r_rtFlashBounceGrid, 4, 32, "Rays per weapon light, per side (N x N virtual lights). "
+			"More = smoother as the beam crosses edges; the cost grows with N x N at every pixel. (r_rtFlashBounceGrid)" );
+		CvarSliderF( "Bounce Strength", r_rtFlashBounceScale, 0.0f, 4.0f, "%.2f", "The weapon-light bounce relative to the "
+			"GI's own light units. (r_rtFlashBounceScale)" );
+		CvarSliderF( "Beam Haze Glow", r_rtFlashBounceHaze, 0.0f, 4.0f, "%.2f", "The glow the flashlight beam casts "
+			"through the volumetric haze onto nearby surfaces (the light the haze scatters out of the beam). Follows the haze "
+			"settings so it matches the visible beam; needs Volumetric Lighting. 1 = physical, 0 = off. (r_rtFlashBounceHaze)" );
+		if ( !r_rtReStirDIDynamicForward.GetBool() && !s_rows.filtering ) {
+			SettingsNoteDisabled( "Inactive: needs 'Weapon Lights Forward' (r_rtReStirDIDynamicForward 1)." );
+		}
+	}
+}
+
 static void DrawDbgGroup_RTGI()
 {
 	// Live tuning + debug view for ray-traced one-bounce GI (docs/rtx-rtgi.md). The on/off toggle is
@@ -5661,6 +5682,9 @@ static void DrawDbgGroup_RTGI()
 		CvarSliderF( "Ray Length", r_rtgiRadius, 8.0f, 4096.0f, "%.0f units", "How far a bounce ray looks for the surface whose "
 			"light it gathers. Longer = broader colour bleed and more distant bounce; shorter concentrates GI nearby and is "
 			"cheaper on traversal. Default 1440. (r_rtgiRadius)" );
+		if ( !giRidesDI ) {
+			DrawFlashBounceControls();				// RT tier: the RT GI pass runs it (Path Tracing: the ReSTIR DI group)
+		}
 	}
 
 	// --- Irradiance cache: multi-bounce (docs/rtx-irradiance-cache.md) ---
@@ -5881,6 +5905,9 @@ static void DrawDbgGroup_ReStirDI()
 		"anyway. Every other light (including moving, flickering and (re)appearing lights) rides DI + the gradient "
 		"confidence, which resets NRD history exactly where the lighting changes. 0 = every light through DI "
 		"(laggy flashlight; A/B only). (r_rtReStirDIDynamicForward)" );
+	if ( r_rtReStirDI.GetBool() ) {
+		DrawFlashBounceControls();					// Path Tracing: the bounce rides the DI apply (the RT GI group shows it otherwise)
+	}
 
 	// ===== Debug View: the DI buffer blitted over the scene =====
 	SettingsHeading( "Debug View" );
