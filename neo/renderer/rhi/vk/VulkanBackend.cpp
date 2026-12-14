@@ -3494,6 +3494,7 @@ uint64_t VulkanBackend::ComputeGfxCfgSignature() const {
 	// r_rtgi, mixed above.)
 	mixB( r_rtReStirDI ); mixB( r_rtReStirDIApply ); mixB( r_rtReStirDICheckerboard );
 	mixI( r_rtReStirDIDebug );
+	mixI( r_rtFlashBounceRes );					// r_rtFlashBounce: sizes the low-res gather target (rhiFlashLowRT)
 	mixB( r_nrdSigma );							// R0: changes the NRD instance's denoiser table (NrdCreate rebuild)
 	mixB( r_rtReStirDIGiSeparate );				// adds the separate bounce's RELAX_DIFFUSE_SH to the NRD instance (NrdCreate rebuild)
 	// R6: DI is ReLAX-only; the ReLAX pair joins the instance whenever r_rtReStirDI is on (already mixed above)

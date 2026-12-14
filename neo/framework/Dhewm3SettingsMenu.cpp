@@ -5577,6 +5577,9 @@ static void DrawFlashBounceControls() {
 			"More = smoother as the beam crosses edges; the cost grows with N x N at every pixel. (r_rtFlashBounceGrid)" );
 		CvarSliderF( "Bounce Strength", r_rtFlashBounceScale, 0.0f, 4.0f, "%.2f", "The weapon-light bounce relative to the "
 			"GI's own light units. (r_rtFlashBounceScale)" );
+		CvarSliderI( "Bounce Resolution", r_rtFlashBounceRes, 1, 4, "Gather the bounce at 1/N of the GI resolution per axis, then "
+			"rebuild it with a depth + normal aware upsample. The bounce is very soft, so little is lost; the gather costs 1/N^2. "
+			"1 = every pixel (the most expensive). (r_rtFlashBounceRes)" );
 		CvarSliderF( "Beam Haze Glow", r_rtFlashBounceHaze, 0.0f, 4.0f, "%.2f", "The glow the flashlight beam casts "
 			"through the volumetric haze onto nearby surfaces (the light the haze scatters out of the beam). Follows the haze "
 			"settings so it matches the visible beam; needs Volumetric Lighting. 1 = physical, 0 = off. (r_rtFlashBounceHaze)" );

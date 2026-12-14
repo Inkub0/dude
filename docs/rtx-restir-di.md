@@ -143,7 +143,7 @@ exclusive until DI gets its own NRD instance (fine while DI is debug-only).
 | `r_rtReStirDICheckerboard` | 1 | trace a half-pixel checkerboard (packed left), NRD reconstructs via a full-res guide pass + IN_MV. |
 | `r_rtReStirDIBilateralUpscale` | 1 | depth+normal-aware upscale of a reduced-res gather (vs bilinear); inert at full res. |
 | `r_rtReStirDIDynamicForward` | 1 | **R6 bool:** 1 = first-person weapon lights stay forward (masked out of DI anyway), 0 = none (every light through DI). The gradient handles all other lights; the old mode-1 fast-light rules + handover crossfade were removed. |
-| `r_rtFlashBounce` | 1 | the weapon lights' GI bounce from virtual point lights, rebuilt every frame (zero lag, no denoiser), on the RT and Path Tracing tiers. Needs RT GI + `r_rtReStirDIDynamicForward 1` (Path Tracing also DI apply + SH). See "Weapon-light bounce". `r_rtFlashBounceGrid` 32 (N x N rays per light, 4..32), `r_rtFlashBounceScale` 4, `r_rtFlashBounceHaze` 2 (the beam's glow through the haze; needs `r_volumetrics`). |
+| `r_rtFlashBounce` | 1 | the weapon lights' GI bounce from virtual point lights, rebuilt every frame (zero lag, no denoiser), on the RT and Path Tracing tiers. Needs RT GI + `r_rtReStirDIDynamicForward 1` (Path Tracing also DI apply + SH). See "Weapon-light bounce". `r_rtFlashBounceGrid` 16 (N x N rays per light, 4..32), `r_rtFlashBounceScale` 4, `r_rtFlashBounceHaze` 2 (the beam's glow through the haze; needs `r_volumetrics`). |
 | `r_rtReStirDIHistory` | 2 | NRD history length (its own; no longer borrows `r_rtgiHistory`). 2..63. |
 | `r_rtReStirDIHistoryFix` | 4 | `historyFixFrameNum`; moving-part lever. 0 = NRD default (3). |
 | `r_rtReStirDIEdgeStop` | 1.3 | edge-stopping scale (ReLAX `lobeAngleFraction`); grate lever, costs detail. 0/1 = no scaling. |
@@ -1299,7 +1299,7 @@ got its own prepass / phi / fast clamp / anti-firefly (30 / 2.0 / 2.5 / on). Ret
 **Default ON** (user decision, an exception to the opt-in rule): inert unless ReSTIR DI + RT GI + SH run, and NRD only adds the
 second ReLAX's history pool in that case. Exposed in the settings menu, DI Denoiser -> Separate GI Denoise.
 
-## Weapon-light bounce (2026-12-14, `feat/restir-flashlight-bounce`, USER-VERIFIED on the RT tier 12-14; DEFAULT ON 12-14 with the user's values: grid 32, scale 4, haze 2)
+## Weapon-light bounce (2026-12-14, `feat/restir-flashlight-bounce`, USER-VERIFIED on the RT tier 12-14; DEFAULT ON 12-14 with the user's values: grid 16 (was 32, lowered for cost), scale 4, haze 2)
 
 **Problem.** The flashlight and muzzle flashes stay on the forward path (`r_rtReStirDIDynamicForward 1`) because DI's
 denoiser history made them trail (2026-10-08). Their direct light is instant, but they have **no GI bounce**: the GI
@@ -1380,3 +1380,39 @@ also reaches the walls beside it. The prototype adds that as more deterministic 
 - Limits: no visibility from a haze VPL to the receiver (as the surface VPLs); a muzzle flash's Fibonacci grid takes every
   other index in each direction, which is uneven but sums to the full sphere; Doom's spots do not fall off with distance,
   so the far beam is the brightest source (the visible haze shows the same).
+
+### Cluster-tree gather (2026-12-14, tried and DROPPED the same day)
+
+**Problem.** With the user's defaults (grid 32, haze on) every gather pixel summed 1024 surface + 1024 haze VPLs per weapon
+light: frame 9 -> 21 ms on the Path Tracing tier.
+
+**Fix (lightcuts-style, deterministic).** `restir_di_flashtree.frag` (inside the `*.flash.vpl` scope, after the VPL pass)
+builds a 5-level quadtree over the grid each frame: every node stores its leaves' flux-weighted centroid, summed flux, mean
+normal (surface; shorter where the normals disagree) or beam direction (haze), softening and bounding radius R. The gathers
+(`flash_gather.glsl`, shared by both tiers) walk it from the root: a node farther than `2 TAU R` (TAU = 3) is one light, a
+node nearer than `TAU R` is opened, and in between both are blended by distance, so the cut moves smoothly with the beam and
+leaves no seam. A level-1 node opens straight to its 4 cells (surface) or its block's 4 samples (haze). Nodes wholly behind
+the receiver are skipped. Still no randomness and no history: no noise, no lag.
+
+(Built as `restir_di_flashtree.frag` + a `r_rtFlashBounceTree` A/B cvar; both removed again, see below.)
+
+**First measurement (12-14, Path Tracing, grid 32 + haze 2):** with the tree, `restir.di.flash.gather` was still **13.2 ms**
+(frame 10.4 -> 24.7 ms) and `restir.di.flash.vpl` 0.68 ms (VPLs + tree build). The tree barely opens less than the full sum
+on screen: the receivers ARE the lit spot (near every surface node), and a haze node spans its rays' whole length (its R is
+half the beam), so haze nodes never aggregate. And divergent per-pixel tree walks lose the brute loop's uniform (broadcast)
+buffer reads.
+
+### Low-res gather + bilateral upsample (2026-12-14, `r_rtFlashBounceRes` default 4)
+
+The bounce is very low-frequency, so the gather now runs at 1/F of the gather grid per axis (F = `r_rtFlashBounceRes`, 1..4;
+the gather cost falls by 1/F^2, 1/16 at the default). Each low pixel shades the centre pixel of its F x F block
+(`floor( fc ) F + floor( F / 2 )`), and `flash_upsample.frag` (both tiers, scope `*.flash.up`) rebuilds the grid from the 2 x 2
+low pixels round each pixel, weighted bilinear x depth likeness x normal likeness at the pixel each tap shaded (the
+`rtgi_apply.frag` weights), so nothing bleeds across silhouettes; a pixel no tap resembles takes the best-matching tap.
+F = 1 skips the upsample (the gather writes the grid, as before). The low target (`rhiFlashLowRT`) is sized by F, so the cvar
+joins `ComputeGfxCfgSignature`.
+
+**Measured (12-14, Path Tracing, grid 32 + haze 2, tree still on):** 96.25 -> 79.75 fps (10.4 -> 12.5 ms, +2.1 ms) against
++14.3 ms at full res. **The tree is removed:** at full res it was no faster than the plain sum (13.2 ms vs ~12 ms) and its
+build cost ~0.6 ms (one fragment per node, the root reading all 1024 leaves twice), so the gather is the plain sum over every
+VPL (`flash_gather.glsl`, uniform broadcast reads) and the buffer is back to 4 x 1024 records.
