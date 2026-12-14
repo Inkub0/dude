@@ -400,7 +400,13 @@ idCVar r_hdrEyeAdaptDebug( "r_hdrEyeAdaptDebug", "0", CVAR_RENDERER | CVAR_BOOL,
 idCVar r_fsr( "r_fsr", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "AMD FSR2 temporal anti-aliasing (Native-AA; docs/fsr-temporal-pipeline.md R1; Vulkan only). Forces the RGBA16F scene buffer on (FSR2's HDR input), auto-enables motion vectors + sub-pixel jitter, resolves the scene before the HUD, and replaces FXAA/SMAA with FSR2's RCAS. Off = the frame is unchanged" );
 // DUDE DLSS (docs/dlss.md): NVIDIA DLSS resolves the primary view instead of FSR2 when the driver's NGX
 // runtime and the player's libnvidia-ngx-dlss.so.* are present; otherwise r_fsr decides as before.
-idCVar r_dlss( "r_dlss", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "NVIDIA DLSS temporal anti-aliasing (DLAA; Vulkan on NVIDIA RTX, needs libnvidia-ngx-dlss.so.* next to the executable; falls back to r_fsr when unavailable; docs/dlss.md)" );
+idCVar r_dlss( "r_dlss", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "NVIDIA DLSS temporal anti-aliasing / upscaling (r_dlssMode, r_dlssPreset; Vulkan on NVIDIA RTX, needs libnvidia-ngx-dlss.so.* next to the executable; falls back to r_fsr when unavailable; docs/dlss.md)" );
+// DUDE DLSS quality mode (docs/dlss.md D3): the render size is the one NVIDIA's library recommends for the mode;
+// Custom renders at r_fsrScale (the render scale FSR2 uses too), within the range DLSS Quality accepts
+idCVar r_dlssMode( "r_dlssMode", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "DLSS quality mode: 0 = DLAA (native), 1 = Quality, 2 = Balanced, 3 = Performance, 4 = Ultra Performance, 5 = Custom (renders at r_fsrScale, 0.5-1.0)", 0, 5, idCmdSystem::ArgCompletion_Integer<0,5> );
+// DUDE DLSS model (docs/dlss.md D3): auto = K on RTX 20/30 (the 4.5 models L/M cost about twice as much there),
+// the library's default per mode on RTX 40 and newer (K for DLAA/Quality/Balanced, M Performance, L Ultra Performance)
+idCVar r_dlssPreset( "r_dlssPreset", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "DLSS model: 0 = auto, 1 = K, 2 = L, 3 = M", 0, 3, idCmdSystem::ArgCompletion_Integer<0,3> );
 idCVar r_fsrSharpness( "r_fsrSharpness", "0.8", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "FSR2 RCAS sharpening amount (needs r_fsr): 0 = off, 1 = maximum", 0.0f, 1.0f );
 // DUDE FSR2 sub-native upscaling (docs/fsr-temporal-pipeline.md): the primary world view renders
 // at this fraction of the display size and FSR2 upscales it. Every screen-space and ray-traced

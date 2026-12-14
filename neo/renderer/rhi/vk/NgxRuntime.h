@@ -192,8 +192,10 @@ public:
 
 	// Super Resolution: availability (library found + supported), the driver's init result
 	bool			SuperResolutionAvailable( int *initResult ) const;
-	// the recommended render size for an output size + quality mode
-	bool			OptimalRenderSize( unsigned outW, unsigned outH, dudeNgx::QualityMode mode, unsigned *renderW, unsigned *renderH ) const;
+	// the recommended render size for an output size + quality mode; minW / minH (optional) receive the smallest
+	// render size the mode accepts (any size from there up to the output size works for it)
+	bool			OptimalRenderSize( unsigned outW, unsigned outH, dudeNgx::QualityMode mode, unsigned *renderW, unsigned *renderH,
+						unsigned *minW = NULL, unsigned *minH = NULL ) const;
 	// create / release a Super Resolution feature (records into cmd)
 	dudeNgx::FeatureHandle *CreateSuperResolution( VkDevice device, VkCommandBuffer cmd, unsigned renderW, unsigned renderH,
 						unsigned outW, unsigned outH, dudeNgx::QualityMode mode, dudeNgx::SrPreset preset, int flags, dudeNgx::Result *result );

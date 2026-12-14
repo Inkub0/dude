@@ -39,6 +39,8 @@ static const char *	KEY_WIDTH				= "Width";
 static const char *	KEY_HEIGHT				= "Height";
 static const char *	KEY_OUT_WIDTH			= "OutWidth";
 static const char *	KEY_OUT_HEIGHT			= "OutHeight";
+static const char *	KEY_DYN_MIN_WIDTH		= "DLSS.Get.Dynamic.Min.Render.Width";
+static const char *	KEY_DYN_MIN_HEIGHT		= "DLSS.Get.Dynamic.Min.Render.Height";
 static const char *	KEY_QUALITY				= "PerfQualityValue";
 static const char *	KEY_RTX_VALUE			= "RTXValue";
 static const char *	KEY_CREATION_NODE		= "CreationNodeMask";
@@ -206,9 +208,12 @@ bool NgxRuntime::SuperResolutionAvailable( int *initResult ) const {
 NgxRuntime::OptimalRenderSize
 ====================
 */
-bool NgxRuntime::OptimalRenderSize( unsigned outW, unsigned outH, QualityMode mode, unsigned *renderW, unsigned *renderH ) const {
+bool NgxRuntime::OptimalRenderSize( unsigned outW, unsigned outH, QualityMode mode, unsigned *renderW, unsigned *renderH,
+		unsigned *minW, unsigned *minH ) const {
 	*renderW = outW;
 	*renderH = outH;
+	if ( minW ) { *minW = outW; }
+	if ( minH ) { *minH = outH; }
 	if ( !initialized ) {
 		return false;
 	}
@@ -232,6 +237,11 @@ bool NgxRuntime::OptimalRenderSize( unsigned outW, unsigned outH, QualityMode mo
 				*renderW = w;
 				*renderH = h;
 				ok = true;
+				unsigned mw = 0, mh = 0;
+				caps->Get( KEY_DYN_MIN_WIDTH, &mw );
+				caps->Get( KEY_DYN_MIN_HEIGHT, &mh );
+				if ( minW ) { *minW = ( mw > 0 && mw <= w ) ? mw : w; }
+				if ( minH ) { *minH = ( mh > 0 && mh <= h ) ? mh : h; }
 			}
 		}
 	}

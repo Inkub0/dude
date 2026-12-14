@@ -1,6 +1,7 @@
 # DLSS Super Resolution through the driver's NGX runtime
 
-Status: **D0 (b8c2c403) and D1 (571ef915) built + user-verified; D2 user-verified (DLAA, 1.29 ms at 2560x1440)** (branch `feat/dlss-sr`,
+Status: **D0 (b8c2c403) and D1 (571ef915) built + user-verified; D2 (2f370847) user-verified (DLAA, 1.29 ms at 2560x1440); D3 built, awaiting the in-game test**
+(branch `feat/dlss-sr`,
 2026-12-13: `r_dlssTest 1` PASS on the RTX 3080 Ti at 2560x1440, K / M / L features created and released). Vulkan only, Linux
 first. Opt-in like everything else: with DLSS off the frame is unchanged.
 
@@ -55,7 +56,7 @@ A standalone probe (never the game; `~/dude-ngx/probe/`) gave:
   - Called with the device alone, it wrote through whatever the register held. The probe segfaulted inside the
     shutdown, and DUDE corrupted VMA's heap, so `vmaDestroyAllocator` crashed in `vkFreeMemory` at quit (D2 test,
     2026-12-13).
-  - With a real `int *` both exit cleanly.
+  - With a real `int *` both exit cleanly. DUDE quit cleanly in game too (2026-12-14, after a session of mode switching).
   - Every other entry point DUDE calls reads only the arguments it is given (checked in the disassembly).
 
 ## Increments
@@ -104,11 +105,45 @@ A standalone probe (never the game; `~/dude-ngx/probe/`) gave:
   - `r_dlss` joins `ComputeGfxCfgSignature` and the benchmark report's feature list.
   - Off = unchanged: with `r_dlss 0` the selector never calls the backend. The FSR2 path records the same commands
     through the shared helpers.
-- **D3 - sub-native + presets:**
-  - The render size comes from the recommended-size query.
-  - `r_dlssPreset` auto: K on Turing/Ampere, M / L on Ada and newer.
-  - Size-keyed feature (re)creation follows the `isWindowView` rule and joins `ComputeGfxCfgSignature`.
-  - `dlss` GPU scope.
+- **D3 - quality modes + models (built, awaiting the in-game test):**
+  - `r_dlssMode` (archived, 0-5): 0 DLAA, 1 Quality, 2 Balanced, 3 Performance, 4 Ultra Performance, 5 Custom.
+    - Custom renders at `r_fsrScale` (0.5-1.0, rounded as FSR2 rounds it). It is a Quality feature: the driver
+      takes any render size in Quality's range. It is clamped to the smallest size the driver reports for Quality.
+    - There is no fixed mode between DLAA and Quality. The API's "Ultra Quality" value (about 77%) is unsupported:
+      no recommended size, and creation fails with 0xbad00010.
+    - The probe (2026-12-14, 2560x1440 output) measured each mode's accepted render sizes:
+      - Quality, Balanced and Performance: 1280x720 up to 2560x1440. A 1920x1080 Quality feature created fine.
+      - DLAA: 2534x1426 up to native.
+      - Ultra Performance: 853x480 only.
+    - The render size is the one the library recommends for the mode at the window size (`DlssRenderSize`, cached
+      per window size + mode). For 2560x1440 that is 1707x960, 1485x835, 1280x720 and 853x480.
+    - `R_FsrWorldSize` returns it (`R_DlssWorldSize`, latched per frame like the FSR2 scale), so everything that
+      already follows the FSR2 render size follows it too:
+      - the scene, velocity and RT targets;
+      - the display-size composite;
+      - the `isWindowView` primary-view rule;
+      - the crop limit;
+      - the jitter phase count (8 x (display / render)^2, which is also NVIDIA's recommendation).
+    - `r_fsrScale` applies to DLSS only in Custom mode; it already joins `ComputeGfxCfgSignature`.
+  - User-tested 2026-12-14: modes 1-4 created at 1707x960 / 1485x835 / 1280x720 / 853x480, model K; switching
+    modes and `r_dlss` off / on is clean.
+  - `r_dlssPreset` (archived, 0-3): 0 auto, 1 K, 2 L, 3 M.
+    - Auto is K for every mode on RTX 20/30: NVIDIA's guide says L and M run best on RTX 40 and newer, and its
+      table has M at about twice K's cost on a 3080 Ti.
+    - On RTX 40 and newer, auto passes no preset hint, so the library uses its own default per mode: K for
+      DLAA / Quality / Balanced, M for Performance, L for Ultra Performance.
+    - "RTX 40 and newer" is an NVIDIA PCI device id of 0x2600 or higher (Ada AD10x onward). Turing and Ampere
+      sit below it.
+  - The feature is keyed on render size, display size, quality value and model.
+    - A size change is picked up by the frame-boundary idle rebuild (the FSR size check).
+    - A mode or model change with the same size is caught there too: both cvars join `ComputeGfxCfgSignature`,
+      and `DlssFeatureStale()` compares the live feature with the cvars.
+  - Each (re)creation prints the mode, the sizes and the model to the console.
+  - The benchmark report lists `r_dlssMode`; the device-loss crash log records all three DLSS cvars.
+  - The `dlss` GPU scope has existed since D1.
+  - Not done: a negative texture mip bias at sub-native sizes (NVIDIA recommends `log2(render / display) - 1`).
+    The Vulkan samplers set none today, for FSR2 either. It is a separate change because it alters FSR2's look
+    too.
 - **D4 - menus + presets:**
   - Settings and System menu AA rows (greyed out when unavailable).
   - Particle ghosting check (DLSS has no reactive mask like FSR2's).

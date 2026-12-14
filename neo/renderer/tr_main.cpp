@@ -4107,7 +4107,7 @@ float R_FsrRenderScale( void ) {
 	if ( latchedFrame != tr.frameCount ) {
 		latchedFrame = tr.frameCount;
 		latched = 1.0f;
-		// DLSS renders at native size (DLAA) until its quality modes land (docs/dlss.md D3)
+		// DLSS sizes the world through R_DlssWorldSize instead (the library's recommended size, not a scale)
 		if ( R_TemporalUpscaler() == TU_FSR2 && rhi::GetActiveBackendType() == rhi::BT_VULKAN
 		     && !tr.takingEnvProbe && !tr.takingScreenshot ) {
 			const float s = idMath::ClampFloat( 0.5f, 1.0f, r_fsrScale.GetFloat() );
@@ -4119,7 +4119,44 @@ float R_FsrRenderScale( void ) {
 	return latched;
 }
 
+/*
+DLSS (docs/dlss.md D3): the render size NVIDIA's library recommends for r_dlssMode at the window size,
+latched per frame like the FSR2 scale (and per window size, so a resize never reuses a stale answer).
+false = DLSS does not resolve this frame, or r_dlssMode 0 (DLAA renders at the window size).
+*/
+static bool R_DlssWorldSize( int &w, int &h ) {
+	static int	latchedFrame = -1, latchedVidW = 0, latchedVidH = 0;
+	static bool	latchedScaled = false;
+	static int	latchedW = 0, latchedH = 0;
+	if ( latchedFrame != tr.frameCount || latchedVidW != glConfig.vidWidth || latchedVidH != glConfig.vidHeight ) {
+		latchedFrame = tr.frameCount;
+		latchedVidW = glConfig.vidWidth;
+		latchedVidH = glConfig.vidHeight;
+		latchedScaled = false;
+		const int mode = r_dlssMode.GetInteger();
+		if ( mode > 0 && R_TemporalUpscaler() == TU_DLSS && !tr.takingEnvProbe && !tr.takingScreenshot ) {
+			rhi::RHI *r = rhi::GetRHI();
+			int rw = 0, rh = 0;
+			if ( r != NULL && r->DlssRenderSize( glConfig.vidWidth, glConfig.vidHeight, mode, rw, rh )
+			     && rw > 0 && rh > 0 && rw <= glConfig.vidWidth && rh <= glConfig.vidHeight
+			     && ( rw != glConfig.vidWidth || rh != glConfig.vidHeight ) ) {
+				latchedScaled = true;
+				latchedW = rw;
+				latchedH = rh;
+			}
+		}
+	}
+	if ( latchedScaled ) {
+		w = latchedW;
+		h = latchedH;
+	}
+	return latchedScaled;
+}
+
 void R_FsrWorldSize( int &w, int &h ) {
+	if ( R_DlssWorldSize( w, h ) ) {
+		return;
+	}
 	const float s = R_FsrRenderScale();
 	w = glConfig.vidWidth;
 	h = glConfig.vidHeight;

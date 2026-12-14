@@ -374,6 +374,7 @@ public:
 	bool			RunFsr2( const TemporalUpscaleArgs &args );	// RunTemporalUpscale's TU_FSR2 path
 	bool			RunDlss( const TemporalUpscaleArgs &args );	// RunTemporalUpscale's TU_DLSS path (docs/dlss.md)
 	virtual bool	DlssAvailable();
+	virtual bool	DlssRenderSize( int displayW, int displayH, int mode, int &w, int &h );
 	virtual void	Fsr2CaptureOpaque( RenderTargetHandle sceneRT );
 	virtual ImageHandle	CreateCaptureImage( int w, int h, bool depth, bool hdrFloat );
 	virtual void	CopyFramebufferToImage( ImageHandle dst, int dstX, int dstY,
@@ -770,6 +771,9 @@ private:
 	int							dlssAvail = -1;				// DlssAvailable: -1 not asked yet on this device, 0 no, 1 yes
 	dudeNgx::FeatureHandle *	dlssFeature = NULL;
 	uint32_t					dlssRW = 0, dlssRH = 0, dlssDW = 0, dlssDH = 0;
+	int							dlssQuality = -1, dlssPreset = -1;	// the live feature's quality value + model
+	int							dlssSizeKey[4] = { 0, 0, -1, 0 };	// DlssRenderSize cache: display w, h, r_dlssMode, Custom scale (x1000)
+	int							dlssSizeW = 0, dlssSizeH = 0;
 	VkImage						dlssOut = VK_NULL_HANDLE;		// display-size RGBA16F storage image DLSS writes, copied out like fsr2Out
 	VmaAllocation				dlssOutAlloc = NULL;
 	VkImageView					dlssOutView = VK_NULL_HANDLE;
@@ -1603,6 +1607,8 @@ private:
 	void						UpscaleDepthBack( VkCommandBuffer cb, const VkImageMemoryBarrier &depthPre );
 	// RunDlss: the Super Resolution feature + its display-size storage output, (re)made on a size change
 	bool						DlssEnsureFeature( VkCommandBuffer cb, uint32_t rw, uint32_t rh, uint32_t dw, uint32_t dh );
+	bool						DlssFeatureStale() const;	// the live feature's mode / model no longer match the cvars
+	dudeNgx::SrPreset			DlssResolvedPreset() const;	// r_dlssPreset with "auto" resolved for this GPU
 	void						DlssDestroy( bool deviceIdle );
 	// GetPipeline
 	static uint32_t				PipelineStages( const ShaderRec &sh, bool tessellate, VkPipelineShaderStageCreateInfo stages[4] );
@@ -1764,10 +1770,12 @@ static void WriteVulkanCrashDumpBody( const char *what, VkResult res, const char
 	// device-lost reproductions, so record it and the live render-vs-display size.
 	fprintf( f, "  r_fsr = %d\n", cvarSystem->GetCVarInteger( "r_fsr" ) );
 	fprintf( f, "  r_fsrScale = %.3f\n", cvarSystem->GetCVarFloat( "r_fsrScale" ) );
+	fprintf( f, "  r_dlss = %d  r_dlssMode = %d  r_dlssPreset = %d\n", r_dlss.GetInteger(),
+		r_dlssMode.GetInteger(), r_dlssPreset.GetInteger() );
 	{
 		int fw = 0, fh = 0;
 		R_FsrWorldSize( fw, fh );
-		fprintf( f, "  FSR render size: %dx%d  (display %dx%d)\n", fw, fh, glConfig.vidWidth, glConfig.vidHeight );
+		fprintf( f, "  upscaler render size: %dx%d  (display %dx%d)\n", fw, fh, glConfig.vidWidth, glConfig.vidHeight );
 	}
 	fprintf( f, "\n" );
 
@@ -3241,6 +3249,7 @@ void VulkanBackend::Shutdown() {
 	}
 	if ( device )  { ngx.Shutdown( device ); }		// DLSS: NGX lets go of the device before it dies (the core stays loaded)
 	dlssAvail = -1;
+	dlssSizeKey[2] = -1;
 	if ( vma )     { vmaDestroyAllocator( vma ); vma = NULL; }
 	if ( device )  { vkDestroyDevice( device, NULL ); device = VK_NULL_HANDLE; }
 	if ( messenger ) {
@@ -3458,7 +3467,7 @@ uint64_t VulkanBackend::ComputeGfxCfgSignature() const {
 	auto mixI = [&]( const idCVar &c ) { mix( (uint32_t)c.GetInteger() ); };
 	auto mixF = [&]( const idCVar &c ) { mix( (uint32_t)( c.GetFloat() * 1000.0f + 0.5f ) ); };
 	// pipeline / pass toggles (each resizes or (de)allocates its targets)
-	mixB( r_hdr ); mixB( r_fsr ); mixB( r_dlss ); mixB( r_ssao ); mixB( r_ssr ); mixB( r_shadowMapping );
+	mixB( r_hdr ); mixB( r_fsr ); mixB( r_dlss ); mixI( r_dlssMode ); mixI( r_dlssPreset ); mixB( r_ssao ); mixB( r_ssr ); mixB( r_shadowMapping );
 	mixB( r_volumetrics ); mixB( r_motionVectors ); mixB( r_gpuSkinning );
 	mixB( r_motionBlur );		// forces the velocity prepass + allocates the motion blur targets (its sliders resize nothing)
 	mixB( r_postVhs );			// allocates the display-size target the resolve writes for the VHS pass (its sliders resize nothing)
@@ -3525,8 +3534,8 @@ void VulkanBackend::BeginFrameIdleRebuild() {
 	if ( fsrSizeChanged ) {
 		Fsr2DestroyContext( true );		// FSR size changed: clean teardown so the mid-frame rebuild + its internal wait-idle are skipped
 	}
-	if ( dlssFeature != NULL && ( fsrSizeChanged || ( cfgChanged && !r_dlss.GetBool() ) ) ) {
-		DlssDestroy( true );			// DLSS: same idle point (its history is size-keyed; r_dlss off frees its VRAM)
+	if ( dlssFeature != NULL && ( fsrSizeChanged || ( cfgChanged && ( !r_dlss.GetBool() || DlssFeatureStale() ) ) ) ) {
+		DlssDestroy( true );			// DLSS: same idle point (size / mode / model keyed; r_dlss off frees its VRAM)
 	}
 	fsrAppliedW = fsrW;
 	fsrAppliedH = fsrH;
@@ -10544,7 +10553,8 @@ bool VulkanBackend::DlssAvailable() {
 			int initResult = 0;
 			if ( ngx.SuperResolutionAvailable( &initResult ) ) {
 				dlssAvail = 1;
-				common->Printf( "DLSS: Super Resolution ready\n" );
+				common->Printf( "DLSS: Super Resolution ready (r_dlssPreset 0 = %s on this GPU)\n",
+					DlssResolvedPreset() == dudeNgx::SR_PRESET_K ? "K for every mode (RTX 20/30)" : "the library's default per mode (RTX 40 and newer)" );
 			} else {
 				common->Printf( "DLSS: Super Resolution unavailable (init result 0x%08x) - place libnvidia-ngx-dlss.so.<version> next to the dude executable; r_dlss falls back to r_fsr\n", (unsigned)initResult );
 			}
@@ -10555,21 +10565,95 @@ bool VulkanBackend::DlssAvailable() {
 	return dlssAvail == 1;
 }
 
+// r_dlssMode -> the driver's quality value (0 DLAA, 1 Quality, 2 Balanced, 3 Performance, 4 Ultra Performance,
+// 5 Custom). Custom is a Quality feature at the r_fsrScale size: the driver takes any render size in Quality's
+// range (probe 2026-12-14: 1280x720..2560x1440 at 1440p, a 1920x1080 feature creates fine). There is no fixed
+// mode in between: the API's "Ultra Quality" value is unsupported (no recommended size, creation refused).
+static const int DLSS_MODE_CUSTOM = 5;
+static dudeNgx::QualityMode DlssQualityForMode( int mode ) {
+	static const dudeNgx::QualityMode modes[6] = {
+		dudeNgx::QUALITY_DLAA, dudeNgx::QUALITY_QUALITY, dudeNgx::QUALITY_BALANCED,
+		dudeNgx::QUALITY_PERFORMANCE, dudeNgx::QUALITY_ULTRA_PERFORMANCE, dudeNgx::QUALITY_QUALITY
+	};
+	return modes[ idMath::ClampInt( 0, 5, mode ) ];
+}
+
+static const char *DlssModeName( int mode ) {
+	static const char *names[6] = { "DLAA", "Quality", "Balanced", "Performance", "Ultra Performance", "Custom" };
+	return names[ idMath::ClampInt( 0, 5, mode ) ];
+}
+
+dudeNgx::SrPreset VulkanBackend::DlssResolvedPreset() const {
+	switch ( r_dlssPreset.GetInteger() ) {
+		case 1: return dudeNgx::SR_PRESET_K;
+		case 2: return dudeNgx::SR_PRESET_L;
+		case 3: return dudeNgx::SR_PRESET_M;
+		default: break;
+	}
+	// auto. NVIDIA's guide: the second-generation models (L, M - the library's defaults for Ultra Performance /
+	// Performance) run best on RTX 40 and newer; on RTX 20/30 they cost about twice K. NVIDIA PCI device ids
+	// from 0x2600 up are Ada (AD10x) and newer; Turing (0x1Exx-0x21xx) and Ampere (0x22xx-0x25xx) sit below.
+	const bool rtx40OrNewer = physProps.vendorID == 0x10DE && physProps.deviceID >= 0x2600;
+	return rtx40OrNewer ? dudeNgx::SR_PRESET_DEFAULT : dudeNgx::SR_PRESET_K;
+}
+
+bool VulkanBackend::DlssFeatureStale() const {
+	return dlssFeature != NULL
+		&& ( dlssQuality != (int)DlssQualityForMode( r_dlssMode.GetInteger() ) || dlssPreset != (int)DlssResolvedPreset() );
+}
+
+bool VulkanBackend::DlssRenderSize( int displayW, int displayH, int mode, int &w, int &h ) {
+	w = displayW;
+	h = displayH;
+	if ( mode <= 0 ) {
+		return true;		// DLAA: the display size
+	}
+	if ( dlssAvail != 1 ) {
+		return false;
+	}
+	const float scale = idMath::ClampFloat( 0.5f, 1.0f, r_fsrScale.GetFloat() );
+	const int scaleKey = ( mode == DLSS_MODE_CUSTOM ) ? (int)( scale * 1000.0f + 0.5f ) : 0;
+	if ( dlssSizeKey[0] != displayW || dlssSizeKey[1] != displayH || dlssSizeKey[2] != mode || dlssSizeKey[3] != scaleKey ) {
+		unsigned rw = 0, rh = 0, minW = 0, minH = 0;
+		if ( !ngx.OptimalRenderSize( (unsigned)displayW, (unsigned)displayH, DlssQualityForMode( mode ), &rw, &rh, &minW, &minH ) ) {
+			return false;	// no recommendation: asked again next frame
+		}
+		if ( mode == DLSS_MODE_CUSTOM ) {
+			// r_fsrScale, rounded as FSR2 rounds it, kept inside the sizes the Quality feature accepts
+			rw = (unsigned)idMath::ClampInt( (int)minW, displayW, (int)floorf( (float)displayW * scale + 0.5f ) );
+			rh = (unsigned)idMath::ClampInt( (int)minH, displayH, (int)floorf( (float)displayH * scale + 0.5f ) );
+		}
+		dlssSizeKey[0] = displayW;	dlssSizeKey[1] = displayH;	dlssSizeKey[2] = mode;	dlssSizeKey[3] = scaleKey;
+		dlssSizeW = (int)rw;		dlssSizeH = (int)rh;
+	}
+	w = dlssSizeW;
+	h = dlssSizeH;
+	return true;
+}
+
 bool VulkanBackend::DlssEnsureFeature( VkCommandBuffer cb, uint32_t rw, uint32_t rh, uint32_t dw, uint32_t dh ) {
-	if ( dlssFeature != NULL && dlssRW == rw && dlssRH == rh && dlssDW == dw && dlssDH == dh ) {
+	const int mode = r_dlssMode.GetInteger();
+	const dudeNgx::QualityMode quality = DlssQualityForMode( mode );
+	const dudeNgx::SrPreset preset = DlssResolvedPreset();
+	if ( dlssFeature != NULL && dlssRW == rw && dlssRH == rh && dlssDW == dw && dlssDH == dh
+	     && dlssQuality == (int)quality && dlssPreset == (int)preset ) {
 		return true;
 	}
-	DlssDestroy( false );		// size changed (or first use)
+	DlssDestroy( false );		// size / mode / model changed (or first use)
 
 	const int flags = dudeNgx::FLAG_HDR_INPUT | dudeNgx::FLAG_LOW_RES_MOTION_VECTORS | dudeNgx::FLAG_AUTO_EXPOSURE;
 	dudeNgx::Result r = 0;
-	dlssFeature = ngx.CreateSuperResolution( device, cb, rw, rh, dw, dh, dudeNgx::QUALITY_DLAA, dudeNgx::SR_PRESET_DEFAULT, flags, &r );
+	dlssFeature = ngx.CreateSuperResolution( device, cb, rw, rh, dw, dh, quality, preset, flags, &r );
 	if ( dlssFeature == NULL ) {
 		// no retry every frame: the selector falls back to r_fsr from the next frame
 		common->Warning( "DLSS: creating Super Resolution %ux%u -> %ux%u failed (0x%08x) - r_dlss falls back to r_fsr", rw, rh, dw, dh, (unsigned)r );
 		dlssAvail = 0;
 		return false;
 	}
+	static const char presetNames[] = "KLM";
+	common->Printf( "DLSS: %s %ux%u -> %ux%u, model %c%s\n", DlssModeName( mode ), rw, rh, dw, dh,
+		preset == dudeNgx::SR_PRESET_DEFAULT ? '-' : presetNames[ preset - dudeNgx::SR_PRESET_K ],
+		preset == dudeNgx::SR_PRESET_DEFAULT ? " (the library's default for the mode)" : "" );
 
 	// display-size output the driver writes (storage) + its copy source role, like fsr2Out
 	VkImageCreateInfo ici = {};
@@ -10602,6 +10686,7 @@ bool VulkanBackend::DlssEnsureFeature( VkCommandBuffer cb, uint32_t rw, uint32_t
 		return false;
 	}
 	dlssRW = rw;	dlssRH = rh;	dlssDW = dw;	dlssDH = dh;
+	dlssQuality = (int)quality;	dlssPreset = (int)preset;
 	dlssOutWritten = false;
 	dlssFirstEval = true;
 	return true;
@@ -10624,6 +10709,7 @@ void VulkanBackend::DlssDestroy( bool deviceIdle ) {
 		if ( dlssOut != VK_NULL_HANDLE )     { vmaDestroyImage( vma, dlssOut, dlssOutAlloc ); dlssOut = VK_NULL_HANDLE; dlssOutAlloc = NULL; }
 	}
 	dlssRW = dlssRH = dlssDW = dlssDH = 0;
+	dlssQuality = dlssPreset = -1;
 	dlssOutWritten = false;
 	dlssFirstEval = true;
 }
