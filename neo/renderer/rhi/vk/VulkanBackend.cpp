@@ -815,6 +815,17 @@ private:
 	PFN_vkSetLatencySleepModeNV	pfnSetLatencySleepModeNV = NULL;
 	PFN_vkLatencySleepNV		pfnLatencySleepNV = NULL;
 	PFN_vkSetLatencyMarkerNV	pfnSetLatencyMarkerNV = NULL;
+	PFN_vkGetLatencyTimingsNV	pfnGetLatencyTimingsNV = NULL;
+	bool						appliedLowLatencyStats = false;	// r_lowLatencyStats the swapchain was built for
+	// r_lowLatencyStats: the driver's per-frame timings, accumulated between prints (docs/low-latency.md)
+	uint64_t					statsLastId = 0;			// newest present id already accumulated
+	double						statsSum[5] = {};			// input->GPU end, sim, render CPU, queue wait, GPU (us)
+	int							statsFrames = 0;
+	int							statsPollCount = 0;
+	int							statsLastPrintMs = 0;
+	int							statsPresents = 0;			// presents since the print window opened (the fps readout)
+	int							statsWindowMs = 0;			// when that window opened
+	void						LowLatencyStatsPoll();
 	// AMD Anti-Lag through VK_AMD_anti_lag (r_lowLatency, docs/low-latency.md): extension + its antiLag feature, enabled
 	// whenever the driver has them (inert alone). vkAntiLagUpdateAMD at the frame start (INPUT stage, it sleeps there)
 	// and before the present (PRESENT stage), both naming presentIdNext as the frame index.
@@ -823,7 +834,7 @@ private:
 	uint64_t					antiLagInputFor = 0;		// the frame index the last INPUT stage named
 	PFN_vkAntiLagUpdateAMD		pfnAntiLagUpdateAMD = NULL;
 	void						AntiLagUpdate( VkAntiLagModeAMD mode, VkAntiLagStageAMD stage, bool withStage );
-	void						ApplyReflexSleepMode();
+	void						ApplyReflexSleepMode( bool announce );
 	void						ReflexMarker( VkLatencyMarkerNV marker );
 	// VK_KHR_pipeline_executable_properties (r_vkPipelineStats, docs/rtx-irradiance-cache.md G0): the driver's
 	// per-stage pipeline statistics - register count, spills, binary size - the register-headroom readout the RT
@@ -2582,6 +2593,7 @@ void VulkanBackend::ResolveDeviceEntryPoints() {
 		pfnSetLatencySleepModeNV = (PFN_vkSetLatencySleepModeNV)vkGetDeviceProcAddr( device, "vkSetLatencySleepModeNV" );
 		pfnLatencySleepNV = (PFN_vkLatencySleepNV)vkGetDeviceProcAddr( device, "vkLatencySleepNV" );
 		pfnSetLatencyMarkerNV = (PFN_vkSetLatencyMarkerNV)vkGetDeviceProcAddr( device, "vkSetLatencyMarkerNV" );
+		pfnGetLatencyTimingsNV = (PFN_vkGetLatencyTimingsNV)vkGetDeviceProcAddr( device, "vkGetLatencyTimingsNV" );	// r_lowLatencyStats (optional)
 		VkSemaphoreTypeCreateInfo tci = {};
 		tci.sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO;
 		tci.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
@@ -2874,11 +2886,13 @@ bool VulkanBackend::CreateSwapchain() {
 	sci.presentMode = presentMode;
 	sci.clipped = VK_TRUE;
 	// NVIDIA Reflex (r_lowLatency): the swapchain opts in only while the cvar is on, so off leaves it as before
+	// r_lowLatencyStats alone also opts in (markers + timings, sleep mode off) so latency can be read with it off
 	appliedLowLatency = r_lowLatency.GetInteger();
+	appliedLowLatencyStats = r_lowLatencyStats.GetBool();
 	VkSwapchainLatencyCreateInfoNV latencyCi = {};
 	latencyCi.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_LATENCY_CREATE_INFO_NV;
 	latencyCi.latencyModeEnable = VK_TRUE;
-	const bool wantLatency = haveReflex && appliedLowLatency > 0;
+	const bool wantLatency = haveReflex && ( appliedLowLatency > 0 || appliedLowLatencyStats );
 	if ( wantLatency ) {
 		sci.pNext = &latencyCi;
 	}
@@ -2903,7 +2917,7 @@ bool VulkanBackend::CreateSwapchain() {
 	reflexMarked = 0;
 	reflexSleptFor = 0;
 	if ( swapchainLatency ) {
-		ApplyReflexSleepMode();
+		ApplyReflexSleepMode( true );
 	}
 
 	uint32_t actualCount = 0;
@@ -3394,6 +3408,8 @@ void VulkanBackend::Shutdown() {
 	haveReflex = swapchainLatency = false;
 	haveAntiLag = antiLagOn = false;
 	antiLagInputFor = 0;
+	statsLastId = 0;
+	statsFrames = statsPollCount = statsPresents = 0;
 	reflexSleptFor = 0;
 	reflexMarked = 0;
 	dlssAvail = -1;
@@ -3786,12 +3802,15 @@ bool VulkanBackend::BeginFrameAcquire( FrameSlot &f ) {
 		swapchainDirty = true;
 	}
 	// r_lowLatency: on <-> off needs a swapchain in (or out of) low-latency mode; 1 <-> 2 (boost) only the sleep mode
-	if ( haveReflex && r_lowLatency.GetInteger() != appliedLowLatency ) {
-		if ( ( r_lowLatency.GetInteger() > 0 ) != ( appliedLowLatency > 0 ) ) {
+	// r_lowLatencyStats: the swapchain needs latency mode whenever either is on
+	if ( haveReflex && ( r_lowLatency.GetInteger() != appliedLowLatency || r_lowLatencyStats.GetBool() != appliedLowLatencyStats ) ) {
+		const bool wantChain = r_lowLatency.GetInteger() > 0 || r_lowLatencyStats.GetBool();
+		if ( wantChain != swapchainLatency ) {
 			swapchainDirty = true;
 		} else {
 			appliedLowLatency = r_lowLatency.GetInteger();
-			ApplyReflexSleepMode();
+			appliedLowLatencyStats = r_lowLatencyStats.GetBool();
+			ApplyReflexSleepMode( true );
 		}
 	}
 	int dw, dh;
@@ -4371,6 +4390,14 @@ void VulkanBackend::EndFrame() {
 	si.pSignalSemaphores = &releaseSems[imageIndex];
 	SubmitPreUpload( PRE_UPLOAD_BEFORE_FRAME );		// r_vkTextureUploadAsync: this frame's texture uploads, ahead of it
 	ReflexMarker( VK_LATENCY_MARKER_RENDERSUBMIT_END_NV );	// r_lowLatency (no-op off)
+	// Reflex: tag the frame's submit with its present id, so the driver ties this GPU work to the frame (its
+	// prediction and the gpuRenderStart / End timings key on it)
+	VkLatencySubmissionPresentIdNV submitPresentId = {};
+	if ( swapchainLatency ) {
+		submitPresentId.sType = VK_STRUCTURE_TYPE_LATENCY_SUBMISSION_PRESENT_ID_NV;
+		submitPresentId.presentID = presentIdNext;
+		si.pNext = &submitPresentId;
+	}
 	vkCheck( QueueSubmit( 1, &si, f.fence ), "vkQueueSubmit" );
 	frameSubmitSerial++;
 	preUploadBlockedSlot = -1;
@@ -4404,6 +4431,9 @@ void VulkanBackend::EndFrame() {
 	}
 	presentIdNext++;					// the next frame's markers, Anti-Lag frame index and present id
 	reflexMarked = 0;
+	if ( swapchainLatency && r_lowLatencyStats.GetBool() ) {
+		LowLatencyStatsPoll();
+	}
 	if ( pr == VK_ERROR_OUT_OF_DATE_KHR || pr == VK_SUBOPTIMAL_KHR ) {
 		swapchainDirty = true;
 	} else {
@@ -11132,18 +11162,98 @@ driver sleeps inside the call) and EndFrame its PRESENT stage, both with present
 is sent once when r_lowLatency goes off. No swapchain opt-in, present id or semaphore is involved.
 ====================
 */
-void VulkanBackend::ApplyReflexSleepMode() {
+void VulkanBackend::ApplyReflexSleepMode( bool announce ) {
 	if ( !swapchainLatency || swapchain == VK_NULL_HANDLE ) {
 		return;
 	}
+	const bool on = appliedLowLatency > 0;	// off with only r_lowLatencyStats: markers + timings, no sleep
 	VkLatencySleepModeInfoNV mode = {};
 	mode.sType = VK_STRUCTURE_TYPE_LATENCY_SLEEP_MODE_INFO_NV;
-	mode.lowLatencyMode = VK_TRUE;
-	mode.lowLatencyBoost = appliedLowLatency >= 2 ? VK_TRUE : VK_FALSE;	// 2: keep the GPU clocks up as well
-	mode.minimumIntervalUs = 0;			// the frame cap stays com_maxFPS's
+	mode.lowLatencyMode = on ? VK_TRUE : VK_FALSE;
+	mode.lowLatencyBoost = ( on && appliedLowLatency >= 2 ) ? VK_TRUE : VK_FALSE;	// 2: keep the GPU clocks up as well
 	const VkResult r = pfnSetLatencySleepModeNV( device, swapchain, &mode );
-	common->Printf( "VK: NVIDIA Reflex low latency on%s%s\n", mode.lowLatencyBoost ? " + boost" : "",
-		r == VK_SUCCESS ? "" : " - the driver refused the sleep mode" );
+	if ( announce || r != VK_SUCCESS ) {
+		common->Printf( "VK: NVIDIA Reflex %s%s%s\n", on ? "low latency on" : "markers only (r_lowLatencyStats, low latency off)",
+			mode.lowLatencyBoost ? " + boost" : "", r == VK_SUCCESS ? "" : " - the driver refused the sleep mode" );
+	}
+}
+
+/*
+====================
+VulkanBackend::LowLatencyStatsPoll
+
+r_lowLatencyStats: vkGetLatencyTimingsNV keeps the driver's timings for the last 64 presents. Read after every 16th
+present (64 reports cover >= 0.4 s even at 160 fps), add the reports newer than the last one counted, and print the
+averages once a second. Per frame, from the markers and the driver's own GPU stamps:
+  latency = input sampled -> GPU finished the frame (excludes the present queue + scan-out, which vsync adds to)
+  sim     = SIMULATION_START -> END (the game tick)
+  render  = RENDERSUBMIT_START -> END (the render frontend + backend recording on the CPU)
+  queued  = submit -> GPU starts the frame
+  gpu     = GPU start -> end: the driver's span, semaphore waits included, so it can exceed the frame interval
+The fps is presents per second over the print window. No driver-side frame cap: measured at com_maxFPS 70 (2026-12-14),
+minimumIntervalUs gave the same latency as the engine limiter, which already sleeps right before the next input.
+====================
+*/
+void VulkanBackend::LowLatencyStatsPoll() {
+	if ( pfnGetLatencyTimingsNV == NULL ) {
+		return;
+	}
+	if ( statsPresents++ == 0 ) {
+		statsWindowMs = Sys_Milliseconds();	// N presents span N - 1 frame intervals
+	}
+	if ( ++statsPollCount < 16 ) {
+		return;
+	}
+	statsPollCount = 0;
+	VkLatencyTimingsFrameReportNV reports[64];
+	for ( int i = 0; i < 64; i++ ) {
+		reports[i] = {};
+		reports[i].sType = VK_STRUCTURE_TYPE_LATENCY_TIMINGS_FRAME_REPORT_NV;
+	}
+	VkGetLatencyMarkerInfoNV info = {};
+	info.sType = VK_STRUCTURE_TYPE_GET_LATENCY_MARKER_INFO_NV;
+	info.timingCount = 64;
+	info.pTimings = reports;
+	pfnGetLatencyTimingsNV( device, swapchain, &info );
+	const uint32_t n = info.timingCount < 64 ? info.timingCount : 64;
+	uint64_t newest = statsLastId;
+	for ( uint32_t i = 0; i < n; i++ ) {
+		const VkLatencyTimingsFrameReportNV &t = reports[i];
+		if ( t.presentID <= statsLastId || t.inputSampleTimeUs == 0 || t.gpuRenderEndTimeUs < t.inputSampleTimeUs
+				|| t.gpuRenderStartTimeUs == 0 || t.gpuRenderEndTimeUs < t.gpuRenderStartTimeUs ) {
+			continue;					// already counted, or a frame the driver has no complete record of
+		}
+		if ( t.presentID > newest ) {
+			newest = t.presentID;
+		}
+		statsSum[0] += (double)( t.gpuRenderEndTimeUs - t.inputSampleTimeUs );
+		statsSum[1] += t.simEndTimeUs > t.simStartTimeUs ? (double)( t.simEndTimeUs - t.simStartTimeUs ) : 0.0;
+		statsSum[2] += t.renderSubmitEndTimeUs > t.renderSubmitStartTimeUs ? (double)( t.renderSubmitEndTimeUs - t.renderSubmitStartTimeUs ) : 0.0;
+		statsSum[3] += t.gpuRenderStartTimeUs > t.renderSubmitEndTimeUs ? (double)( t.gpuRenderStartTimeUs - t.renderSubmitEndTimeUs ) : 0.0;
+		statsSum[4] += (double)( t.gpuRenderEndTimeUs - t.gpuRenderStartTimeUs );
+		statsFrames++;
+	}
+	statsLastId = newest;
+	const int now = Sys_Milliseconds();
+	if ( now - statsLastPrintMs < 1000 ) {
+		return;
+	}
+	statsLastPrintMs = now;
+	if ( statsFrames > 0 ) {
+		const double k = 1.0 / ( 1000.0 * statsFrames );		// us sums -> ms averages
+		const int windowMs = now - statsWindowMs;
+		const double fps = ( windowMs > 0 && statsPresents > 1 ) ? ( statsPresents - 1 ) * 1000.0 / windowMs : 0.0;
+		common->Printf( "latency %.1f ms (input -> GPU done) | sim %.1f  render %.1f  queued %.1f  gpu %.1f ms | %.0f fps, %s\n",
+			statsSum[0] * k, statsSum[1] * k, statsSum[2] * k, statsSum[3] * k, statsSum[4] * k, fps,
+			appliedLowLatency > 0 ? ( appliedLowLatency >= 2 ? "Reflex on + boost" : "Reflex on" ) : "Reflex off" );
+	} else {
+		common->Printf( "latency: no complete frame reports from the driver yet\n" );
+	}
+	for ( int i = 0; i < 5; i++ ) {
+		statsSum[i] = 0.0;
+	}
+	statsFrames = 0;
+	statsPresents = 0;
 }
 
 void VulkanBackend::ReflexMarker( VkLatencyMarkerNV marker ) {
@@ -11170,7 +11280,7 @@ void VulkanBackend::AntiLagUpdate( VkAntiLagModeAMD mode, VkAntiLagStageAMD stag
 	VkAntiLagDataAMD data = {};
 	data.sType = VK_STRUCTURE_TYPE_ANTI_LAG_DATA_AMD;
 	data.mode = mode;
-	data.maxFPS = 0;					// the frame cap stays com_maxFPS's
+	data.maxFPS = 0;						// no driver cap: com_maxFPS / the VRR cap stay in the engine limiter
 	data.pPresentationInfo = withStage ? &info : NULL;
 	pfnAntiLagUpdateAMD( device, &data );
 }

@@ -1,6 +1,6 @@
 # Low-latency frame pacing (`r_lowLatency`): NVIDIA Reflex, AMD Anti-Lag
 
-Status: L0 + L1 (NVIDIA Reflex) user-tested 2026-12-14 on `feat/low-latency`: on / off / boost toggled live, clean log and quit, FPS impact negligible. The ImGui row is user-tested too. L2 (AMD Anti-Lag) user-tested the same day on the Ryzen iGPU (RADV, Mesa 26.3): available, on and off live, clean quit. Default off.
+Status: L0 + L1 (NVIDIA Reflex) user-tested 2026-12-14 on `feat/low-latency`: on / off / boost toggled live, clean log and quit, FPS impact negligible. The ImGui row is user-tested too. L2 (AMD Anti-Lag) user-tested the same day on the Ryzen iGPU (RADV, Mesa 26.3): available, on and off live, clean quit. L3 (the submit tag + `r_lowLatencyStats`) user-tested the same day: Reflex on takes 36 -> 26 ms at the 141 fps VRR cap; a driver-side frame cap was tried and dropped (no change). Default off.
 
 ## Why
 
@@ -29,7 +29,6 @@ There is no NVIDIA SDK or code: it uses the Khronos-registered extension `VK_NV_
 - **Markers:** the render frontend's `BeginFrame` marks `SIMULATION_END` + `RENDERSUBMIT_START`. `EndFrame` marks `RENDERSUBMIT_END` before the submit, and `PRESENT_START` / `PRESENT_END` around `vkQueuePresentKHR`. The present carries `VkPresentIdKHR` with the id every marker of the frame named.
   - Each marker is sent once per present id: loading screens draw several frontends per engine frame.
 - `com_interpolateAim` reads the mouse again when the camera is built (in UpdateScreen, after the sleep), so aim gets the full benefit.
-- The frame cap stays `com_maxFPS` / the VRR cap for now (`minimumIntervalUs` 0). Letting the driver cap is L3.
 
 ## L2: AMD Anti-Lag
 
@@ -39,15 +38,35 @@ There is no NVIDIA SDK or code: it uses the Khronos-registered extension `VK_NV_
   - While on, it calls `vkAntiLagUpdateAMD(mode ON, stage INPUT, frameIndex = presentIdNext)`, once per present. The driver sleeps inside that call.
   - `EndFrame` sends the PRESENT stage for the same frame index just before `vkQueuePresentKHR`.
 - No swapchain opt-in, present id or semaphore is needed. `presentIdNext` now counts every present, so it doubles as Anti-Lag's frame index.
-- `maxFPS` is 0: the frame cap stays the engine's (L3).
 - Drivers: AMD's own Vulkan driver, and Mesa RADV from 26.3, which implements it natively and replaces Mesa's old anti-lag layer.
 - **Test without an AMD card:** the Ryzen's integrated GPU on RADV has the extension. Start with `+set r_vkDevice 1`, the index of the AMD device in the startup `VK: device N:` list. `r_vkDevice` is archived, so set it back to -1 afterwards.
 
-## Plan
+## L3: the submit tag and latency numbers
 
-- **L3:**
-  - The frame cap through the driver: `minimumIntervalUs` / `VkAntiLagDataAMD::maxFPS` from `com_maxFPS` or the VRR cap, with the engine's limiter skipped while the option is on.
-  - `r_lowLatencyStats`: `vkGetLatencyTimingsNV` per-frame input-to-present latency, for an on/off A/B in numbers.
+- **Submit tag (an L1 gap):** the frame's `vkQueueSubmit` now chains `VkLatencySubmissionPresentIdNV` with the frame's present id. The driver uses it to tie the GPU work to the frame, both for its prediction and for the GPU timings below.
+- **`r_lowLatencyStats 1`** (NVIDIA only, not archived) prints a line to the console once a second:
+  `latency X ms (input -> GPU done) | sim  render  queued  gpu ms | N fps, Reflex on/off`.
+  - The numbers are averages from `vkGetLatencyTimingsNV` (the driver keeps the last 64 frames; read every 16th present). The fps is presents per second over the print window.
+  - latency = input sampled -> GPU finished the frame. It does not include the present queue and scan-out; vsync adds to those.
+  - sim = the game tick. render = frontend + command recording on the CPU. queued = submit -> GPU start.
+  - gpu = the driver's GPU start -> end span. It includes the frame's semaphore waits, so it can exceed the frame interval (21 ms at 141 fps below); `r_vkGpuTime` is the real GPU cost.
+  - It also works with `r_lowLatency 0`. The swapchain is then created in latency mode with the sleep mode off: markers and timings, no sleep. That gives an on / off comparison measured the same way. Toggling the stats recreates the swapchain like `r_lowLatency` does.
+  - AMD has no timings API, so there are no numbers there.
+- **No driver-side frame cap.** L3 first handed `com_maxFPS` / the VRR cap to the driver (`minimumIntervalUs`, Anti-Lag `maxFPS`) and skipped the engine limiter. Measured, it changed nothing, so it was removed. Both stay 0 and the engine limiter keeps the cap. The engine limiter already sleeps at the end of a frame, which is right before the next frame reads input.
+
+### Measurements (2026-12-14, RTX 3080 Ti, 2560x1440, VRR on, FIFO)
+
+| Setup | latency | render | queued | gpu span | fps |
+|---|---|---|---|---|---|
+| Reflex off, VRR cap 141 | 36.1 ms | 7.3 | 7.5 | 21.2 | 141 |
+| Reflex on, VRR cap 141 | **26.0 ms** | 1.7 | 7.5 | 16.8 | 141 |
+| `com_maxFPS 70`, Reflex off | 38.5 ms | 2.0 | 14.3 | 22.0 | 70 |
+| `com_maxFPS 70`, Reflex on, engine cap | 38.6 ms | 2.2 | 14.3 | 22.0 | 70 |
+| `com_maxFPS 70`, Reflex on, driver cap | 38.6 ms | 2.1 | 14.4 | 22.0 | 70 |
+
+- Reflex removes about 10 ms when the frame rate sits at the cap of a busy scene: the CPU stops blocking in submit (render 7.3 -> 1.7 ms).
+- At a 70 fps cap the CPU and GPU both have slack, so Reflex has nothing to remove and the three ways of capping read the same.
+- **Open:** `queued` is one whole frame interval in every row (7.5 ms at 141 fps, 14.3 at 70), whatever the pacing. Something holds each submit back for a frame. Next test: `r_vrr 0`, `r_swapInterval 0` with `com_maxFPS 70`. If `queued` drops to ~0, it is the FIFO present path (the acquire semaphore), not the engine.
 
 ## OpenGL
 

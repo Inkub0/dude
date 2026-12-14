@@ -995,6 +995,7 @@ extern idCVar r_dlss;					// NVIDIA DLSS temporal AA / upscaling, Vulkan + NGX o
 extern idCVar r_dlssMode;				// DLSS quality mode: 0 DLAA .. 4 Ultra Performance, 5 Custom (r_renderScale)
 extern idCVar r_dlssPreset;				// DLSS model: 0 auto, 1 K, 2 L, 3 M
 extern idCVar r_lowLatency;				// NVIDIA Reflex low-latency pacing: 0 off, 1 on, 2 on + boost (docs/low-latency.md)
+extern idCVar r_lowLatencyStats;			// print the driver's per-frame latency (NVIDIA, docs/low-latency.md)
 extern idCVar r_upscaleMipBias;			// world texture mip bias under FSR2 / DLSS (docs/upscale-mip-bias.md)
 extern idCVar r_upscaleMipBiasOffset;	// added to that bias; result kept in -3..0
 extern idCVar r_fsrReactive;			// FSR2 auto-reactive mask: deghost additive/translucent content (R1/D)
