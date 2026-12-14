@@ -654,6 +654,7 @@ public:
 	// very top of the engine frame, before input is read (it may sleep there); RenderStart when the render frontend
 	// begins. No-ops unless the backend runs a low-latency swapchain.
 	virtual bool	LowLatencyAvailable() { return false; }	// the device can run r_lowLatency (settings menu)
+	virtual const char *	LowLatencyName() { return NULL; }	// "NVIDIA Reflex" / "AMD Anti-Lag" / NULL
 	virtual void	LowLatencyFrameStart() {}
 	virtual void	LowLatencyRenderStart() {}
 

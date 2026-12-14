@@ -3202,26 +3202,35 @@ static void DrawDisplaySettings()
 	                 "inside the G-SYNC / FreeSync / Adaptive-Sync window. Enable VRR in your GPU driver or "
 	                 "compositor first. Note: Adaptive VSync isn't supported on all GPUs/drivers." );
 
-	// Low Latency (r_lowLatency, docs/low-latency.md): NVIDIA Reflex through VK_NV_low_latency2. Live (the swapchain
-	// switches mode at the next frame); greyed out unless the Vulkan device has the extension.
+	// Low Latency (r_lowLatency, docs/low-latency.md): NVIDIA Reflex (VK_NV_low_latency2) or AMD Anti-Lag
+	// (VK_AMD_anti_lag), whichever the GPU's driver has. Live; greyed out unless the Vulkan device has one of them.
 	const bool isVulkan = glConfig.rhiBackend && !glConfig.coreProfile;
 	rhi::RHI *rhiBackend = isVulkan ? rhi::GetRHI() : NULL;
 	const bool lowLatencyOk = rhiBackend != NULL && rhiBackend->LowLatencyAvailable();
+	const char *lowLatencyName = lowLatencyOk ? rhiBackend->LowLatencyName() : NULL;
+	const bool haveBoost = lowLatencyName != NULL && idStr::Cmp( lowLatencyName, "NVIDIA Reflex" ) == 0;
 	ImGui::BeginDisabled( !lowLatencyOk );
-	int lowLatency = lowLatencyOk ? idMath::ClampInt( 0, 2, r_lowLatency.GetInteger() ) : 0;
-	if ( ImGui::Combo( "Low Latency (NVIDIA Reflex)", &lowLatency, "Off\0On\0On + Boost\0" ) ) {
+	int lowLatency = lowLatencyOk ? idMath::ClampInt( 0, haveBoost ? 2 : 1, r_lowLatency.GetInteger() ) : 0;
+	const idStr lowLatencyLabel = va( "Low Latency (%s)###lowLatency", lowLatencyName ? lowLatencyName : "NVIDIA Reflex / AMD Anti-Lag" );
+	if ( ImGui::Combo( lowLatencyLabel.c_str(), &lowLatency, haveBoost ? "Off\0On\0On + Boost\0" : "Off\0On\0" ) ) {
 		r_lowLatency.SetInteger( lowLatency );
 	}
 	ImGui::EndDisabled();
 	AddTooltip( lowLatencyOk
-		? "Cuts input latency when the GPU is the bottleneck: each frame waits until the GPU is about to be free "
-		  "and only then reads your mouse and keyboard, instead of building the frame early and letting it queue "
-		  "behind the GPU with stale input. Frame rate stays about the same. Helps most uncapped; with a frame "
-		  "cap below what the GPU reaches, frames already start late and the gain is smaller. On + Boost also asks "
-		  "the driver to keep the GPU clocks up (more power). The image itself never changes. (r_lowLatency)"
+		? ( haveBoost
+			? "Cuts input latency when the GPU is the bottleneck: each frame waits until the GPU is about to be free "
+			  "and only then reads your mouse and keyboard, instead of building the frame early and letting it queue "
+			  "behind the GPU with stale input. Frame rate stays about the same. Helps most uncapped; with a frame "
+			  "cap below what the GPU reaches, frames already start late and the gain is smaller. On + Boost also asks "
+			  "the driver to keep the GPU clocks up (more power). The image itself never changes. (r_lowLatency)"
+			: "Cuts input latency when the GPU is the bottleneck: each frame waits until the GPU is about to be free "
+			  "and only then reads your mouse and keyboard, instead of building the frame early and letting it queue "
+			  "behind the GPU with stale input. Frame rate stays about the same. Helps most uncapped; with a frame "
+			  "cap below what the GPU reaches, frames already start late and the gain is smaller. The image itself "
+			  "never changes. (r_lowLatency)" )
 		: isVulkan
-			? "Needs an NVIDIA GPU whose driver offers VK_NV_low_latency2 (NVIDIA Reflex for Vulkan). AMD Anti-Lag "
-			  "support is planned. (r_lowLatency)"
+			? "Needs NVIDIA Reflex for Vulkan (an NVIDIA driver with VK_NV_low_latency2) or AMD Anti-Lag "
+			  "(VK_AMD_anti_lag: AMD's driver, or Mesa RADV 26.3 and newer). (r_lowLatency)"
 			: "Vulkan renderer only. (r_lowLatency)" );
 	if ( lowLatencyOk ) {
 		CvarResetButton( r_lowLatency );
