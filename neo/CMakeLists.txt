@@ -876,6 +876,8 @@ if(DHEWM3_VULKAN)
 	# Phase 4 (docs/vulkan-backend.md): the Vulkan backend lives in rhi/vk/,
 	# compiled only under the option (needs Vulkan headers + C++17)
 	list(APPEND src_renderer renderer/rhi/vk/VulkanBackend.cpp)
+	# DLSS through the NVIDIA driver's NGX runtime, opened at run time: no NVIDIA code or library (docs/dlss.md)
+	list(APPEND src_renderer renderer/rhi/vk/NgxRuntime.cpp)
 	# Vendored AMD FidelityFX FSR2 (MIT) for the temporal pipeline / FSR2 Native-AA
 	# (docs/fsr-temporal-pipeline.md). VK-only: core API + VK backend + prebuilt SPIR-V
 	# permutation headers, compiled inline (imgui-style) so there is no build-time shader

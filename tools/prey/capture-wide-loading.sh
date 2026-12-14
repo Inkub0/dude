@@ -4,7 +4,7 @@
 #
 # For each set of tools/prey/loading-cameras.txt (the retail cameras openPR06 recovered from the retail
 # art), one run of the null game: Vulkan, the Nightmare preset with Path Tracing (dude_preset 5,
-# dude_rtx 2) but rendered at native resolution (r_fsrScale 1: the preset's FSR2 upscaling from 75% is
+# dude_rtx 2) but rendered at native resolution (r_renderScale 1: the preset's FSR2 upscaling from 75% is
 # for frame rate, not for a still), a 21:9 window; the camera is held at the retail camera with retail's
 # vertical field of view (90 degrees at 4:3, widened to 21:9), the temporal passes are left to settle,
 # then a screenshot is written and the run quits. The pictures are then packed into
@@ -76,7 +76,7 @@ for set in "${SETS[@]}"; do
 		+set con_noPrint 1 +set com_showFPS 0 \
 		+set r_vkCrashLogging 1 \
 		+set dude_rtx 2 +dudePreset 5 +dude_preset +dude_rtx \
-		+set r_fsrScale "$FSRSCALE" +r_fsrScale \
+		+set r_renderScale "$FSRSCALE" +r_renderScale \
 		+map "$map" \
 		+viewShot "$DELAY" "$file" "$x" "$y" "$z" "$pitch" "$yaw" "$roll" quit \
 		> "$log" 2>&1
@@ -103,7 +103,7 @@ for log in sorted(f for f in os.listdir(out) if f.endswith(".log")):
     text = open(os.path.join(out, log), encoding="latin-1").read()
     rtx = re.search(r'"dude_rtx" is:"(\d+)"', text)
     preset = re.search(r'"dude_preset" is:"(-?\d+)"', text)
-    fsr = re.search(r'"r_fsrScale" is:"([0-9.]+)"', text)
+    fsr = re.search(r'"r_renderScale" is:"([0-9.]+)"', text)
     driver = re.search(r"SDL video driver: (\S+)", text)
     rq = "ray query available" in text
     warnings = sorted(set(l for l in text.splitlines() if re.search(r"\b(WARNING|ERROR)\b", l) and "undefined cvar" not in l))

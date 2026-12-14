@@ -676,6 +676,19 @@ void idRenderSystemLocal::SetBackEndRenderer() {
 BeginFrame
 ====================
 */
+// r_fsrScale was renamed r_renderScale (2026-12-14): forward a value set through the old name (an older
+// config's seta, +set, a script) once. Compared with the last value seen rather than the modified flag, which a
+// freshly registered cvar starts with, so the old name's default never overrides a saved r_renderScale.
+static void R_ForwardLegacyRenderScale( void ) {
+	static float seen = 1.0f;
+	const float v = r_fsrScale.GetFloat();
+	if ( v != seen ) {
+		seen = v;
+		r_renderScale.SetFloat( v );
+		common->Printf( "r_fsrScale is now r_renderScale: set to %.2f\n", v );
+	}
+}
+
 void idRenderSystemLocal::BeginFrame( int windowWidth, int windowHeight ) {
 	setBufferCommand_t	*cmd;
 
@@ -694,6 +707,8 @@ void idRenderSystemLocal::BeginFrame( int windowWidth, int windowHeight ) {
 			r_useScissor.SetBool( origUseScissor );
 		}
 	} // DG end
+
+	R_ForwardLegacyRenderScale();
 
 	// Phase 0 (r_shadowMapSkipStencilBuild): these cvars change WHICH lights fall back to
 	// stencil shadows vs a shadow map, i.e. whether a cached interaction's stencil shadow
@@ -1024,7 +1039,7 @@ void	idRenderSystemLocal::CropRenderSize( int width, int height, bool makePowerO
 
 	// we might want to clip these to the crop window instead
 	// DUDE: a crop must fit the surface the scene is rendered into. Under sub-native FSR2
-	// (r_fsrScale) that is the scaled world scene buffer, not the window: the level-change wipe
+	// (r_renderScale) that is the scaled world scene buffer, not the window: the level-change wipe
 	// crops to the window rounded down to a power of two (2048x1024 at 1440p), which overflowed a
 	// 1715x965 scene buffer. At scale 1.0 the limit is the window size, exactly as before.
 	int limitW, limitH;

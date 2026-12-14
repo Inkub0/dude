@@ -1,5 +1,7 @@
 # R1 — the FSR2 temporal pipeline (motion vectors + jitter + FSR2 Native-AA)
 
+> 2026-12-14: the render scale `r_fsrScale` was renamed `r_renderScale` (it also drives DLSS Custom, docs/dlss.md); the old name still forwards. This doc uses the new name throughout, including in its history.
+
 Status: **COMPLETE — A0..E all built + user-verified, merged to master 2026-08-18** (`r_fsr`
 Native-AA + auto-reactive deghosting, default in the Nightmare preset, backend-aware AA
 menus). This is roadmap item **R1** from [rtx-shadow-roadmap.md](rtx-shadow-roadmap.md) —
@@ -25,9 +27,9 @@ chase until FSR2 work reopens (limb ghosting sighting or the RT-era upscaling pa
    pass the 1x1 `rbEyeExposureImg` as the `exposure` resource) so accumulation weighting
    matches the tonemap exactly. Small; only matters if brightness-transition artifacts show.
 
-## Sub-native upscaling — `r_fsrScale`  **[USER-VERIFIED 2026-09-28 on `perf/fsr2-subnative`: 1.0 identical, 0.67 correct after `a836ce25`]**
+## Sub-native upscaling — `r_renderScale`  **[USER-VERIFIED 2026-09-28 on `perf/fsr2-subnative`: 1.0 identical, 0.67 correct after `a836ce25`]**
 
-**As built.** `r_fsrScale` (default 1.0 = Native-AA; 0.67 / 0.59 / 0.5 = Quality / Balanced /
+**As built.** `r_renderScale` (default 1.0 = Native-AA; 0.67 / 0.59 / 0.5 = Quality / Balanced /
 Performance; Vulkan, needs `r_fsr`). The primary fullscreen world view renders at
 `glConfig.vid* × scale`; FSR2 upscales it to the display; everything 2D stays at display size.
 
@@ -60,7 +62,7 @@ Performance; Vulkan, needs `r_fsr`). The primary fullscreen world view renders a
   scene resolves with a plain stretch (soft, never a crash).
 - **Menu (2026-09-28, after the user's visual pass).** Graphics → **Upscaling**, a collapsible
   group directly below Display: an *FSR2 Quality* combo — Native AA 100% · Ultra Quality 75% ·
-  Quality 67% · Balanced 59% · Performance 50% · Custom — driving `r_fsrScale`, a *Render Scale*
+  Quality 67% · Balanced 59% · Performance 50% · Custom — driving `r_renderScale`, a *Render Scale*
   slider unlocked by Custom (or any non-preset value), and a "Renders at W×H, upscaled to W×H"
   readout. Greys out with a hint unless the backend is Vulkan and FSR2 TAA is selected under
   Antialiasing; takes effect live. The RCAS sharpness slider is mirrored here (same `r_fsrSharpness`
@@ -97,9 +99,9 @@ read that flag; never compare a viewport against the scaled size. (2) `CropRende
 the world scene buffer (`R_FsrWorldSize`) instead of the window, so a cropped render always fits the
 target it is drawn into; at scale 1.0 both are unchanged.
 
-**Verification (user).** (1) `r_fsr 1`, `r_fsrScale 1.0`: pixel-identical to before — HUD,
+**Verification (user).** (1) `r_fsr 1`, `r_renderScale 1.0`: pixel-identical to before — HUD,
 console, PDA and menus over the game, letterbox, eye-adapt, bloom, grain, chroma all present and
-unchanged; `r_vkValidation` clean. (2) `r_fsrScale 0.67`: the console prints `FSR2: context
+unchanged; `r_vkValidation` clean. (2) `r_renderScale 0.67`: the console prints `FSR2: context
 created (render 1715x965 -> display 2560x1440, 67%)`; every RT / screen-space pass still runs;
 HUD, grain and chroma crisp at native; heat haze, glass, smoke, mirrors and subviews correct;
 then the frame-time gain on the benchmark.
@@ -111,7 +113,7 @@ buys nothing; the customer is the RT era, where per-pixel ray budgets make 67% s
 the ray cost). When it happens, the work is:
 
 - **Render scale < 1.0**: scene (and its depth/velocity/SSAO/SSR chain) at render-res,
-  FSR2 output at display-res. `r_fsrScale` (or quality presets: Quality 0.67 / Balanced
+  FSR2 output at display-res. `r_renderScale` (or quality presets: Quality 0.67 / Balanced
   0.59 / Performance 0.5), plus `fsrQuality/renderScale` preset columns (E reserved them).
 - **The scene/HUD reorder** deferred out of C2: FSR2 writes a display-res HDR composite the
   HUD blends into (in HDR), tonemap last — this also kills C2's copy-back. The copy-back
@@ -639,7 +641,7 @@ reverted: it traded that ghosting for noise everywhere else and did not touch th
 Frames whose world view the game renders into a crop (Quake 4's double vision; RoE / Lost Mission
 with `g_lowresFullscreenFX 1`) now go through the HDR scene path (hdr-pipeline.md, same date).
 FSR2 is built around one full-window view and still never runs on them. Three changes go with it:
-- **Sub-native `r_fsrScale`:** the scene buffer is the render size, but a crop frame's 2D composite
+- **Sub-native `r_renderScale`:** the scene buffer is the render size, but a crop frame's 2D composite
   and HUD draw at the display size, so such a frame draws into the display-size composite
   (`rhiHdrCompositeRT`) from its start (the crop fits: `CropRenderSize` limits it to the render
   size). FXAA/SMAA read the scene buffer and so skip that frame's resolve. At 1.0 the frame uses the

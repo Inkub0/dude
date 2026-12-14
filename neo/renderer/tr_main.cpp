@@ -4071,10 +4071,29 @@ static const int R_JITTER_PHASE = 8;
 
 /*
 ===============
+R_TemporalUpscaler
+
+The temporal upscaler that resolves the primary view (docs/dlss.md): DLSS when r_dlss is on and the
+Vulkan backend can run it, else FSR2 when r_fsr is on. The availability answer is cached per device,
+so a missing NVIDIA library falls back to FSR2 (or nothing) without a per-frame cost.
+===============
+*/
+temporalUpscaler_t R_TemporalUpscaler( void ) {
+	if ( r_dlss.GetBool() && rhi::GetActiveBackendType() == rhi::BT_VULKAN ) {
+		rhi::RHI *r = rhi::GetRHI();
+		if ( r != NULL && r->DlssAvailable() ) {
+			return TU_DLSS;
+		}
+	}
+	return r_fsr.GetBool() ? TU_FSR2 : TU_NONE;
+}
+
+/*
+===============
 R_FsrRenderScale / R_FsrWorldSize
 
 DUDE FSR2 sub-native upscaling (docs/fsr-temporal-pipeline.md, the parked "real FSR" lever):
-the primary fullscreen world view renders at glConfig.vid* x r_fsrScale and FSR2 upscales it
+the primary fullscreen world view renders at glConfig.vid* x r_renderScale and FSR2 upscales it
 to the display; every 2D view, screenshot, env probe and cropped render stays at the display
 size. The scale is latched once per rendered frame so the frontend (RenderScene's viewport)
 and the backend (scene-target size) agree even if the cvar changes mid-frame. Which view IS
@@ -4088,9 +4107,10 @@ float R_FsrRenderScale( void ) {
 	if ( latchedFrame != tr.frameCount ) {
 		latchedFrame = tr.frameCount;
 		latched = 1.0f;
-		if ( r_fsr.GetBool() && rhi::GetActiveBackendType() == rhi::BT_VULKAN
+		// DLSS sizes the world through R_DlssWorldSize instead (the library's recommended size, not a scale)
+		if ( R_TemporalUpscaler() == TU_FSR2 && rhi::GetActiveBackendType() == rhi::BT_VULKAN
 		     && !tr.takingEnvProbe && !tr.takingScreenshot ) {
-			const float s = idMath::ClampFloat( 0.5f, 1.0f, r_fsrScale.GetFloat() );
+			const float s = idMath::ClampFloat( 0.5f, 1.0f, r_renderScale.GetFloat() );
 			if ( s < 0.999f ) {
 				latched = s;
 			}
@@ -4099,7 +4119,44 @@ float R_FsrRenderScale( void ) {
 	return latched;
 }
 
+/*
+DLSS (docs/dlss.md D3): the render size NVIDIA's library recommends for r_dlssMode at the window size,
+latched per frame like the FSR2 scale (and per window size, so a resize never reuses a stale answer).
+false = DLSS does not resolve this frame, or r_dlssMode 0 (DLAA renders at the window size).
+*/
+static bool R_DlssWorldSize( int &w, int &h ) {
+	static int	latchedFrame = -1, latchedVidW = 0, latchedVidH = 0;
+	static bool	latchedScaled = false;
+	static int	latchedW = 0, latchedH = 0;
+	if ( latchedFrame != tr.frameCount || latchedVidW != glConfig.vidWidth || latchedVidH != glConfig.vidHeight ) {
+		latchedFrame = tr.frameCount;
+		latchedVidW = glConfig.vidWidth;
+		latchedVidH = glConfig.vidHeight;
+		latchedScaled = false;
+		const int mode = r_dlssMode.GetInteger();
+		if ( mode > 0 && R_TemporalUpscaler() == TU_DLSS && !tr.takingEnvProbe && !tr.takingScreenshot ) {
+			rhi::RHI *r = rhi::GetRHI();
+			int rw = 0, rh = 0;
+			if ( r != NULL && r->DlssRenderSize( glConfig.vidWidth, glConfig.vidHeight, mode, rw, rh )
+			     && rw > 0 && rh > 0 && rw <= glConfig.vidWidth && rh <= glConfig.vidHeight
+			     && ( rw != glConfig.vidWidth || rh != glConfig.vidHeight ) ) {
+				latchedScaled = true;
+				latchedW = rw;
+				latchedH = rh;
+			}
+		}
+	}
+	if ( latchedScaled ) {
+		w = latchedW;
+		h = latchedH;
+	}
+	return latchedScaled;
+}
+
 void R_FsrWorldSize( int &w, int &h ) {
+	if ( R_DlssWorldSize( w, h ) ) {
+		return;
+	}
 	const float s = R_FsrRenderScale();
 	w = glConfig.vidWidth;
 	h = glConfig.vidHeight;
@@ -4139,7 +4196,7 @@ void R_SetupProjection( viewDef_t * viewDef ) {
 	// DUDE: and only a full-window view (isWindowView, set by RenderScene before this): FSR2 never
 	// resolves the others - a world view the game renders into a crop (Quake 4's double vision),
 	// a GUI's 3D model view (the PDA, the menu planet) - so jittered they shimmered
-	const bool wantTemporalJitter = r_fsr.GetBool()
+	const bool wantTemporalJitter = R_TemporalUpscaler() != TU_NONE
 		&& rhi::GetActiveBackendType() == rhi::BT_VULKAN
 		&& !viewDef->isSubview && viewDef->isWindowView && !tr.takingEnvProbe && !tr.takingScreenshot;
 	if ( wantTemporalJitter ) {

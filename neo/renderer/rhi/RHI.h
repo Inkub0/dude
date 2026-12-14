@@ -192,8 +192,9 @@ struct ComputeArgs {
 	bool			afterFragmentWrites = false;
 };
 
-// FSR2 Native-AA dispatch (docs/fsr-temporal-pipeline.md R1/C2). Vulkan only; the
-// GL3 backend returns false and the frame is unchanged. The backend reads sceneRT's
+// The temporal upscaler dispatch (docs/fsr-temporal-pipeline.md R1/C2; shared with DLSS since
+// docs/dlss.md D1): `upscaler` names which one resolves (temporalUpscaler_t, tr_local.h). Vulkan
+// only; the GL3 backend returns false and the frame is unchanged. Described for FSR2 below. The backend reads sceneRT's
 // color[0] (pre-tonemap RGBA16F scene) + depth attachment and velocityRT's 3rd
 // attachment (RG16F per-object motion vectors, R1/A2), runs the FSR2 temporal
 // resolve, and copies the result back over sceneRT color[0] — so everything after
@@ -201,7 +202,8 @@ struct ComputeArgs {
 // temporally-stabilised scene with no reorder of the frame. jitter[XY] is the applied
 // projection jitter in pixels, engine convention (+Y-up); the backend owns the sign
 // flips into FSR2's top-left convention (see RunFsr2's derivation comment).
-struct Fsr2DispatchArgs {
+struct TemporalUpscaleArgs {
+	int					upscaler;		// temporalUpscaler_t: TU_FSR2 / TU_DLSS
 	RenderTargetHandle	sceneRT;		// RGBA16F color + depth-stencil frame target (rhiHdrRT), the RENDER size
 	RenderTargetHandle	velocityRT;		// 3-MRT velocity gbuffer (attachment 2 = RG16F)
 	// DUDE sub-native: the display-size RGBA16F target the upscaled output is written to (its
@@ -212,7 +214,7 @@ struct Fsr2DispatchArgs {
 	float	fovYRadians;				// vertical field of view
 	float	zNear;						// near plane (Doom units)
 	bool	reset;						// camera cut / teleport / first frame: drop FSR2 history
-	float	sharpness;					// RCAS [0,1]; < 0 disables the sharpening pass
+	float	sharpness;					// FSR2 only: RCAS [0,1]; < 0 disables the sharpening pass
 	// R1/D auto-reactive: strength of the generated reactive mask (additive particles,
 	// muzzle flashes, GUI screens get less history = no ghost trails). < 0 disables; also
 	// inert unless Fsr2CaptureOpaque ran this frame (the mask needs the opaque-only copy).
@@ -636,11 +638,15 @@ public:
 	// so the result is ready for a ReadBuffer immediately. For dev/validation and load-time
 	// GPU work; stalls the GPU, so never per-frame. GL3 no-ops.
 	virtual void	DispatchSync( const ComputeArgs &args ) {}
-	// FSR2 Native-AA temporal resolve over the scene target (R1/C2, Vulkan only; see
-	// Fsr2DispatchArgs). Records compute on the frame command buffer after closing any
-	// open render pass; returns true when the dispatch ran and sceneRT now holds the
-	// resolved image. GL3 returns false (frame unchanged).
-	virtual bool	RunFsr2( const Fsr2DispatchArgs &args ) { return false; }
+	// The temporal resolve over the scene target by the upscaler args.upscaler names (R1/C2 FSR2,
+	// docs/dlss.md DLSS; Vulkan only; see TemporalUpscaleArgs). Records on the frame command
+	// buffer after closing any open render pass; returns true when it ran and the output (outputRT,
+	// or sceneRT at Native-AA) holds the resolved image. GL3 returns false (frame unchanged).
+	virtual bool	RunTemporalUpscale( const TemporalUpscaleArgs &args ) { return false; }
+	// DLSS Super Resolution can run on this device (NGX up + the player's model library found); cached per device
+	virtual bool	DlssAvailable() { return false; }
+	// the render size DLSS uses for a display size + r_dlssMode value (0 = DLAA = the display size; 5 = Custom = r_renderScale)
+	virtual bool	DlssRenderSize( int displayW, int displayH, int mode, int &w, int &h ) { return false; }
 
 	// H4 RTAO (docs/rtx-rtao.md): denoise the noisy AO rays via NRD (see RtaoDenoiseArgs);
 	// the result is sampled through GetRtaoOutputImage (0 until the first successful run)
@@ -657,7 +663,7 @@ public:
 	// R1/D: snapshot the scene color as the OPAQUE-ONLY input for FSR2's auto-reactive
 	// mask. Called at the opaque/translucent split of the primary view (after the SSR
 	// composite, before particles/blends draw); a straight same-orientation copy, unlike
-	// the y-flipped _currentRender capture. Valid for this frame's RunFsr2 only. GL3 no-op.
+	// the y-flipped _currentRender capture. Valid for this frame's FSR2 dispatch only. GL3 no-op.
 	virtual void	Fsr2CaptureOpaque( RenderTargetHandle sceneRT ) {}
 
 	// ---- ray-query acceleration structures (R2, docs/rtx-shadow-roadmap.md) ----

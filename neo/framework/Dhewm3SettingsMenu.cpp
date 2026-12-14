@@ -20,6 +20,7 @@
 #include "../libs/imgui/imgui_internal.h"
 
 #include "renderer/tr_local.h" // render cvars
+#include "renderer/rhi/RHI.h" // DLSS availability (the AA list)
 #include "renderer/Material.h" // idMaterial + pbrCategory_t (PBR material editor)
 #include "sound/snd_local.h" // sound cvars
 
@@ -3565,7 +3566,7 @@ struct RtAugment {
 	float parallaxShadow;	// RT-driven override of the raster value (-1 = keep raster)
 	float hdrGamma;			// RT-driven override of the raster value (-1 = keep raster)
 	float hdrExposure;		// RT-driven override of r_hdrExposure (-1 = keep the raster value, the cvar default)
-	float fsrScale;			// r_fsrScale when RTX on (the tier's default upscaling; 1 = Native-AA). A free
+	float renderScale;		// r_renderScale when RTX on (the tier's default upscaling; 1 = Native-AA). A free
 							// override - the Upscaling menu can still change it without reading "Custom"
 	float blurMinPenumbra;	// r_rtShadowBlurMinPenumbra when rtShadowBlur on: skip the blur for lights whose
 							// screen penumbra is finer than this (px). Free knob - the debug slider tweaks it
@@ -3583,7 +3584,7 @@ struct RtAugment {
 static const RtAugment rtAugment[PRESET_COUNT] = {
 // Ultra and Nightmare (RTX and Path Tracing alike) run the HDR look neutral - exposure 1.0, gamma
 // 1.0 - for their GI-lit scenes (user, 2026-10-29); Medium / High keep the raster tier's.
-//                  sun    mov    refl   rtao   aoRes  rtgi   giRes  blur   all    stag   vol    volL  vel    parlxSh hdrGam hdrExp fsrScale penumbra rtCS
+//                  sun    mov    refl   rtao   aoRes  rtgi   giRes  blur   all    stag   vol    volL  vel    parlxSh hdrGam hdrExp rendScale penumbra rtCS
 /* Potato    */   { false, false, false, false, 1.0f,  false, 0.75f, false, false, false, false, 0,    false, -1.0f, -1.0f, -1.0f, 1.0f,  1.0f, false },
 /* Low       */   { false, false, false, false, 1.0f,  false, 0.75f, false, false, false, false, 0,    false, -1.0f, -1.0f, -1.0f, 1.0f,  1.0f, false },
 /* Medium    */   { true,  true,  false, true,  0.75f, false, 0.75f, false, false, false, false, 0,    true,  -1.0f, -1.0f, -1.0f, 1.0f,  1.0f, false },
@@ -3688,8 +3689,17 @@ static void ApplyEnhancementPreset( int idx, int rtMode )
 	r_motionVectors.SetBool( p.motionVectors );
 
 	// FSR2 Native-AA (R1/E; Vulkan-only, inert on GL3): Nightmare only. The resolve
-	// bypasses the row's SMAA while FSR2 runs, so there is no stacked AA.
-	r_fsr.SetBool( p.fsr );
+	// bypasses the row's SMAA while FSR2 runs, so there is no stacked AA. The tier's temporal AA
+	// is whichever upscaler the player picked: with DLSS chosen it stays DLSS (FSR2 stays off, the
+	// two exclude each other); a tier without temporal AA turns both off.
+	if ( p.fsr && r_dlss.GetBool() ) {
+		r_fsr.SetBool( false );
+	} else {
+		r_fsr.SetBool( p.fsr );
+		if ( !p.fsr ) {
+			r_dlss.SetBool( false );
+		}
+	}
 
 	// split-cache movers' cube: half res everywhere, full res on Nightmare only.
 	r_shadowMapSplitDynDrop.SetInteger( p.splitDynDrop );
@@ -3875,7 +3885,7 @@ static void ApplyEnhancementPreset( int idx, int rtMode )
 		// The tier's default FSR2 upscaling (Nightmare+RTX = 75%). Inert where the tier's r_fsr is off
 		// (Medium/High/Ultra+RTX). Not in Detect, so the Upscaling menu can still override it freely
 		// without the preset reading "Custom".
-		r_fsrScale.SetFloat( a.fsrScale );
+		r_renderScale.SetFloat( a.renderScale );
 	}
 }
 
@@ -3944,7 +3954,7 @@ static int DetectEnhancementPreset( int* outRtMode = NULL )
 			// r_gpuSkinning (p.gpuSkin) is applied but NOT matched: it is deliberately not saved
 			// (back on at every launch), so matching it read Potato / Low as "Custom" after a restart
 			// - and the quality combo then fell back to High
-			r_fsr.GetBool()                    == p.fsr &&
+			( r_fsr.GetBool() || r_dlss.GetBool() ) == p.fsr &&	// either temporal upscaler counts
 			r_shadowMapSplitDynDrop.GetInteger() == p.splitDynDrop &&
 			r_ssaoTemporalTrade.GetBool()      == p.ssaoTemporalTrade &&
 			com_interpolate.GetBool()          == p.interpolate &&
@@ -4158,15 +4168,22 @@ static void DrawEnhGroup_Particles()
 // "Antialiasing" header. Drawn OUTSIDE the enhancement-gated block so hardware MSAA stays
 // usable on the legacy backend; the post part is opengl3/Vulkan-only and greys out on the
 // legacy renderer. The selector mirrors the classic System-menu AA row: ONE choice —
-// Off / FXAA / SMAA / FSR2 (VK) — even though two cvars sit underneath (r_fsr wins at the
-// resolve; r_rhiAA is kept as the GL3 / dispatch-failure fallback).
+// Off / FXAA / SMAA / FSR2 / DLSS (VK) — even though three cvars sit underneath (a temporal
+// upscaler wins at the resolve; r_rhiAA is kept as the GL3 / dispatch-failure fallback).
 // Apply one effective AA selection to the archived truth. Shared by the classic menu's
-// dudeAA command and the ImGui Antialiasing dropdown: 0-2 = r_rhiAA (FSR off), 3 = FSR2
-// (r_rhiAA left untouched — it is bypassed while FSR2 runs and is the GL3 / dispatch-
-// failure fallback, so switching back restores the previous post AA).
+// dudeAA command and the ImGui Antialiasing dropdown: 0-2 = r_rhiAA (both upscalers off),
+// 3 = FSR2, 4 = DLSS (docs/dlss.md). FSR2 and DLSS exclude each other: picking one turns the
+// other off. r_rhiAA is left untouched by 3 / 4 — it is bypassed while an upscaler runs and is
+// the GL3 / dispatch-failure fallback, so switching back restores the previous post AA.
 static void Com_ApplyDudeAA( int v )
 {
-	if ( v >= 3 ) {
+	if ( v >= 4 ) {
+		r_fsr.SetBool( false );
+		r_dlss.SetBool( true );
+		return;
+	}
+	r_dlss.SetBool( false );
+	if ( v == 3 ) {
 		r_fsr.SetBool( true );
 		return;
 	}
@@ -4195,29 +4212,60 @@ static void DrawGroup_Antialiasing()
 		CvarResetButton( r_multiSamples );
 		RestartMark();
 
-		// Post AA — ONE effective selection (mirrors the classic System-menu AA row).
-		// opengl3/Vulkan only, so it greys out on the legacy backend; the FSR2 entry only
-		// exists on Vulkan. Underneath, FSR2 is r_fsr (r_rhiAA kept as the GL3/fallback
-		// post AA — bypassed while FSR2 runs, restored when switching back).
+		// Post AA — ONE effective selection (mirrors the classic System-menu AA row, which
+		// lists Off / FXAA / SMAA / FSR2). opengl3/Vulkan only, so it greys out on the legacy
+		// backend; the FSR2 and DLSS entries only exist on Vulkan. Underneath, FSR2 is r_fsr and
+		// DLSS r_dlss - never both (Com_ApplyDudeAA) - with r_rhiAA kept as the GL3 / fallback
+		// post AA (bypassed while an upscaler runs, restored when switching back).
 		const bool isVulkan = glConfig.rhiBackend && !glConfig.coreProfile;
 		ImGui::BeginDisabled( !R_BackendSupportsEnhancements() );
-		int aa = ( isVulkan && r_fsr.GetBool() ) ? 3 : idMath::ClampInt( 0, 2, r_rhiAA.GetInteger() );
+		int aa = idMath::ClampInt( 0, 2, r_rhiAA.GetInteger() );
+		if ( isVulkan && r_dlss.GetBool() ) {
+			aa = 4;
+		} else if ( isVulkan && r_fsr.GetBool() ) {
+			aa = 3;
+		}
+		static const char *aaNames[5] = {
+			"Off", "FXAA (fast, damps shimmer)", "SMAA (sharpest edges)",
+			"FSR2 (AMD temporal AA + upscaling)", "DLSS (NVIDIA temporal AA + upscaling)"
+		};
 		ImGui::SetNextItemWidth( 220.0f );
-		const char *aaItems = isVulkan
-			? "Off\0FXAA (fast, damps shimmer)\0SMAA (sharpest edges)\0FSR2 TAA (kills shimmer, temporal)\0"
-			: "Off\0FXAA (fast, damps shimmer)\0SMAA (sharpest edges)\0";
-		if ( ImGui::Combo( "Post Antialiasing", &aa, aaItems ) ) {
-			Com_ApplyDudeAA( aa );
+		if ( ImGui::BeginCombo( "Post Antialiasing", aaNames[aa] ) ) {
+			// DLSS availability is asked only while the list is open (or DLSS is already chosen): the
+			// first ask starts NVIDIA's runtime, and on other GPUs answers no at once
+			rhi::RHI *rhiBackend = isVulkan ? rhi::GetRHI() : NULL;
+			const bool dlssOk = rhiBackend != NULL && rhiBackend->DlssAvailable();
+			const int count = isVulkan ? 5 : 3;
+			for ( int i = 0; i < count; i++ ) {
+				const bool unavailable = ( i == 4 && !dlssOk );
+				const char *label = unavailable ? "DLSS (not available on this system)" : aaNames[i];
+				if ( ImGui::Selectable( label, aa == i, unavailable ? ImGuiSelectableFlags_Disabled : 0 ) ) {
+					aa = i;
+					Com_ApplyDudeAA( aa );
+				}
+				if ( unavailable ) {
+					AddTooltip( "DLSS needs an NVIDIA RTX GPU on Vulkan, the NVIDIA driver's NGX runtime "
+						"(libnvidia-ngx.so.1), and NVIDIA's DLSS library (libnvidia-ngx-dlss.so.<version>, from "
+						"NVIDIA's DLSS SDK) placed next to the dude executable. DUDE does not ship it. The console "
+						"says which part is missing. (docs/dlss.md)" );
+				}
+				if ( aa == i ) {
+					ImGui::SetItemDefaultFocus();
+				}
+			}
+			ImGui::EndCombo();
 		}
 		AddTooltip( "Post antialiasing over the finished 3D view, on top of (and independent from) "
 			"the hardware MSAA above; one effective choice. FXAA is one cheap pass whose subpixel "
 			"smoothing also damps the specular/normal-map shimmer MSAA can't touch, at a slight "
 			"overall softening. SMAA reconstructs edges much more precisely and leaves texture detail "
-			"sharp, but does not treat shimmer. FSR2 TAA (Vulkan only, non-vanilla) is AMD FSR2 at "
-			"native resolution: temporal accumulation + RCAS that resolves the shimmer structurally — "
-			"auto-enables motion vectors + sub-pixel jitter, ~1.7 ms GPU at 1440p, and keeps your "
-			"SMAA/FXAA choice as the fallback where it can't run. HUD and menus are never affected. "
-			"(docs/fsr-temporal-pipeline.md)" );
+			"sharp, but does not treat shimmer. FSR2 and DLSS (Vulkan only, non-vanilla) are temporal: "
+			"they accumulate jittered frames, which resolves the shimmer structurally, and can render "
+			"the 3D scene below display resolution and upscale it. FSR2 is AMD's and runs on any GPU "
+			"(~1.7 ms at 1440p native); DLSS is NVIDIA's, RTX only (~1.3 ms at 1440p native on a "
+			"3080 Ti). Only one runs at a time. Both auto-enable motion vectors + sub-pixel jitter and "
+			"keep your SMAA/FXAA choice as the fallback where they can't run. HUD and menus are never "
+			"affected. (docs/fsr-temporal-pipeline.md, docs/dlss.md)" );
 
 		// Strength drives FXAA's subpixel term (the part that actually chases shimmer): 0 =
 		// edge-only FXAA (sharpest), higher = more subpixel smoothing at some texture softening.
@@ -4240,7 +4288,7 @@ static void DrawGroup_Antialiasing()
 			ImGui::BeginDisabled( aa != 3 );
 			// upscaling (was its own Upscaling group above the preset row): the 3D scene renders at a fraction of the
 			// display size and FSR2 upscales it (docs/fsr-temporal-pipeline.md); live, the targets rebuild next frame
-			const float scale = r_fsrScale.GetFloat();
+			const float scale = r_renderScale.GetFloat();
 			// The quality levels are render scales (the AMD naming, plus Ultra Quality at 75%); any
 			// other value reads back as Custom, and picking Custom keeps the current scale and frees
 			// the slider. Detection is per frame from the live cvar, so console changes show up too.
@@ -4260,7 +4308,7 @@ static void DrawGroup_Antialiasing()
 			if ( ImGui::Combo( "FSR2 Quality", &sel, qualityItems ) ) {
 				if ( sel < 5 ) {
 					customMode = false;
-					r_fsrScale.SetFloat( qualityScales[sel] );
+					r_renderScale.SetFloat( qualityScales[sel] );
 				} else {
 					customMode = true;
 				}
@@ -4272,17 +4320,17 @@ static void DrawGroup_Antialiasing()
 				"GI, ambient occlusion, volumetrics, soft shadows) gets cheaper by about that much, so "
 				"this is the biggest single frame-rate lever on the Path Tracing tier. The HUD, "
 				"menus, film grain and chromatic aberration always stay at full display resolution. "
-				"Custom keeps whatever scale is set and unlocks the slider below. (r_fsrScale)" );
+				"Custom keeps whatever scale is set and unlocks the slider below. (r_renderScale)" );
 
 			ImGui::BeginDisabled( !( customMode || detected == 5 ) );
 			float custom = scale;
 			ImGui::SetNextItemWidth( 220.0f );
 			if ( ImGui::SliderFloat( "Render Scale", &custom, 0.5f, 1.0f, "%.2f" ) ) {
-				r_fsrScale.SetFloat( custom );
+				r_renderScale.SetFloat( custom );
 			}
 			AddTooltip( "The render scale directly, 0.50 - 1.00 of the display size per axis. "
-				"Only editable with Custom selected above. (r_fsrScale)" );
-			CvarResetButton( r_fsrScale );
+				"Only editable with Custom selected above. (r_renderScale)" );
+			CvarResetButton( r_renderScale );
 			ImGui::EndDisabled();	// custom slider gate
 
 			// what the scene actually renders at, for the current window
@@ -4327,6 +4375,73 @@ static void DrawGroup_Antialiasing()
 				ImGui::EndDisabled();
 			}
 			ImGui::EndDisabled();	// aa != 3 (FSR2 not selected)
+		}
+
+		// DLSS sub-options (docs/dlss.md) — only meaningful while DLSS is the selection above.
+		if ( isVulkan ) {
+			ImGui::SeparatorText( "DLSS" );
+			ImGui::BeginDisabled( aa != 4 );
+			// the renderer asks every frame while r_dlss is on, so this costs nothing here
+			if ( aa == 4 ) {
+				rhi::RHI *rhiBackend = rhi::GetRHI();
+				if ( rhiBackend == NULL || !rhiBackend->DlssAvailable() ) {
+					// an older config can carry r_fsr 1 next to r_dlss 1 (set from the console): the renderer then
+					// falls back to FSR2, so say what actually runs
+					ImGui::TextColored( ImVec4( 1.0f, 0.6f, 0.3f, 1.0f ), r_fsr.GetBool()
+						? "DLSS is not available on this system - FSR2 runs instead (see the console)."
+						: "DLSS is not available on this system - no temporal AA runs (see the console). Pick FSR2 instead." );
+				}
+			}
+			int mode = idMath::ClampInt( 0, 5, r_dlssMode.GetInteger() );
+			ImGui::SetNextItemWidth( 220.0f );
+			if ( ImGui::Combo( "DLSS Mode", &mode, "DLAA (native)\0Quality (67%)\0Balanced (58%)\0Performance (50%)\0"
+					"Ultra Performance (33%)\0Custom (Render Scale)\0" ) ) {
+				r_dlssMode.SetInteger( mode );
+			}
+			AddTooltip( "How much of the display resolution the 3D scene is rendered at before DLSS "
+				"upscales it. DLAA renders every pixel (DLSS acts as temporal antialiasing only). Quality, "
+				"Balanced, Performance and Ultra Performance render at the size NVIDIA's library recommends "
+				"for the mode. Custom renders at the Render Scale below (0.50 - 1.00; 0.75 = 1080p at 1440p), "
+				"the same setting FSR2 uses. Every screen-space and ray-traced pass gets cheaper with fewer "
+				"pixels; the HUD, menus, film grain and chromatic aberration stay at full resolution. "
+				"(r_dlssMode)" );
+			CvarResetButton( r_dlssMode );
+
+			ImGui::BeginDisabled( mode != 5 );
+			float dlssScale = r_renderScale.GetFloat();
+			ImGui::SetNextItemWidth( 220.0f );
+			if ( ImGui::SliderFloat( "Render Scale##dlss", &dlssScale, 0.5f, 1.0f, "%.2f" ) ) {
+				r_renderScale.SetFloat( dlssScale );
+			}
+			AddTooltip( "The render scale for DLSS Custom, 0.50 - 1.00 of the display size per axis. "
+				"Shared with FSR2's Render Scale. Only editable with Custom selected above. (r_renderScale)" );
+			CvarResetButton( r_renderScale );
+			ImGui::EndDisabled();	// custom slider gate
+
+			int model = idMath::ClampInt( 0, 3, r_dlssPreset.GetInteger() );
+			ImGui::SetNextItemWidth( 220.0f );
+			if ( ImGui::Combo( "DLSS Model", &model, "Auto\0K (transformer)\0L (DLSS 4.5, sharpest)\0M (DLSS 4.5)\0" ) ) {
+				r_dlssPreset.SetInteger( model );
+			}
+			AddTooltip( "Which of NVIDIA's DLSS models resolves the image. Auto picks K for every mode on RTX "
+				"20 and 30 cards, where the DLSS 4.5 models cost about twice as much; on RTX 40 and newer it "
+				"lets NVIDIA's library choose per mode (K for DLAA / Quality / Balanced, M for Performance, L "
+				"for Ultra Performance). L and M keep more detail and ghost less at low render scales. "
+				"(r_dlssPreset)" );
+			CvarResetButton( r_dlssPreset );
+
+			// what the scene actually renders at this frame, while DLSS is resolving it
+			if ( aa == 4 && R_TemporalUpscaler() == TU_DLSS ) {
+				int rw = 0, rh = 0;
+				R_FsrWorldSize( rw, rh );
+				const int dw = glConfig.vidWidth, dh = glConfig.vidHeight;
+				if ( rw == dw && rh == dh ) {
+					ImGui::TextDisabled( "Renders at %d x %d (native)", dw, dh );
+				} else {
+					ImGui::TextDisabled( "Renders at %d x %d, upscaled to %d x %d", rw, rh, dw, dh );
+				}
+			}
+			ImGui::EndDisabled();	// aa != 4 (DLSS not selected)
 		}
 		ImGui::EndDisabled();	// post-process supported gate
 		EndSettingsGroup();
@@ -4447,9 +4562,9 @@ static void DrawEnhGroup_AmbientOcclusion()
 			"is a little cheaper but lets light bleed through walls." );
 		}
 		// explain the cases the picker itself can't
-		if ( rtCapable && ( tech == AO_RTAO || tech == AO_RTGI ) && !( r_motionVectors.GetBool() || r_fsr.GetBool() ) ) {
-			ImGui::TextDisabled( tech == AO_RTGI ? "  (GI needs Motion Vectors or FSR on for the denoiser - showing raw grainy GI)"
-			                                     : "  (needs Motion Vectors or FSR on for the denoiser - using screen-space AO)" );
+		if ( rtCapable && ( tech == AO_RTAO || tech == AO_RTGI ) && !( r_motionVectors.GetBool() || R_TemporalUpscaler() != TU_NONE ) ) {
+			ImGui::TextDisabled( tech == AO_RTGI ? "  (GI needs Motion Vectors, FSR2 or DLSS on for the denoiser - showing raw grainy GI)"
+			                                     : "  (needs Motion Vectors, FSR2 or DLSS on for the denoiser - using screen-space AO)" );
 		}
 
 		ImGui::Spacing();
@@ -7878,7 +7993,9 @@ int Com_DudeAABackend( void )
 }
 
 // What the AA selector should currently show: FSR2 wins on Vulkan (it bypasses the
-// post AA), otherwise the r_rhiAA mode.
+// post AA), otherwise the r_rhiAA mode. The classic menu lists no DLSS entry (its .gui lives in
+// the assets repo): with DLSS on, r_fsr is off, so it shows the fallback post AA, and picking any
+// entry there turns DLSS off (Com_ApplyDudeAA).
 int Com_DetectDudeAA( void )
 {
 	if ( Com_DudeAABackend() == 2 && r_fsr.GetBool() ) {

@@ -1233,7 +1233,7 @@ the sound features verified by console tests.
        GPLv3, attributed); `feedingtowera` is left out (a scripted moment of roadhouse's end that openPR06 stages in
        a copy of roadhouse; the null game runs no scripts), `roadhouse` and `loading` are key art.
      - `tools/prey/capture-wide-loading.sh [set ...]` (the user runs it): per set, the null game on Vulkan at
-       `dude_preset 5` + `dude_rtx 2` (Nightmare, Path Tracing) rendered at native resolution (`r_fsrScale 1`;
+       `dude_preset 5` + `dude_rtx 2` (Nightmare, Path Tracing) rendered at native resolution (`r_renderScale 1`;
        the preset's own 0.75 is for frame rate), a 2520x1080 (21:9) window under XWayland, the camera held at
        the retail camera for 3 s of game time (Path Tracing's lighting has settled by then; user, 2026-11-26: 5 s, then 3), then
        `screenshot guis/assets/loading/wide/<set>.tga` and quit. The null game's hor+ field of view (90 degrees at
@@ -1264,7 +1264,7 @@ the sound features verified by console tests.
        state) and crops to that, whatever window the capture got. For the second run (user, 2026-11-26: "images with
        a height of 1080"): 2520x1080 by default, the runs under XWayland (`SDL_VIDEODRIVER=x11`; KDE's
        `[Xwayland] Scale=1.15`, "apply scaling themselves", gives X windows the display's own pixels, 2560 across)
-       and at `r_fsrScale 1`. Trial on `biolabsb` (`logs/prey-wide-loading-20261126-142402`): SDL x11, window,
+       and at `r_renderScale 1`. Trial on `biolabsb` (`logs/prey-wide-loading-20261126-142402`): SDL x11, window,
        swapchain and picture 2520x1080, render scale 1, 10.9 s; user: "trial looks right". Its two warnings are
        `r_fullscreenDisplay` naming a monitor XWayland does not report by that name, which only a fullscreen
        window would use. Second run (2026-11-26, `logs/prey-wide-loading-20261126-142547`, 3 s at each camera): all
