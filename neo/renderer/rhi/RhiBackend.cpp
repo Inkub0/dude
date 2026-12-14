@@ -4852,6 +4852,10 @@ static void RB_RHI_DrawView( rhi::RHI *r, viewDef_t *viewDef ) {
 	               viewDef->scissor.x2 + 1 - viewDef->scissor.x1,
 	               viewDef->scissor.y2 + 1 - viewDef->scissor.y1 );
 
+	// r_upscaleMipBias (docs/upscale-mip-bias.md): non-zero only for the view a temporal upscaler
+	// resolves (R_SetupProjection); every other view, the HUD and menus included, draws unbiased
+	r->SetTextureMipBias( viewDef->textureMipBias );
+
 	RB_RHI_DrawViewBegin( r, viewDef );
 
 	RB_RHI_DrawViewForward( r, viewDef );
@@ -4866,6 +4870,7 @@ static void RB_RHI_DrawView( rhi::RHI *r, viewDef_t *viewDef ) {
 	}
 
 	r->EndPass();
+	r->SetTextureMipBias( 0.0f );
 }
 
 /*

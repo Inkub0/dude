@@ -4223,6 +4223,22 @@ void R_SetupProjection( viewDef_t * viewDef ) {
 	viewDef->jitter[0] = jitterPixX;
 	viewDef->jitter[1] = jitterPixY;
 
+	// r_upscaleMipBias (docs/upscale-mip-bias.md): only the views the upscaler resolves (the same
+	// test as the jitter), so the HUD, menus, subviews, probes and screenshots never get it.
+	// log2(render / display width) - 1, as AMD's and NVIDIA's guides give it: the jittered frames
+	// the upscaler accumulates carry the extra texel detail one frame alone would alias on.
+	viewDef->textureMipBias = 0.0f;
+	if ( wantTemporalJitter && r_upscaleMipBias.GetBool() && glConfig.vidWidth > 0 ) {
+		int ww, wh;
+		R_FsrWorldSize( ww, wh );
+		if ( ww > 0 ) {
+			float bias = log2f( (float)ww / (float)glConfig.vidWidth ) - 1.0f
+				+ r_upscaleMipBiasOffset.GetFloat();
+			bias = idMath::ClampFloat( -3.0f, 0.0f, bias );
+			viewDef->textureMipBias = idMath::Rint( bias * 100.0f ) / 100.0f;	// stable value: no sampler churn
+		}
+	}
+
 	//
 	// set up projection matrix
 	//

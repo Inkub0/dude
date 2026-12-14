@@ -440,6 +440,9 @@ typedef struct viewDef_s {
 	// (docs/fsr-temporal-pipeline.md B). Halton(2,3) per rendered frame; handed to FSR2's
 	// jitterOffset in C2 so it can undo the jitter it accumulates. Main fullscreen view only.
 	float				jitter[2];
+	// texture LOD bias for this view's world draws (r_upscaleMipBias, docs/upscale-mip-bias.md):
+	// negative while a temporal upscaler resolves this view and the option is on, else 0 (= no bias)
+	float				textureMipBias;
 	viewEntity_t		worldSpace;
 
 	idRenderWorldLocal *renderWorld;
@@ -991,6 +994,8 @@ extern idCVar r_fsrSharpness;			// FSR2 RCAS sharpening amount (0 = off)
 extern idCVar r_dlss;					// NVIDIA DLSS temporal AA / upscaling, Vulkan + NGX only; falls back to r_fsr (docs/dlss.md)
 extern idCVar r_dlssMode;				// DLSS quality mode: 0 DLAA .. 4 Ultra Performance, 5 Custom (r_renderScale)
 extern idCVar r_dlssPreset;				// DLSS model: 0 auto, 1 K, 2 L, 3 M
+extern idCVar r_upscaleMipBias;			// world texture mip bias under FSR2 / DLSS (docs/upscale-mip-bias.md)
+extern idCVar r_upscaleMipBiasOffset;	// added to that bias; result kept in -3..0
 extern idCVar r_fsrReactive;			// FSR2 auto-reactive mask: deghost additive/translucent content (R1/D)
 extern idCVar r_fsrReactiveScale;		// FSR2 auto-reactive mask strength
 extern idCVar r_fxaaStrength;			// FXAA subpixel smoothing amount (0 = edge-only .. 1)

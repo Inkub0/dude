@@ -407,6 +407,13 @@ idCVar r_dlssMode( "r_dlssMode", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGE
 // DUDE DLSS model (docs/dlss.md D3): auto = K on RTX 20/30 (the 4.5 models L/M cost about twice as much there),
 // the library's default per mode on RTX 40 and newer (K for DLAA/Quality/Balanced, M Performance, L Ultra Performance)
 idCVar r_dlssPreset( "r_dlssPreset", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "DLSS model: 0 = auto, 1 = K, 2 = L, 3 = M", 0, 3, idCmdSystem::ArgCompletion_Integer<0,3> );
+// Texture mip bias under a temporal upscaler (docs/upscale-mip-bias.md). Default off = bit-identical.
+// While FSR2 or DLSS resolves the primary view, the world's mipmapped material textures sample with
+// a negative LOD bias of log2(render / display width) - 1 (AMD's and NVIDIA's recommendation:
+// -1 at native, -1.42 at r_renderScale 0.75, -2 at 0.5), plus r_upscaleMipBiasOffset. HUD, menus,
+// subviews and render-target reads are never biased. Vulkan only.
+idCVar r_upscaleMipBias( "r_upscaleMipBias", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "sharper world textures under FSR2 / DLSS: negative texture mip bias log2(render / display) - 1 (+ r_upscaleMipBiasOffset); Vulkan only, docs/upscale-mip-bias.md" );
+idCVar r_upscaleMipBiasOffset( "r_upscaleMipBiasOffset", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "added to the r_upscaleMipBias bias: positive = softer (eases shimmer on fine patterns), negative = sharper; the result is kept in -3..0", -1.0f, 1.0f );
 idCVar r_fsrSharpness( "r_fsrSharpness", "0.8", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "FSR2 RCAS sharpening amount (needs r_fsr): 0 = off, 1 = maximum", 0.0f, 1.0f );
 // DUDE sub-native upscaling (docs/fsr-temporal-pipeline.md, docs/dlss.md): the primary world view renders
 // at this fraction of the display size and the temporal upscaler (FSR2, or DLSS in its Custom mode) scales
