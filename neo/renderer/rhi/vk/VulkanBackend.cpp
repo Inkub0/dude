@@ -375,6 +375,9 @@ public:
 	bool			RunDlss( const TemporalUpscaleArgs &args );	// RunTemporalUpscale's TU_DLSS path (docs/dlss.md)
 	virtual bool	DlssAvailable();
 	virtual bool	DlssRenderSize( int displayW, int displayH, int mode, int &w, int &h );
+	virtual void	SetTextureMipBias( float bias );
+	VkSampler		BiasedSampler( VkSampler base );	// base's mip-biased twin (material samplers only)
+	void			DropBiasedSamplers();				// retire the twins + the sets that hold them
 	virtual void	Fsr2CaptureOpaque( RenderTargetHandle sceneRT );
 	virtual ImageHandle	CreateCaptureImage( int w, int h, bool depth, bool hdrFloat );
 	virtual void	CopyFramebufferToImage( ImageHandle dst, int dstX, int dstY,
@@ -568,6 +571,7 @@ private:
 	                               int wrapReserve, BufferHandle *buffer );
 	VkSampler		BuildSampler( int textureFilter, int textureRepeat, bool hasMips );	// create (no cache)
 	VkSampler		GetSampler( int textureFilter, int textureRepeat, bool hasMips );	// cached
+	VkSampler		BuildSampler( int textureFilter, int textureRepeat, bool hasMips, float lodBias );
 	void			RefreshAnisotropySamplers();	// rebuild TF_DEFAULT samplers when image_anisotropy changes (live)
 	VkPipeline		GetPipeline( const PipelineDesc &desc );
 	VkBuffer		LookupBuffer( BufferHandle h ) const {
@@ -744,6 +748,13 @@ private:
 	// the current samplers were built with; -1 = adopt the live value on the first frame (no rebuild).
 	std::vector<VkSampler>		retiredSamplers[FRAMES_IN_FLIGHT];
 	float						appliedAnisotropy = -1.0f;
+	// r_upscaleMipBias (docs/upscale-mip-bias.md): mip-biased twins of the TF_DEFAULT mipped (material)
+	// samplers, same key as samplerCache, all built for biasedSamplerLod. They live only in texture
+	// sets built while texMipBias != 0 (TexSetKey.biased), never in an ImageRec or a bindless slot, so
+	// a bias change retires them + the texture-set cache and nothing else.
+	std::vector<std::pair<unsigned int, VkSampler> >	biasedSamplerCache;
+	float						biasedSamplerLod = 0.0f;
+	float						texMipBias = 0.0f;		// the current view's bias; 0 = plain samplers
 
 	// descriptor model (prelude.vk.glsl): set 0 = per-draw UBO (dynamic
 	// offset), set 1 = combined image samplers, units 0-7 + cube at 8
@@ -827,13 +838,14 @@ private:
 	// is a correct cache key and the correct last-bound fast-path key.
 	struct TexSetKey {
 		ImageHandle h[VK_TEX_BINDINGS] = {};
-		bool operator==( const TexSetKey &o ) const { return memcmp( h, o.h, sizeof( h ) ) == 0; }
+		uint32_t biased = 0;	// built with the mip-biased material samplers (r_upscaleMipBias)
+		bool operator==( const TexSetKey &o ) const { return biased == o.biased && memcmp( h, o.h, sizeof( h ) ) == 0; }
 	};
 	struct TexSetKeyHash {
 		size_t operator()( const TexSetKey &k ) const {
 			size_t seed = 0xcbf29ce484222325ull;		// FNV-1a over the 17 handles
 			for ( int i = 0; i < VK_TEX_BINDINGS; i++ ) { seed = ( seed ^ k.h[i] ) * 0x100000001b3ull; }
-			return seed;
+			return ( seed ^ k.biased ) * 0x100000001b3ull;
 		}
 	};
 	std::unordered_map<TexSetKey, VkDescriptorSet, TexSetKeyHash> textureSetCache;
@@ -4770,6 +4782,11 @@ void VulkanBackend::DestroyM2Resources() {
 		vkDestroySampler( device, samplerCache[i].second, NULL );
 	}
 	samplerCache.clear();
+	for ( size_t i = 0; i < biasedSamplerCache.size(); i++ ) {
+		vkDestroySampler( device, biasedSamplerCache[i].second, NULL );
+	}
+	biasedSamplerCache.clear();
+	texMipBias = biasedSamplerLod = 0.0f;
 	// device is idle here; drop any anisotropy-rebuild retirees that haven't reached their drain slot
 	for ( int fs = 0; fs < FRAMES_IN_FLIGHT; fs++ ) {
 		for ( size_t i = 0; i < retiredSamplers[fs].size(); i++ ) {
@@ -10858,8 +10875,16 @@ static inline unsigned int VkSamplerCacheKey( int textureFilter, int textureRepe
 }
 
 VkSampler VulkanBackend::BuildSampler( int textureFilter, int textureRepeat, bool hasMips ) {
+	return BuildSampler( textureFilter, textureRepeat, hasMips, 0.0f );
+}
+
+VkSampler VulkanBackend::BuildSampler( int textureFilter, int textureRepeat, bool hasMips, float lodBias ) {
 	VkSamplerCreateInfo si = {};
 	si.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+	if ( lodBias != 0.0f ) {	// r_upscaleMipBias twins only; every other sampler keeps 0
+		const float lim = physProps.limits.maxSamplerLodBias;
+		si.mipLodBias = idMath::ClampFloat( -lim, lim, lodBias );
+	}
 	switch ( textureFilter ) {
 	case TF_NEAREST:
 		si.magFilter = si.minFilter = VK_FILTER_NEAREST;
@@ -10927,6 +10952,70 @@ VkSampler VulkanBackend::GetSampler( int textureFilter, int textureRepeat, bool 
 
 /*
 ====================
+VulkanBackend::SetTextureMipBias / BiasedSampler / DropBiasedSamplers
+
+r_upscaleMipBias (docs/upscale-mip-bias.md). RB_RHI_DrawView sets the view's bias before its draws
+and 0 after, so only the world of the view a temporal upscaler resolves is biased. While it is
+non-zero, the per-draw texture sets swap each material sampler (TF_DEFAULT + mips: the engine's
+material images; render targets are TF_LINEAR / TF_NEAREST and never biased) for its twin built
+with mipLodBias, and the set is cached under TexSetKey.biased. The twins exist for one bias value
+at a time: a new value retires them and the texture-set cache (sets hold sampler handles) for a
+fence-safe destroy in BeginFrame, the same slot-cycle rule as the anisotropy rebuild. Bias 0 never
+touches a sampler or a key, so with the option off every set is bit-identical to before.
+====================
+*/
+void VulkanBackend::SetTextureMipBias( float bias ) {
+	if ( device == VK_NULL_HANDLE ) {
+		return;
+	}
+	texMipBias = bias;
+	if ( bias != 0.0f && bias != biasedSamplerLod ) {
+		DropBiasedSamplers();
+		biasedSamplerLod = bias;
+	}
+}
+
+void VulkanBackend::DropBiasedSamplers() {
+	if ( biasedSamplerCache.empty() ) {
+		return;
+	}
+	for ( size_t i = 0; i < biasedSamplerCache.size(); i++ ) {
+		retiredSamplers[frameIndex].push_back( biasedSamplerCache[i].second );
+	}
+	biasedSamplerCache.clear();
+	InvalidateTextureSets();	// cached sets (biased ones included) hold the retired handles
+}
+
+VkSampler VulkanBackend::BiasedSampler( VkSampler base ) {
+	if ( base == VK_NULL_HANDLE || biasedSamplerLod == 0.0f ) {
+		return base;
+	}
+	for ( size_t i = 0; i < samplerCache.size(); i++ ) {
+		if ( samplerCache[i].second != base ) {
+			continue;
+		}
+		const unsigned int key = samplerCache[i].first;
+		if ( (int)( key >> 8 ) != TF_DEFAULT || ( key & 1u ) == 0 ) {
+			return base;							// not a mipped material sampler
+		}
+		for ( size_t j = 0; j < biasedSamplerCache.size(); j++ ) {
+			if ( biasedSamplerCache[j].first == key ) {
+				return biasedSamplerCache[j].second;
+			}
+		}
+		const int repeat = (int)( ( key >> 1 ) & 0x7Fu );	// inverse of VkSamplerCacheKey
+		VkSampler twin = BuildSampler( TF_DEFAULT, repeat, true, biasedSamplerLod );
+		if ( twin == VK_NULL_HANDLE ) {
+			return base;
+		}
+		biasedSamplerCache.push_back( std::make_pair( key, twin ) );
+		return twin;
+	}
+	return base;									// shadow-compare / dummy samplers
+}
+
+/*
+====================
 VulkanBackend::RefreshAnisotropySamplers
 
 Live image_anisotropy change: only TF_DEFAULT samplers carry anisotropy, so recreate just those
@@ -10961,6 +11050,7 @@ void VulkanBackend::RefreshAnisotropySamplers() {
 	if ( remap.empty() ) {
 		return;
 	}
+	DropBiasedSamplers();	// the mip-biased twins carry the old anisotropy too; rebuilt on demand
 
 	// Re-point every live record that borrowed a retired sampler and refresh its bindless slot
 	// (SyncBindlessSlot is UPDATE_AFTER_BIND-safe). Records on non-cache samplers (shadow-compare,
@@ -14857,6 +14947,7 @@ bool VulkanBackend::BindForDraw( const DrawArgs &args, VkCommandBuffer &cbOut ) 
 		key.h[14] = args.decalMask;
 		key.h[15] = args.tessHeight;
 		key.h[16] = args.contactDepth;
+		key.biased = ( texMipBias != 0.0f ) ? 1u : 0u;	// r_upscaleMipBias: material samplers swapped below
 		bool needsTexBind = true;
 		if ( boundTexSet != VK_NULL_HANDLE && boundTexKey == key ) {
 			texSet = boundTexSet;
@@ -14989,6 +15080,11 @@ bool VulkanBackend::BindForDraw( const DrawArgs &args, VkCommandBuffer &cbOut ) 
 						const ImageRec &rec = imageTable[args.contactDepth - 1];	// captured scene depth (else white = raw 1 = lit)
 						sampler = rec.sampler;
 						view = rec.view;
+					}
+					// r_upscaleMipBias: the material units (0-7) and the parallax height map (11) take
+					// the mip-biased twin; BiasedSampler leaves render-target and dummy samplers alone
+					if ( key.biased && ( i < 8 || i == 11 ) ) {
+						sampler = BiasedSampler( sampler );
 					}
 					infos[i] = {};
 					infos[i].sampler = sampler;

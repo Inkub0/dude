@@ -176,7 +176,7 @@ A standalone probe (never the game; `~/dude-ngx/probe/`) gave:
     - With DLSS on it shows the fallback post AA.
     - Picking any entry there turns DLSS off.
     - Adding a DLSS entry there is an assets-repo change.
-  - Still open: a particle ghosting check (DLSS has no reactive mask like FSR2's), and the negative mip bias
+  - Still open: a particle ghosting check (DLSS has no reactive mask like FSR2's), and the negative mip bias (now `r_upscaleMipBias`, docs/upscale-mip-bias.md, on `feat/upscale-mip-bias`).
     at sub-native sizes.
 - **Windows:** later. The same loader against the driver's `nvngx.dll`, the player's `nvngx_dlss.dll` next to
   `dude.exe`.

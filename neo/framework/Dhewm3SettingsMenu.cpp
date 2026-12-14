@@ -4442,6 +4442,45 @@ static void DrawGroup_Antialiasing()
 				}
 			}
 			ImGui::EndDisabled();	// aa != 4 (DLSS not selected)
+
+			// Texture mip bias, shared by both upscalers (docs/upscale-mip-bias.md)
+			ImGui::SeparatorText( "Upscaler Texture Detail" );
+			ImGui::BeginDisabled( aa != 3 && aa != 4 );
+			bool mipBias = r_upscaleMipBias.GetBool();
+			if ( ImGui::Checkbox( "Sharper Textures (Mip Bias)", &mipBias ) ) {
+				r_upscaleMipBias.SetBool( mipBias );
+			}
+			AddTooltip( "While FSR2 or DLSS resolves the 3D view, world textures pick a more detailed mipmap "
+				"level: log2(render / display width) - 1, the bias AMD and NVIDIA recommend (-1.0 at native, "
+				"-1.42 at Render Scale 0.75, -2.0 at 0.5). Without it, textures keep the detail of the lower "
+				"render resolution, so they look soft after upscaling. It adds real texture detail, unlike "
+				"FSR2's RCAS sharpening, which only raises contrast - you may want less RCAS with it on. Very "
+				"fine, high-contrast patterns (grates, text) can shimmer more; raise the offset below to ease "
+				"it. The HUD and menus are never affected. (r_upscaleMipBias)" );
+			CvarResetButton( r_upscaleMipBias );
+
+			ImGui::BeginDisabled( !mipBias );
+			float biasOffset = r_upscaleMipBiasOffset.GetFloat();
+			ImGui::SetNextItemWidth( 220.0f );
+			if ( ImGui::SliderFloat( "Mip Bias Offset", &biasOffset, -1.0f, 1.0f, "%+.2f" ) ) {
+				r_upscaleMipBiasOffset.SetFloat( biasOffset );
+			}
+			AddTooltip( "Added to the recommended bias. Positive = softer (eases shimmer on fine patterns), "
+				"negative = sharper. The total stays between -3 and 0. (r_upscaleMipBiasOffset)" );
+			CvarResetButton( r_upscaleMipBiasOffset );
+			ImGui::EndDisabled();	// !mipBias
+
+			// the bias the upscaled view actually uses this frame (same formula as R_SetupProjection)
+			if ( mipBias && R_TemporalUpscaler() != TU_NONE && glConfig.vidWidth > 0 ) {
+				int rw = 0, rh = 0;
+				R_FsrWorldSize( rw, rh );
+				if ( rw > 0 ) {
+					const float bias = idMath::ClampFloat( -3.0f, 0.0f,
+						log2f( (float)rw / (float)glConfig.vidWidth ) - 1.0f + r_upscaleMipBiasOffset.GetFloat() );
+					ImGui::TextDisabled( "Texture mip bias now: %.2f", bias );
+				}
+			}
+			ImGui::EndDisabled();	// neither upscaler selected
 		}
 		ImGui::EndDisabled();	// post-process supported gate
 		EndSettingsGroup();

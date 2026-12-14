@@ -647,6 +647,9 @@ public:
 	virtual bool	DlssAvailable() { return false; }
 	// the render size DLSS uses for a display size + r_dlssMode value (0 = DLAA = the display size; 5 = Custom = r_renderScale)
 	virtual bool	DlssRenderSize( int displayW, int displayH, int mode, int &w, int &h ) { return false; }
+	// texture LOD bias for the material textures of the draws that follow (r_upscaleMipBias,
+	// docs/upscale-mip-bias.md); set per view, 0 = none. GL3 ignores it (no temporal upscaler there)
+	virtual void	SetTextureMipBias( float bias ) {}
 
 	// H4 RTAO (docs/rtx-rtao.md): denoise the noisy AO rays via NRD (see RtaoDenoiseArgs);
 	// the result is sampled through GetRtaoOutputImage (0 until the first successful run)
