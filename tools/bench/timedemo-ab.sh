@@ -299,7 +299,7 @@ case "$SET" in
 		EM="+set r_rtEmissiveLighting 1 +set r_rtEmissivePhysical 1"
 		NAMES=( A B C D )
 		DESC[A]="Path Tracing Nightmare, emissive mode (as played)";        ARGS[A]="$EM";                                              BINV[A]="$RB"
-		DESC[B]="the same at FSR2 0.5 render scale (towards CPU-bound)";    ARGS[B]="$EM +set r_fsr 1 +set r_fsrScale 0.5";             BINV[B]="$RB"
+		DESC[B]="the same at FSR2 0.5 render scale (towards CPU-bound)";    ARGS[B]="$EM +set r_fsr 1 +set r_renderScale 0.5";             BINV[B]="$RB"
 		DESC[C]="raster Medium, Vulkan (CPU-bound probe)";                  ARGS[C]="+set dude_rtx 0 +dudePreset 2";                     BINV[C]="$RB"
 		DESC[D]="raster Medium, GL3 (CPU-bound probe)";                     ARGS[D]="+set r_graphicsAPI opengl3 +set dude_rtx 0 +dudePreset 2"; BINV[D]="$RB"
 		# 2026-11-06: the GPU stays at a 160 W limit (it needs repasting): Potato, and a small window, keep it out of the way

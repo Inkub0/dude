@@ -930,7 +930,7 @@ void idRenderWorldLocal::RenderScene( const renderView_t *renderView ) {
 	// set up viewport, adjusted for resolution and OpenGL style 0 at the bottom
 	tr.RenderViewToViewport( &parms->renderView, &parms->viewport );
 
-	// DUDE FSR2 sub-native upscaling (r_fsrScale < 1): the primary fullscreen world view renders
+	// DUDE FSR2 sub-native upscaling (r_renderScale < 1): the primary fullscreen world view renders
 	// at the render resolution and FSR2 upscales it to the display. Only a view covering the whole
 	// window is scaled -- screenshots, env probes, remote cameras and the berserk sub-window all
 	// render through a crop and keep their size -- and the scissor derived below, plus every rect

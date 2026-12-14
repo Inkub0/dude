@@ -125,7 +125,7 @@ idCVar dude_cfgSchema( "dude_cfgSchema", "0", CVAR_INTEGER | CVAR_ARCHIVE | CVAR
 // when the menu opens and applied to them by the "dudeAA" command (Dhewm3SettingsMenu.cpp).
 // DUDE: NOCHEAT on code-written bridge cvars -- unflagged cvars count as cheats, which multiplayer refuses
 // to set (and logs "cannot be changed in multiplayer" on every write).
-idCVar dude_aa( "dude_aa", "0", CVAR_INTEGER | CVAR_SYSTEM | CVAR_NOCHEAT,"DUDE menu antialiasing selection: 0 = off, 1 = FXAA, 2 = SMAA, 3 = FSR2 (Vulkan only)", 0, 3 );
+idCVar dude_aa( "dude_aa", "0", CVAR_INTEGER | CVAR_SYSTEM | CVAR_NOCHEAT,"DUDE menu antialiasing selection: 0 = off, 1 = FXAA, 2 = SMAA, 3 = FSR2, 4 = DLSS (3 and 4 Vulkan only)", 0, 4 );
 // DUDE: Prey's profanity setting (its Options menu's Profanity choice writes it); retail's default, on
 idCVar com_profanity( "com_profanity", "1", CVAR_BOOL | CVAR_ARCHIVE | CVAR_SYSTEM | CVAR_NOCHEAT, "Prey: if off, blocks profanity (subtitle text and the voice lines' bleeps)" );
 idCVar com_purgeAll( "com_purgeAll", "0", CVAR_BOOL | CVAR_ARCHIVE | CVAR_SYSTEM, "purge everything between level loads" );
@@ -3416,7 +3416,7 @@ void idCommonLocal::InitCommands( void ) {
 
 	cmdSystem->AddCommand( "dudeRtStepDown", Com_DudeRtStepDown_f, CMD_FL_SYSTEM, "lowers the ray-tracing tier (dude_rtx) by one for this session only and re-applies the quality preset; the Vulkan backend runs it after repeated GPU device losses (r_vkDeviceLostRestart)" );
 
-	cmdSystem->AddCommand( "dudeAA", Com_DudeAA_f, CMD_FL_SYSTEM, "applies the dude_aa menu antialiasing selection to r_rhiAA / r_fsr; drives the in-game AA selector on the opengl3/Vulkan backends" );
+	cmdSystem->AddCommand( "dudeAA", Com_DudeAA_f, CMD_FL_SYSTEM, "applies the dude_aa menu antialiasing selection to r_rhiAA / r_fsr / r_dlss; drives the in-game AA selector on the opengl3/Vulkan backends" );
 
 #if	!defined( ID_DEDICATED )
 	// compilers

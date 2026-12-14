@@ -1,6 +1,6 @@
 # DLSS Super Resolution through the driver's NGX runtime
 
-Status: **D0 (b8c2c403) and D1 (571ef915) built + user-verified; D2 (2f370847) user-verified (DLAA, 1.29 ms at 2560x1440); D3 built, awaiting the in-game test**
+Status: **D0 (b8c2c403) and D1 (571ef915) built + user-verified; D2 (2f370847) user-verified (DLAA, 1.29 ms at 2560x1440); D3 (a3e2fd68) user-verified; D4 (menu + the r_renderScale rename) user-verified**
 (branch `feat/dlss-sr`,
 2026-12-13: `r_dlssTest 1` PASS on the RTX 3080 Ti at 2560x1440, K / M / L features created and released). Vulkan only, Linux
 first. Opt-in like everything else: with DLSS off the frame is unchanged.
@@ -107,7 +107,7 @@ A standalone probe (never the game; `~/dude-ngx/probe/`) gave:
     through the shared helpers.
 - **D3 - quality modes + models (built, awaiting the in-game test):**
   - `r_dlssMode` (archived, 0-5): 0 DLAA, 1 Quality, 2 Balanced, 3 Performance, 4 Ultra Performance, 5 Custom.
-    - Custom renders at `r_fsrScale` (0.5-1.0, rounded as FSR2 rounds it). It is a Quality feature: the driver
+    - Custom renders at `r_renderScale` (0.5-1.0, rounded as FSR2 rounds it). It is a Quality feature: the driver
       takes any render size in Quality's range. It is clamped to the smallest size the driver reports for Quality.
     - There is no fixed mode between DLAA and Quality. The API's "Ultra Quality" value (about 77%) is unsupported:
       no recommended size, and creation fails with 0xbad00010.
@@ -124,7 +124,7 @@ A standalone probe (never the game; `~/dude-ngx/probe/`) gave:
       - the `isWindowView` primary-view rule;
       - the crop limit;
       - the jitter phase count (8 x (display / render)^2, which is also NVIDIA's recommendation).
-    - `r_fsrScale` applies to DLSS only in Custom mode; it already joins `ComputeGfxCfgSignature`.
+    - `r_renderScale` applies to DLSS only in Custom mode; it already joins `ComputeGfxCfgSignature`.
   - User-tested 2026-12-14: modes 1-4 created at 1707x960 / 1485x835 / 1280x720 / 853x480, model K; switching
     modes and `r_dlss` off / on is clean.
   - `r_dlssPreset` (archived, 0-3): 0 auto, 1 K, 2 L, 3 M.
@@ -144,8 +144,39 @@ A standalone probe (never the game; `~/dude-ngx/probe/`) gave:
   - Not done: a negative texture mip bias at sub-native sizes (NVIDIA recommends `log2(render / display) - 1`).
     The Vulkan samplers set none today, for FSR2 either. It is a separate change because it alters FSR2's look
     too.
-- **D4 - menus + presets:**
-  - Settings and System menu AA rows (greyed out when unavailable).
-  - Particle ghosting check (DLSS has no reactive mask like FSR2's).
+- **D4 - menu, presets, the shared render scale (user-verified 2026-12-14):**
+  - **Render scale renamed: `r_fsrScale` is now `r_renderScale`.** It is the one render scale for FSR2 and for
+    DLSS Custom.
+    - The old name stays as a non-archived cvar, and `R_ForwardLegacyRenderScale` (RenderSystem.cpp,
+      BeginFrame) forwards a value set through it. That covers an older config's `seta`, `+set` and scripts.
+      The next config write saves only the new name.
+    - The forward compares against the last value seen, not the modified flag (a freshly registered cvar starts
+      modified), so the old name's default never overrides a saved `r_renderScale`.
+    - Renamed in the code, presets, tools scripts, README and docs. Old benchmark reports and release notes
+      keep the old name.
+  - **ImGui "Post Antialiasing" list:** Off / FXAA / SMAA / FSR2 / DLSS, one effective choice
+    (`Com_ApplyDudeAA` 4 = DLSS).
+    - FSR2 and DLSS exclude each other: picking one turns the other off. Off / FXAA / SMAA turn both off.
+    - The DLSS entry is greyed out ("not available on this system", with a tooltip naming what is needed) when
+      `DlssAvailable()` says no. It is asked only while the list is open or DLSS is chosen, so NGX never starts
+      just because the menu opened.
+    - `dude_aa` / `dudeAA` accept 4.
+  - **DLSS section under FSR2's:**
+    - Mode (`r_dlssMode`) and Model (`r_dlssPreset`).
+    - A Render Scale slider, live for Custom only and shared with FSR2's.
+    - The live "Renders at W x H" line.
+    - A warning when DLSS is chosen but unavailable.
+  - **Presets:** a tier's temporal AA is the player's upscaler.
+    - With DLSS chosen, a tier that turns FSR2 on keeps DLSS (FSR2 stays off). A tier without temporal AA turns
+      both off.
+    - Preset detection counts either upscaler.
+  - The RT AO/GI "needs motion vectors" hint asks `R_TemporalUpscaler()`.
+  - **Not changed: the classic System menu's AA row** (`mainmenu.gui`, in the assets repo) still lists Off /
+    FXAA / SMAA / FSR2.
+    - With DLSS on it shows the fallback post AA.
+    - Picking any entry there turns DLSS off.
+    - Adding a DLSS entry there is an assets-repo change.
+  - Still open: a particle ghosting check (DLSS has no reactive mask like FSR2's), and the negative mip bias
+    at sub-native sizes.
 - **Windows:** later. The same loader against the driver's `nvngx.dll`, the player's `nvngx_dlss.dll` next to
   `dude.exe`.

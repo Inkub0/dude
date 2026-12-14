@@ -4093,7 +4093,7 @@ temporalUpscaler_t R_TemporalUpscaler( void ) {
 R_FsrRenderScale / R_FsrWorldSize
 
 DUDE FSR2 sub-native upscaling (docs/fsr-temporal-pipeline.md, the parked "real FSR" lever):
-the primary fullscreen world view renders at glConfig.vid* x r_fsrScale and FSR2 upscales it
+the primary fullscreen world view renders at glConfig.vid* x r_renderScale and FSR2 upscales it
 to the display; every 2D view, screenshot, env probe and cropped render stays at the display
 size. The scale is latched once per rendered frame so the frontend (RenderScene's viewport)
 and the backend (scene-target size) agree even if the cvar changes mid-frame. Which view IS
@@ -4110,7 +4110,7 @@ float R_FsrRenderScale( void ) {
 		// DLSS sizes the world through R_DlssWorldSize instead (the library's recommended size, not a scale)
 		if ( R_TemporalUpscaler() == TU_FSR2 && rhi::GetActiveBackendType() == rhi::BT_VULKAN
 		     && !tr.takingEnvProbe && !tr.takingScreenshot ) {
-			const float s = idMath::ClampFloat( 0.5f, 1.0f, r_fsrScale.GetFloat() );
+			const float s = idMath::ClampFloat( 0.5f, 1.0f, r_renderScale.GetFloat() );
 			if ( s < 0.999f ) {
 				latched = s;
 			}

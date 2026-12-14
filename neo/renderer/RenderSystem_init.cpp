@@ -402,16 +402,21 @@ idCVar r_fsr( "r_fsr", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "AMD FSR2 
 // runtime and the player's libnvidia-ngx-dlss.so.* are present; otherwise r_fsr decides as before.
 idCVar r_dlss( "r_dlss", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "NVIDIA DLSS temporal anti-aliasing / upscaling (r_dlssMode, r_dlssPreset; Vulkan on NVIDIA RTX, needs libnvidia-ngx-dlss.so.* next to the executable; falls back to r_fsr when unavailable; docs/dlss.md)" );
 // DUDE DLSS quality mode (docs/dlss.md D3): the render size is the one NVIDIA's library recommends for the mode;
-// Custom renders at r_fsrScale (the render scale FSR2 uses too), within the range DLSS Quality accepts
-idCVar r_dlssMode( "r_dlssMode", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "DLSS quality mode: 0 = DLAA (native), 1 = Quality, 2 = Balanced, 3 = Performance, 4 = Ultra Performance, 5 = Custom (renders at r_fsrScale, 0.5-1.0)", 0, 5, idCmdSystem::ArgCompletion_Integer<0,5> );
+// Custom renders at r_renderScale (the render scale FSR2 uses too), within the range DLSS Quality accepts
+idCVar r_dlssMode( "r_dlssMode", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "DLSS quality mode: 0 = DLAA (native), 1 = Quality, 2 = Balanced, 3 = Performance, 4 = Ultra Performance, 5 = Custom (renders at r_renderScale, 0.5-1.0)", 0, 5, idCmdSystem::ArgCompletion_Integer<0,5> );
 // DUDE DLSS model (docs/dlss.md D3): auto = K on RTX 20/30 (the 4.5 models L/M cost about twice as much there),
 // the library's default per mode on RTX 40 and newer (K for DLAA/Quality/Balanced, M Performance, L Ultra Performance)
 idCVar r_dlssPreset( "r_dlssPreset", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "DLSS model: 0 = auto, 1 = K, 2 = L, 3 = M", 0, 3, idCmdSystem::ArgCompletion_Integer<0,3> );
 idCVar r_fsrSharpness( "r_fsrSharpness", "0.8", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "FSR2 RCAS sharpening amount (needs r_fsr): 0 = off, 1 = maximum", 0.0f, 1.0f );
-// DUDE FSR2 sub-native upscaling (docs/fsr-temporal-pipeline.md): the primary world view renders
-// at this fraction of the display size and FSR2 upscales it. Every screen-space and ray-traced
-// pass scales with it; the HUD, film grain and chromatic aberration stay at display resolution.
-idCVar r_fsrScale( "r_fsrScale", "1.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "FSR2 render scale (Vulkan, needs r_fsr): the 3D scene renders at this fraction of the display size and FSR2 upscales it to the display. 1.0 = Native-AA (render == display, the shipped path); 0.67 = 'Quality', 0.59 = 'Balanced', 0.5 = 'Performance'. Every screen-space and ray-traced pass scales with it; the HUD, film grain and chromatic aberration stay at display resolution", 0.5f, 1.0f );
+// DUDE sub-native upscaling (docs/fsr-temporal-pipeline.md, docs/dlss.md): the primary world view renders
+// at this fraction of the display size and the temporal upscaler (FSR2, or DLSS in its Custom mode) scales
+// it back up. Every screen-space and ray-traced pass scales with it; the HUD, film grain and chromatic
+// aberration stay at display resolution. Named r_fsrScale until 2026-12-14 (that name still works, below).
+idCVar r_renderScale( "r_renderScale", "1.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "temporal upscaling render scale (Vulkan): the 3D scene renders at this fraction of the display size and the upscaler scales it to the display. Used by FSR2 (r_fsr) and by DLSS in its Custom mode (r_dlssMode 5). 1.0 = native (temporal AA only); 0.75 = 1080p at 1440p; 0.67 = 'Quality', 0.59 = 'Balanced', 0.5 = 'Performance'. Every screen-space and ray-traced pass scales with it; the HUD, film grain and chromatic aberration stay at display resolution", 0.5f, 1.0f );
+// the old name, not archived: a value set through it (an older config's seta, a +set on the command line, a
+// script) is forwarded to r_renderScale at the next frame (R_ForwardLegacyRenderScale), and the next config
+// write saves only the new name
+idCVar r_fsrScale( "r_fsrScale", "1.0", CVAR_RENDERER | CVAR_FLOAT, "renamed to r_renderScale (setting this forwards the value)", 0.5f, 1.0f );
 
 // FSR2 auto-reactive mask (R1/D): snapshot the opaque scene at the translucent split, and let
 // FSR2 compare it against the final frame — where they diverge (additive particles, muzzle

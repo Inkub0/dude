@@ -256,12 +256,12 @@ See **docs/antialiasing.md** for status + design. Summary:
 - **TAA — SHIPPED as FSR2 Native-AA (R1, 2026-08-18)**: `r_fsr` on Vulkan (temporal accumulation +
   RCAS + auto-reactive deghosting), default in the Nightmare preset, SMAA kept as the GL3/opt-out
   fallback. Full record: [fsr-temporal-pipeline.md](fsr-temporal-pipeline.md).
-- **SHIPPED 2026-09-28 — FSR2 sub-native upscaling** (`r_fsrScale`, render scale < 1.0, the scene/HUD
+- **SHIPPED 2026-09-28 — FSR2 sub-native upscaling** (`r_renderScale`, render scale < 1.0, the scene/HUD
   reorder that replaced the Native-AA copy-back, and a "Upscaling" menu group under Display: Quality 67% /
   Balanced 59% / Performance 50% / Custom + a mirrored RCAS sharpness slider). User-verified (1.0 pixel-
   identical, 0.67 correct) and merged to master (`fa4f6542`). Presets left untouched — it's a manual knob
   whose real customer is the RT tier's per-pixel ray budget. Full record:
-  [fsr-temporal-pipeline.md](fsr-temporal-pipeline.md) § "Sub-native upscaling — `r_fsrScale`".
+  [fsr-temporal-pipeline.md](fsr-temporal-pipeline.md) § "Sub-native upscaling — `r_renderScale`".
 
 ---
 

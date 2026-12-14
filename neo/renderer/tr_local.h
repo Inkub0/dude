@@ -479,7 +479,7 @@ typedef struct viewDef_s {
 	// (HDR routing, SSAO / RT / NRD, FSR2, post) may treat as primary. Testing the viewport
 	// against the scaled world size instead misclassified any cropped render at least that
 	// large: the level-change wipe capture is 2048x1024 on a 1440p window, which passes a
-	// 1715x965 (r_fsrScale 0.67) test. Subviews inherit it; every test also excludes isSubview.
+	// 1715x965 (r_renderScale 0.67) test. Subviews inherit it; every test also excludes isSubview.
 	bool				isWindowView;
 	// DUDE: a top-level view the game rendered inside a CropRenderSize (double vision, berserk vision,
 	// screenshots): the game's own picture of the player's view, rendered small and captured
@@ -989,7 +989,7 @@ extern idCVar r_hdr;					// HDR float scene buffer (removes banding); opengl3/Vu
 extern idCVar r_fsr;					// AMD FSR2 temporal AA, Native-AA mode (Vulkan only, R1/C2)
 extern idCVar r_fsrSharpness;			// FSR2 RCAS sharpening amount (0 = off)
 extern idCVar r_dlss;					// NVIDIA DLSS temporal AA / upscaling, Vulkan + NGX only; falls back to r_fsr (docs/dlss.md)
-extern idCVar r_dlssMode;				// DLSS quality mode: 0 DLAA .. 4 Ultra Performance, 5 Custom (r_fsrScale)
+extern idCVar r_dlssMode;				// DLSS quality mode: 0 DLAA .. 4 Ultra Performance, 5 Custom (r_renderScale)
 extern idCVar r_dlssPreset;				// DLSS model: 0 auto, 1 K, 2 L, 3 M
 extern idCVar r_fsrReactive;			// FSR2 auto-reactive mask: deghost additive/translucent content (R1/D)
 extern idCVar r_fsrReactiveScale;		// FSR2 auto-reactive mask strength
@@ -1989,7 +1989,8 @@ void RB_RHI_Shutdown( void );
 // backend / when r_hdr is off.
 bool RB_RHI_HdrCaptureActive( void );
 
-extern idCVar r_fsrScale;				// FSR2 render scale: the world view's size as a fraction of the display (1.0 = Native-AA)
+extern idCVar r_renderScale;			// upscaling render scale (FSR2, DLSS Custom): the world view's size as a fraction of the display (1.0 = native)
+extern idCVar r_fsrScale;				// r_renderScale's old name, forwarded each frame (R_ForwardLegacyRenderScale)
 
 // DUDE FSR2 sub-native upscaling (tr_main.cpp): the latched per-frame render scale, the world
 // render size, and the backend's "primary fullscreen view" reference size

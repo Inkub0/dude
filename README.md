@@ -61,7 +61,7 @@ menu:
 - HDR pipeline, GTAO/SSAO, PBR (GGX) with screen-space reflections, parallax occlusion
   mapping, subsurface skin and flesh shading, soft particles, baked per-material AO maps.
 - Anti-aliasing and upscaling: SMAA 1x / FXAA, and **AMD FSR2** (native AA or sub-native
-  upscaling, `r_fsrScale`) on Vulkan.
+  upscaling, `r_renderScale`) on Vulkan.
 - **GPU tessellation** for characters and monsters (Vulkan), GPU skinning.
 - Smaller touches: depth-of-field on weapon reload, self-lit pickup glow, emissive GUI
   surfaces casting light, smoke-in-darkness blending, hi-res GUI font atlases, anisotropic

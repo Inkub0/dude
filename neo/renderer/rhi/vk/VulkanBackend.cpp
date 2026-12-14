@@ -1386,7 +1386,7 @@ private:
 	int							fsr2W = 0, fsr2H = 0;			// the context's RENDER size (the scene target)
 	int							fsr2DispW = 0, fsr2DispH = 0;	// its DISPLAY size (the output image); == render at Native-AA
 	// The FSR render size the last frame committed to. BeginFrame drains the GPU and tears the
-	// FSR2 context down at the frame boundary when this changes (an r_fsrScale switch), so the
+	// FSR2 context down at the frame boundary when this changes (an r_renderScale switch), so the
 	// transition frame's many render-target resizes never race in-flight work. 0 = first frame.
 	int							fsrAppliedW = 0, fsrAppliedH = 0;
 	// Belt-and-suspenders: a signature of the resource-reconfiguring graphics cvars (feature toggles,
@@ -1765,11 +1765,11 @@ static void WriteVulkanCrashDumpBody( const char *what, VkResult res, const char
 	fprintf( f, "  r_shadows = %d\n", r_shadows.GetInteger() );
 	fprintf( f, "  r_ssr = %d\n", cvarSystem->GetCVarInteger( "r_ssr" ) );
 	fprintf( f, "  r_ssao = %d\n", cvarSystem->GetCVarInteger( "r_ssao" ) );
-	// FSR2 state: r_fsr is the master toggle, r_fsrScale the sub-native render scale. (The old
+	// FSR2 state: r_fsr is the master toggle, r_renderScale the sub-native render scale. (The old
 	// "r_fsr2" line read a cvar that doesn't exist -> always 0.) The scale matters for resize /
 	// device-lost reproductions, so record it and the live render-vs-display size.
 	fprintf( f, "  r_fsr = %d\n", cvarSystem->GetCVarInteger( "r_fsr" ) );
-	fprintf( f, "  r_fsrScale = %.3f\n", cvarSystem->GetCVarFloat( "r_fsrScale" ) );
+	fprintf( f, "  r_renderScale = %.3f\n", cvarSystem->GetCVarFloat( "r_renderScale" ) );
 	fprintf( f, "  r_dlss = %d  r_dlssMode = %d  r_dlssPreset = %d\n", r_dlss.GetInteger(),
 		r_dlssMode.GetInteger(), r_dlssPreset.GetInteger() );
 	{
@@ -3487,7 +3487,7 @@ uint64_t VulkanBackend::ComputeGfxCfgSignature() const {
 	// R6: DI is ReLAX-only; the ReLAX pair joins the instance whenever r_rtReStirDI is on (already mixed above)
 	mixB( r_rtReStirDIGradient ); mixI( r_rtReStirDIGradientStratum ); mixB( r_rtReStirDISH );	// R1: gradient / confidence / side-copy targets + the SH attachments
 	// resolution scales (resize the gather / denoise / reflection / FSR targets)
-	mixF( r_fsrScale ); mixF( r_rtgiResScale ); mixF( r_rtaoResScale ); mixF( r_ssrResScale ); mixF( r_rtReflResScale );
+	mixF( r_renderScale ); mixF( r_rtgiResScale ); mixF( r_rtaoResScale ); mixF( r_ssrResScale ); mixF( r_rtReflResScale );
 	mixF( r_rtReStirDIResScale );
 	// RT irradiance cache (docs/rtx-irradiance-cache.md): a slot-count change destroys + re-allocates the two cache buffers
 	mixI( r_rtgiCacheSlotsLog2 );
@@ -9946,7 +9946,7 @@ bool VulkanBackend::Fsr2EnsureContext( int rw, int rh, int dw, int dh ) {
 		return false;
 	}
 	desc.device = ffxGetDeviceVK( device );
-	// sub-native (r_fsrScale): render < display; the context is rebuilt on any size change, so
+	// sub-native (r_renderScale): render < display; the context is rebuilt on any size change, so
 	// maxRenderSize is exactly the render size (no headroom to size internal buffers for)
 	desc.maxRenderSize.width = (uint32_t)rw;
 	desc.maxRenderSize.height = (uint32_t)rh;
@@ -10566,7 +10566,7 @@ bool VulkanBackend::DlssAvailable() {
 }
 
 // r_dlssMode -> the driver's quality value (0 DLAA, 1 Quality, 2 Balanced, 3 Performance, 4 Ultra Performance,
-// 5 Custom). Custom is a Quality feature at the r_fsrScale size: the driver takes any render size in Quality's
+// 5 Custom). Custom is a Quality feature at the r_renderScale size: the driver takes any render size in Quality's
 // range (probe 2026-12-14: 1280x720..2560x1440 at 1440p, a 1920x1080 feature creates fine). There is no fixed
 // mode in between: the API's "Ultra Quality" value is unsupported (no recommended size, creation refused).
 static const int DLSS_MODE_CUSTOM = 5;
@@ -10611,7 +10611,7 @@ bool VulkanBackend::DlssRenderSize( int displayW, int displayH, int mode, int &w
 	if ( dlssAvail != 1 ) {
 		return false;
 	}
-	const float scale = idMath::ClampFloat( 0.5f, 1.0f, r_fsrScale.GetFloat() );
+	const float scale = idMath::ClampFloat( 0.5f, 1.0f, r_renderScale.GetFloat() );
 	const int scaleKey = ( mode == DLSS_MODE_CUSTOM ) ? (int)( scale * 1000.0f + 0.5f ) : 0;
 	if ( dlssSizeKey[0] != displayW || dlssSizeKey[1] != displayH || dlssSizeKey[2] != mode || dlssSizeKey[3] != scaleKey ) {
 		unsigned rw = 0, rh = 0, minW = 0, minH = 0;
@@ -10619,7 +10619,7 @@ bool VulkanBackend::DlssRenderSize( int displayW, int displayH, int mode, int &w
 			return false;	// no recommendation: asked again next frame
 		}
 		if ( mode == DLSS_MODE_CUSTOM ) {
-			// r_fsrScale, rounded as FSR2 rounds it, kept inside the sizes the Quality feature accepts
+			// r_renderScale, rounded as FSR2 rounds it, kept inside the sizes the Quality feature accepts
 			rw = (unsigned)idMath::ClampInt( (int)minW, displayW, (int)floorf( (float)displayW * scale + 0.5f ) );
 			rh = (unsigned)idMath::ClampInt( (int)minH, displayH, (int)floorf( (float)displayH * scale + 0.5f ) );
 		}

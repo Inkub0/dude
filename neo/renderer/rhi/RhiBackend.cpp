@@ -967,7 +967,7 @@ passthrough resolve (shaders/hdrresolve.*); Phase B folds exposure + tonemap int
 static rhi::RenderTargetHandle	rhiHdrRT = 0;		// scene buffer (RGBA16F HDR, or RGBA8 for the VK off-HDR post pass) + depth-stencil
 static rhi::RenderTargetHandle	rhiHdrAaRT = 0;		// FXAA/SMAA output ping (RGBA16F in HDR, RGBA8 for the VK off-HDR post pass; color only)
 static int						rhiHdrW = 0, rhiHdrH = 0;	// the scene buffer's size = the WORLD render size (R_FsrWorldSize)
-// DUDE FSR2 sub-native (r_fsrScale, docs/fsr-temporal-pipeline.md): the display-size RGBA16F
+// DUDE FSR2 sub-native (r_renderScale, docs/fsr-temporal-pipeline.md): the display-size RGBA16F
 // composite FSR2's output lands in and the HUD / 2D views then draw into (the scene/HUD reorder
 // the copy-back stood in for at Native-AA); the resolve reads it. Only exists on FSR2 frames.
 static rhi::RenderTargetHandle	rhiHdrCompositeRT = 0;
@@ -1146,7 +1146,7 @@ static void RB_RHI_HdrBeginFrame( rhi::RHI *r, const emptyCommand_t *cmds ) {
 		return;
 	}
 
-	// DUDE FSR2 sub-native (r_fsrScale): the scene buffer is the WORLD render size -- the display
+	// DUDE FSR2 sub-native (r_renderScale): the scene buffer is the WORLD render size -- the display
 	// size unless the primary view was scaled (R_FsrWorldSize latches it per frame, the same
 	// value RenderScene sized the viewport with). On an FSR2 frame the display-size composite
 	// below receives FSR2's output and the HUD; at scale 1.0 both are the display size and the

@@ -92,6 +92,6 @@ The prepare also stages the current camera (`RB_RHI_TemporalStageCur`), so the p
 4. A monster running across a still view: its streak spills over the static wall behind it, and the wall stays sharp.
 4b. The split: `r_motionBlurCameraFps 0` — turning gives no blur at all, a running monster still streaks; `r_motionBlurObjectFps 0` — the reverse. With camera 0, a static wall must stay sharp while you turn (if it shimmers or smears, the camera/object split is off, likely the jitter sign: test with `r_fsr 0`).
 4c. Frame-rate independence: compare a turn at `com_maxFPS 60` and uncapped; the streak length should match.
-5. `r_fsr 1` with a sub-native `r_fsrScale`: same, at display resolution.
+5. `r_fsr 1` with a sub-native `r_renderScale`: same, at display resolution.
 6. Cutscene shot changes and teleporters: no one-frame smear.
 7. `r_vkGpuTime 2/3`: the `mblur.tiles` and `mblur` scopes.
