@@ -650,6 +650,12 @@ public:
 	// texture LOD bias for the material textures of the draws that follow (r_upscaleMipBias,
 	// docs/upscale-mip-bias.md); set per view, 0 = none. GL3 ignores it (no temporal upscaler there)
 	virtual void	SetTextureMipBias( float bias ) {}
+	// low-latency frame pacing (r_lowLatency, docs/low-latency.md; Vulkan + NVIDIA Reflex): FrameStart runs at the
+	// very top of the engine frame, before input is read (it may sleep there); RenderStart when the render frontend
+	// begins. No-ops unless the backend runs a low-latency swapchain.
+	virtual bool	LowLatencyAvailable() { return false; }	// the device can run r_lowLatency (settings menu)
+	virtual void	LowLatencyFrameStart() {}
+	virtual void	LowLatencyRenderStart() {}
 
 	// H4 RTAO (docs/rtx-rtao.md): denoise the noisy AO rays via NRD (see RtaoDenoiseArgs);
 	// the result is sampled through GetRtaoOutputImage (0 until the first successful run)
