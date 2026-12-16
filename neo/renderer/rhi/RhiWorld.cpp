@@ -534,6 +534,7 @@ static bool  rhiPrepassWeaponDeferred = false;	// this view's phase-0 prepass sk
 static bool  rhiWorldDepthThisView = false;		// globalImages->worldDepthImage holds this view's world-only depth
 static bool  rhiReStirDIApplyThisView = false;		// Stage D (r_rtReStirDIApply): DI LIGHTS this view - the apply runs and the forward loop skips the covered lights' opaque draws
 static bool  rhiReStirDIAppliedThisView = false;	// the additive apply already ran this view (idempotent across the split / fallback call sites)
+static bool  rhiDlssRRNoisyThisView = false;		// DLSS RR (RR2): the DI pass kept this view's signal raw for Ray Reconstruction
 static rhi::RenderTargetHandle rhiReStirDIGuideRT = 0;	// checkerboard full-res NRD guides (viewZ/normal), reusing rtgi_guides.frag
 static int   rhiReStirDIGuideW = 0, rhiReStirDIGuideH = 0;
 static rhi::RenderTargetHandle rhiReStirDIVelRT = 0;	// velocity downsampled to the gather res for NRD IN_MV (resScale < 1)
@@ -9082,7 +9083,9 @@ static void RB_RHI_RtReflections( const ssrCtx_t &c, rhi::ShaderHandle rtProg, r
 				tempParms.depthTexRecip[0] = 1.0f / uploadW;
 				rhi::FillDepthParms( tempParms, backEnd.viewDef ? backEnd.viewDef->projectionMatrix : NULL );	// this view's depth -> view z pair (cinematics cram the near plane)
 				tempParms.depthTexRecip[1] = 1.0f / uploadH;
-				tempParms.localParam0[2] = idMath::ClampFloat( 0.0f, 0.97f, r_ssrTemporalFeedback.GetFloat() );
+				// DLSS RR (RR3): Ray Reconstruction keeps the history; a second one here only adds lag, so the pass just upscales
+				const bool rrRefl = rhiDlssRRNoisyThisView && viewDef == tr.primaryView;
+				tempParms.localParam0[2] = rrRefl ? 0.0f : idMath::ClampFloat( 0.0f, 0.97f, r_ssrTemporalFeedback.GetFloat() );
 				tempParms.localParam0[3] = historyUsable ? 1.0f : 0.0f;
 				// reproject moving objects by the per-object velocity MRT when it exists (R1/A2), else
 				// fall back to the camera-only matrix (localParam1.x = 0).
@@ -10535,7 +10538,6 @@ idCVar r_dlssRR( "r_dlssRR", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL,
 idCVar r_dlssRRPreset( "r_dlssRRPreset", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER,
 	"DLSS Ray Reconstruction model: 0 the library's default, 1 D, 2 E, 3 F", 0, 3 );
 
-static bool rhiDlssRRNoisyThisView = false;		// the DI pass kept this view's signal raw for RR (RB_RHI_DlssRRWanted)
 
 // RR runs on this view: the primary scene view, DLSS selected, RR available, and the PT tier's DI lights the scene.
 // While r_dlssRR is on, the console says once per change whether it is active or what it waits for.
@@ -14670,9 +14672,10 @@ static void RB_RHI_DlssRRGuides( rhi::RHI *r, const viewDef_t *viewDef ) {
 			[&]() { return r->CreateRenderTargetRtgiShMrt( w, h ); } ) ) {
 		return;
 	}
-	// the world-only depth when the prepass deferred the weapon this view (as the DI gather), else _currentDepth
-	idImage *depthImg = ( rhiWorldDepthThisView && globalImages->worldDepthImage->rhiHandle != 0 )
-		? globalImages->worldDepthImage : globalImages->currentDepthImage;
+	// the COMPLETE scene depth (_currentDepth, view weapon included): by now the deferred weapon is in the normal / albedo /
+	// material buffers too, and RR's depth input is the full depth buffer. (RR1 read the DI chain's world-only depth here,
+	// pairing the weapon's material with the depth behind it - wrong specular albedo, zero guides over the sky.)
+	idImage *depthImg = globalImages->currentDepthImage;
 
 	rhi::RenderParams gp;
 	memset( &gp, 0, sizeof( gp ) );

@@ -137,8 +137,22 @@ About 2.9 ms removed. RR costs about 4 ms at 1440p output on a 3080 Ti (NVIDIA's
     switched in game but only the default was timed. Open: time `r_dlssRRPreset 1` (D), and a same-spot
     `r_dlssRR 0` readout for a true A/B.
   - Snapshot: `~/dude-snapshots/feat-dlss-rr/rr2.patch` (against `base-rr2/`).
-- **RR3:** particles, fog and volumetrics (the DLSS SR ghosting question; RR has optional particle-mask and
-  before/after-fog inputs) and the view weapon (the gathers skip it, so it stays raster-lit).
+- **RR3 (user-checked 2026-12-16, committed):** particles, fog and volumetrics, the view weapon, the reflections' own history.
+  - **What RR accepts** (from NVIDIA's DLSSD headers; there is no RR programming guide locally, the PDF covers Super
+    Resolution): the colour before / after particles, transparency and fog are marked *research only*. The production
+    options are `IsParticleMask`, `DLSSD.ResponsivityMask` (one channel, R16F or R8 SNORM: RR's counterpart to FSR2's
+    reactive mask), a transparency layer (+ opacity, motion), a disocclusion mask and an animated-texture mask. The
+    SR guide says not to use "bias current color" any more.
+  - **Built and committed 2026-12-16:**
+    - **Weapon guides fixed.** The guide pass read the DI chain's world-only depth, but by then the deferred weapon is
+      in the normal / albedo / material buffers: weapon pixels got the depth behind the weapon (wrong specular
+      albedo; zero guides where the sky is behind it). It now reads `_currentDepth`, the complete depth RR also gets.
+    - **Reflections keep no history under RR.** `rtrefl.temporal` still upscales the reflection trace, with its
+      feedback at 0 while RR runs (two histories only add lag).
+  - **In-game check (user, 2026-12-16):** particles, volumetric beams, fog and the weapon all look good with RR on,
+    so no mask was added. If ghosting turns up later, the lever is a particle / responsivity mask from the opaque-vs-final
+    difference (needs the opaque snapshot under DLSS, today taken only for FSR2, plus a small mask pass), and for the
+    beams the volumetrics' own temporal (`vol.temporal`).
 - **RR4:** the menu entry, the model preset, docs, and a bench A/B against tier A.
   - **Menu entry (user-checked 2026-12-16, committed):** Settings > Antialiasing & Upscaling > DLSS, under
     DLSS Model: a "Ray Reconstruction" checkbox (`r_dlssRR`) and, while ticked, a "Ray Reconstruction Model" combo
