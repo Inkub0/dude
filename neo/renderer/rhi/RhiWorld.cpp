@@ -10529,10 +10529,10 @@ low-discrepancy sequence is correlated across frames, which RR would keep as a p
 with the raw gathers. Needs the DLSS path (r_dlss, the PT tier's DI apply) on the primary view; off, nothing changes.
 ===================
 */
-idCVar r_dlssRR( "r_dlssRR", "0", CVAR_RENDERER | CVAR_BOOL,
+idCVar r_dlssRR( "r_dlssRR", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL,
 	"DLSS Ray Reconstruction (Vulkan, NVIDIA RTX, Path Tracing tier, with r_dlss): denoise + upscale the raw path-traced "
 	"lighting in one network instead of NRD + DLSS Super Resolution. Uses r_dlssMode for the render size. Off = unchanged" );
-idCVar r_dlssRRPreset( "r_dlssRRPreset", "0", CVAR_RENDERER | CVAR_INTEGER,
+idCVar r_dlssRRPreset( "r_dlssRRPreset", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER,
 	"DLSS Ray Reconstruction model: 0 the library's default, 1 D, 2 E, 3 F", 0, 3 );
 
 static bool rhiDlssRRNoisyThisView = false;		// the DI pass kept this view's signal raw for RR (RB_RHI_DlssRRWanted)

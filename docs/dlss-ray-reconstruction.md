@@ -139,8 +139,15 @@ About 2.9 ms removed. RR costs about 4 ms at 1440p output on a 3080 Ti (NVIDIA's
   - Snapshot: `~/dude-snapshots/feat-dlss-rr/rr2.patch` (against `base-rr2/`).
 - **RR3:** particles, fog and volumetrics (the DLSS SR ghosting question; RR has optional particle-mask and
   before/after-fog inputs) and the view weapon (the gathers skip it, so it stays raster-lit).
-- **RR4:** the menu entry (greyed out without the PT tier on an NVIDIA RTX card), the model preset, docs, and a bench
-  A/B against tier A.
+- **RR4:** the menu entry, the model preset, docs, and a bench A/B against tier A.
+  - **Menu entry (user-checked 2026-12-16, committed):** Settings > Antialiasing & Upscaling > DLSS, under
+    DLSS Model: a "Ray Reconstruction" checkbox (`r_dlssRR`) and, while ticked, a "Ray Reconstruction Model" combo
+    (`r_dlssRRPreset`: Default, D, E, F). Both cvars are now archived. The quality presets never set them. The box
+    greys out while it is off and cannot run, with the reason underneath (not the Path Tracing tier / DLSS not selected
+    or unavailable / RR unavailable); a ticked box stays clickable so it can always be turned off, and says "on but
+    inactive" with the reason. The frame falls back to NRD + Super Resolution by itself in those cases.
+  - Open: time the models (the default costs 6.1 ms at 1440p Quality) to decide whether RTX 20/30 should get a
+    recommended model, as DLSS Model's Auto picks K there; the bench A/B against tier A.
 
 ## Limits
 
