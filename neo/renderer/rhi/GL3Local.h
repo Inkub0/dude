@@ -241,6 +241,7 @@ void RB_RHI_ReStirDIApply( rhi::RHI *r, const viewDef_s *viewDef );		// Stage D:
 void RB_RHI_ReStirDIDebugOverlay( rhi::RHI *r, const viewDef_s *viewDef );
 void RB_RHI_DlssRRDebugOverlay( rhi::RHI *r, const viewDef_s *viewDef );	// r_dlssRRDebug (docs/dlss-ray-reconstruction.md RR1)
 void RB_RHI_DlssRRResetTargets( void );
+rhi::RenderTargetHandle RB_RHI_DlssRRGuidesFor( const viewDef_s *viewDef );	// RR2: this view's guide MRT for the DLSS resolve (0 = SR)
 void RB_RHI_RtgiCacheDebugOverlay( rhi::RHI *r, const viewDef_s *viewDef );	// r_rtgiCacheDebug: the RT irradiance cache's cells / values / age / history over the view
 void RB_RHI_LightGridDebugOverlay( rhi::RHI *r, const viewDef_s *viewDef );	// r_rtLightGridDebug: the RT light grid's cascades / candidate counts / dominant light over the view
 void RB_RHI_RtEmissiveDebugOverlay( rhi::RHI *r, const viewDef_s *viewDef );	// r_rtEmissiveTableDebug: the RT emissive triangle table drawn over the view (docs/rtx-emissive-triangles.md E1d)

@@ -378,7 +378,7 @@ NgxRuntime::CreateRayReconstruction
 ====================
 */
 FeatureHandle *NgxRuntime::CreateRayReconstruction( VkDevice device, VkCommandBuffer cmd, unsigned renderW, unsigned renderH,
-		unsigned outW, unsigned outH, QualityMode mode, RrPreset preset, int flags, bool hwDepth, Result *result ) {
+		unsigned outW, unsigned outH, QualityMode mode, RrPreset preset, int flags, bool hwDepth, bool packedRoughness, Result *result ) {
 	*result = 0;
 	if ( !initialized ) {
 		return NULL;
@@ -397,7 +397,7 @@ FeatureHandle *NgxRuntime::CreateRayReconstruction( VkDevice device, VkCommandBu
 	p->Set( KEY_CREATE_FLAGS, flags );
 	p->Set( KEY_OUTPUT_SUBRECTS, 0 );
 	p->Set( KEY_DENOISE_MODE, 1 );
-	p->Set( KEY_ROUGHNESS_MODE, 0u );
+	p->Set( KEY_ROUGHNESS_MODE, packedRoughness ? 1u : 0u );	// 1 = packed in the normals' w
 	p->Set( KEY_USE_HW_DEPTH, hwDepth ? 1u : 0u );
 	for ( int i = 0; i < (int)( sizeof( KEY_RR_PRESET ) / sizeof( KEY_RR_PRESET[0] ) ); i++ ) {
 		p->Set( KEY_RR_PRESET[i], (unsigned)preset );

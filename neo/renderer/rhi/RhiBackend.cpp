@@ -4680,7 +4680,16 @@ static void RB_RHI_DrawViewFsr2( rhi::RHI *r, const viewDef_t *viewDef ) {
 			// sub-native: the display-size composite receives the output (0 = the Native-AA
 			// copy-back over the scene, kept as the fallback when no composite exists)
 			fa.outputRT = rhiHdrCompositeRT;
-			r->GpuScopeBegin( upscaler == TU_DLSS ? "dlss" : "fsr2" );
+			// DLSS Ray Reconstruction (r_dlssRR, docs/dlss-ray-reconstruction.md RR2): this view's guides + matrices when its DI
+			// pass kept the signal raw for RR; 0 = Super Resolution
+			if ( upscaler == TU_DLSS ) {
+				fa.rrGuideRT = RB_RHI_DlssRRGuidesFor( viewDef );
+				if ( fa.rrGuideRT != 0 ) {
+					memcpy( fa.worldToView, viewDef->worldSpace.modelViewMatrix, sizeof( fa.worldToView ) );
+					memcpy( fa.viewToClip, viewDef->unjitteredProjectionMatrix, sizeof( fa.viewToClip ) );
+				}
+			}
+			r->GpuScopeBegin( upscaler == TU_DLSS ? ( fa.rrGuideRT != 0 ? "dlss.rr" : "dlss" ) : "fsr2" );
 			rbFsrRanThisFrame = r->RunTemporalUpscale( fa );
 			r->GpuScopeEnd();
 			// the scene/HUD reorder: from here on the frame draws into the display-size

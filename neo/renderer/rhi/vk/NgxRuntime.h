@@ -237,9 +237,11 @@ public:
 	// record one Super Resolution evaluate into cmd (outside a render pass; inputs in SHADER_READ_ONLY, output in GENERAL)
 	dudeNgx::Result	EvaluateSuperResolution( VkCommandBuffer cmd, dudeNgx::FeatureHandle *h, const dudeNgx::SrEvaluate &e );
 	// create a Ray Reconstruction feature (records into cmd; released with Release). hwDepth: the depth resource is a
-	// depth-buffer view (true) or linear depth (false)
+	// depth-buffer view (true) or linear depth (false); packedRoughness: roughness rides the normals' w (true) or its own
+	// texture's x (false)
 	dudeNgx::FeatureHandle *CreateRayReconstruction( VkDevice device, VkCommandBuffer cmd, unsigned renderW, unsigned renderH,
 						unsigned outW, unsigned outH, dudeNgx::QualityMode mode, dudeNgx::RrPreset preset, int flags, bool hwDepth,
+						bool packedRoughness,
 						dudeNgx::Result *result );
 	// record one Ray Reconstruction evaluate into cmd (outside a render pass; inputs in SHADER_READ_ONLY, output in GENERAL)
 	dudeNgx::Result	EvaluateRayReconstruction( VkCommandBuffer cmd, dudeNgx::FeatureHandle *h, const dudeNgx::RrEvaluate &e );

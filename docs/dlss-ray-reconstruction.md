@@ -3,7 +3,8 @@
 Status: **RR0 user-verified PASS** (branch `feat/dlss-rr`, 2026-12-16, RTX 3080 Ti, driver 620, 2560x1440):
 `r_dlssRRTest 1` created Ray Reconstruction from the driver's built-in library inside the engine (presets D, E, F and
 default) and its validator brought the noise variance from 0.25 to 0.00002 with the mean at 0.491. It ran alongside a
-live DLSS SR feature. **RR1 built, awaiting the in-game check** (`r_dlssRRDebug 1-5`). RR2-RR4 are planned. Vulkan only,
+live DLSS SR feature. RR1 (the guide images, `r_dlssRRDebug`) user-checked and committed. **RR2 (`r_dlssRR`) user-checked
+2026-12-16 ("it ran great") and committed.** RR3-RR4 are planned. Vulkan only,
 Linux first, NVIDIA RTX only. Default off; with it off the frame is unchanged.
 
 ## Why
@@ -98,10 +99,44 @@ About 2.9 ms removed. RR costs about 4 ms at 1440p output on a 3080 Ti (NVIDIA's
     OpenGL style (x right, y up, looking down -z). If RR wants it otherwise, the symptom is a smeared history on pure
     camera rotation; RR2 checks that first.
   - Snapshot (outside `build/`, which `./build.sh -c` deletes): `~/dude-snapshots/feat-dlss-rr/rr1/`.
-- **RR2:** the noisy path. With RR on: skip the NRD passes, the gradient and the reflection temporal pass; apply the
-  raw gathers at full render resolution; GI checkerboard off; the low-discrepancy bounce sampling re-randomized every
-  frame (correlated samples make patterns in RR's output); RR at the resolve instead of FSR2 / DLSS SR. First build to
-  look at in game.
+- **RR2 (user-checked 2026-12-16, committed):** `r_dlssRR 1` (not archived) + `r_dlssRRPreset` (0 the
+  library's default, 1 D, 2 E, 3 F). The first build where RR denoises a frame.
+  - **When it runs** (`RB_RHI_DlssRRWanted`): the primary view, Vulkan, `r_dlss` selected and working, RR available,
+    and the PT tier's DI lighting the scene (`r_rtReStirDI` + `r_rtReStirDIApply`, `r_rtReStirDIDebug` off).
+    Otherwise everything runs exactly as before (Super Resolution, NRD).
+  - **The noisy path** (`RB_RHI_ReStirDIPass`, flag `rhiDlssRRNoisyThisView`): the gather at the full render
+    resolution (`r_rtReStirDIResScale` ignored), no checkerboard, no NRD for direct light or the separate GI
+    bounce, no history gradient, no disocclusion boost. The apply already falls back to the raw gathers when NRD did
+    not run, so it lights the scene with them.
+  - **Sampling:** the gather's frame-index uniform becomes a hashed per-frame seed (murmur3 finalizer, 16 bits). The
+    bounce's per-pixel R2 sequence and the light-pick RNG become independent from frame to frame instead of
+    low-discrepancy in time. The gradient pass was its only other reader, and it is skipped.
+  - **The resolve** (`RunDlss`): with this view's guides (`RB_RHI_DlssRRGuidesFor`, built this frame for this view
+    and the DI pass went noisy) it creates / evaluates Ray Reconstruction in the DLSS feature slot instead of Super
+    Resolution: same render size (the SR table, which RR0 measured as identical), jitter, motion vectors, depth and
+    output copy. Guides: att0 diffuse, att3 specular, att2 normals with roughness packed in w (created with
+    `DLSS.Roughness.Mode` 1). Matrices: `worldSpace.modelViewMatrix` and `unjitteredProjectionMatrix`, passed as is.
+    GPU scope `dlss.rr` (instead of `dlss`).
+  - **Fallbacks:** a failed RR create or evaluate warns once and drops to Super Resolution for the session
+    (`rrAvail = 0`). `r_dlssRR`, `r_dlssRRPreset` and the debug view join `ComputeGfxCfgSignature`, so a toggle drains
+    the GPU at the frame boundary and swaps the feature there.
+  - **Not in RR2:** the reflection temporal pass (`rtrefl.temporal`) still runs when `r_rtReflections` is on (off by
+    default; it is also the reflections' upscale, so skipping it needs a full-res reflection path). Particles, fog and
+    the view weapon are RR3. RR needs `r_dlss` to work (the DLSS SR library present); RR4 decouples it.
+  - **Status line:** while `r_dlssRR` is on, the console prints `r_dlssRR: active` or what it waits for (Vulkan, the
+    PT tier's DI, the DLSS path, RR availability), once per change. The first in-game try (2026-12-16) silently ran
+    FSR2: `./build.sh -c` had deleted the `build/` symlink to the DLSS SR library, so `r_dlss` fell back.
+  - **What to check first:** (1) the console line `DLSS Ray Reconstruction: <mode> WxH -> WxH`; (2) a static view
+    resolves to a clean image; (3) **pure camera rotation does not smear** (the matrix convention); (4) moving lights /
+    the flashlight lag; (5) `r_vkGpuTime 2` with `dlss.rr` against the NRD + `dlss` scopes it replaces.
+  - **Measured 2026-12-16** (alphalabs3, 2560x1440, DLSS Quality 1707x960, library-default model, `r_vkGpuTime 3`,
+    348 samples): GPU 14.38 ms. `dlss.rr` 6.13 ms, `restir.di.gather` 4.16 ms (full render res),
+    `dlss.rr.guides` 0.08 ms; the NRD denoises, the boost and the gradient are gone. Against the 12-12 tier A profile
+    (a different scene, demo1): about 3.3 ms removed (NRD 0.87 + 0.94, boost 0.45, gradient 0.26, FSR2 0.78), RR adds
+    6.1 ms, well above the ~4 ms estimate. The default model on Ampere is probably the transformer; the models were
+    switched in game but only the default was timed. Open: time `r_dlssRRPreset 1` (D), and a same-spot
+    `r_dlssRR 0` readout for a true A/B.
+  - Snapshot: `~/dude-snapshots/feat-dlss-rr/rr2.patch` (against `base-rr2/`).
 - **RR3:** particles, fog and volumetrics (the DLSS SR ghosting question; RR has optional particle-mask and
   before/after-fog inputs) and the view weapon (the gathers skip it, so it stays raster-lit).
 - **RR4:** the menu entry (greyed out without the PT tier on an NVIDIA RTX card), the model preset, docs, and a bench
