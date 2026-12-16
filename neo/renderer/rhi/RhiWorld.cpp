@@ -534,6 +534,7 @@ static bool  rhiPrepassWeaponDeferred = false;	// this view's phase-0 prepass sk
 static bool  rhiWorldDepthThisView = false;		// globalImages->worldDepthImage holds this view's world-only depth
 static bool  rhiReStirDIApplyThisView = false;		// Stage D (r_rtReStirDIApply): DI LIGHTS this view - the apply runs and the forward loop skips the covered lights' opaque draws
 static bool  rhiReStirDIAppliedThisView = false;	// the additive apply already ran this view (idempotent across the split / fallback call sites)
+static bool  rhiDlssRRNoisyThisView = false;		// DLSS RR (RR2): the DI pass kept this view's signal raw for Ray Reconstruction
 static rhi::RenderTargetHandle rhiReStirDIGuideRT = 0;	// checkerboard full-res NRD guides (viewZ/normal), reusing rtgi_guides.frag
 static int   rhiReStirDIGuideW = 0, rhiReStirDIGuideH = 0;
 static rhi::RenderTargetHandle rhiReStirDIVelRT = 0;	// velocity downsampled to the gather res for NRD IN_MV (resScale < 1)
@@ -5800,6 +5801,7 @@ void RB_RHI_ResetWorldTargets( void ) {
 	rhiRtaoResolveRT = 0;		rhiRtaoResolveW = rhiRtaoResolveH = 0;
 	rhiRtaoDenoisedThisView = false;	rhiRtaoPrevValid = false;
 	rhiReStirDIApplyThisView = false;	rhiReStirDIAppliedThisView = false;
+	RB_RHI_DlssRRResetTargets();		// DLSS RR guide MRT (docs/dlss-ray-reconstruction.md)
 
 	rhiSsrRT = 0;				rhiSsrW = rhiSsrH = 0;
 	rhiSsrDepthMinRT = 0;		rhiSsrDepthMinW = rhiSsrDepthMinH = rhiSsrDepthMinLevels = 0;
@@ -9081,7 +9083,9 @@ static void RB_RHI_RtReflections( const ssrCtx_t &c, rhi::ShaderHandle rtProg, r
 				tempParms.depthTexRecip[0] = 1.0f / uploadW;
 				rhi::FillDepthParms( tempParms, backEnd.viewDef ? backEnd.viewDef->projectionMatrix : NULL );	// this view's depth -> view z pair (cinematics cram the near plane)
 				tempParms.depthTexRecip[1] = 1.0f / uploadH;
-				tempParms.localParam0[2] = idMath::ClampFloat( 0.0f, 0.97f, r_ssrTemporalFeedback.GetFloat() );
+				// DLSS RR (RR3): Ray Reconstruction keeps the history; a second one here only adds lag, so the pass just upscales
+				const bool rrRefl = rhiDlssRRNoisyThisView && viewDef == tr.primaryView;
+				tempParms.localParam0[2] = rrRefl ? 0.0f : idMath::ClampFloat( 0.0f, 0.97f, r_ssrTemporalFeedback.GetFloat() );
 				tempParms.localParam0[3] = historyUsable ? 1.0f : 0.0f;
 				// reproject moving objects by the per-object velocity MRT when it exists (R1/A2), else
 				// fall back to the camera-only matrix (localParam1.x = 0).
@@ -10516,6 +10520,67 @@ static void RB_RHI_ApplyViewScissor( rhi::RHI *r, const viewDef_t *viewDef ) {
 
 // RB_RHI_ReStirDIPass: the view-level constants its stage helpers share (filled once per view, read-only after -
 // RB_RHI_ReStirDIApplyParms fills the three apply fields)
+/*
+===================
+DLSS Ray Reconstruction: the noisy path (docs/dlss-ray-reconstruction.md RR2)
+
+r_dlssRR hands the Path Tracing tier's frame to Ray Reconstruction at the DLSS resolve instead of Super Resolution.
+RR denoises and upscales in one network, so the DI pass keeps its 1-spp signal raw for it: the gather runs at the full
+render resolution with no checkerboard, NRD (direct light + the separate GI bounce), the history gradient and the
+disocclusion boost are skipped, and the bounce / light-pick random numbers are re-seeded every frame (the per-pixel
+low-discrepancy sequence is correlated across frames, which RR would keep as a pattern). The apply then lights the scene
+with the raw gathers. Needs the DLSS path (r_dlss, the PT tier's DI apply) on the primary view; off, nothing changes.
+===================
+*/
+idCVar r_dlssRR( "r_dlssRR", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL,
+	"DLSS Ray Reconstruction (Vulkan, NVIDIA RTX, Path Tracing tier, with r_dlss): denoise + upscale the raw path-traced "
+	"lighting in one network instead of NRD + DLSS Super Resolution. Uses r_dlssMode for the render size. Off = unchanged" );
+idCVar r_dlssRRPreset( "r_dlssRRPreset", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER,
+	"DLSS Ray Reconstruction model: 0 the library's default, 1 D, 2 E, 3 F", 0, 3 );
+
+
+// RR runs on this view: the primary scene view, DLSS selected, RR available, and the PT tier's DI lights the scene.
+// While r_dlssRR is on, the console says once per change whether it is active or what it waits for.
+static bool RB_RHI_DlssRRWanted( rhi::RHI *r, const viewDef_t *viewDef ) {
+	static int lastWhy = -1;
+	if ( !r_dlssRR.GetBool() ) {
+		lastWhy = -1;
+		return false;
+	}
+	if ( viewDef != tr.primaryView || !viewDef->isWindowView || viewDef->isSubview ) {
+		return false;
+	}
+	int why = 0;
+	if ( rhi::GetActiveBackendType() != rhi::BT_VULKAN ) {
+		why = 1;
+	} else if ( !r_rtReStirDI.GetBool() || !r_rtReStirDIApply.GetBool() || r_rtReStirDIDebug.GetBool() ) {
+		why = 2;
+	} else if ( R_TemporalUpscaler() != TU_DLSS ) {
+		why = 3;
+	} else if ( !r->RayReconstructionAvailable() ) {
+		why = 4;
+	}
+	if ( why != lastWhy ) {
+		static const char *msg[5] = {
+			"active - Ray Reconstruction denoises + upscales the Path Tracing tier at the DLSS resolve",
+			"inactive - Vulkan only",
+			"inactive - needs the Path Tracing tier's direct lighting (r_rtReStirDI 1, r_rtReStirDIApply 1, r_rtReStirDIDebug 0)",
+			"inactive - needs the DLSS path (r_dlss 1 with the DLSS Super Resolution library next to the executable)",
+			"inactive - Ray Reconstruction is unavailable here (see the line above)"
+		};
+		common->Printf( "r_dlssRR: %s\n", msg[why] );
+		lastWhy = why;
+	}
+	return why == 0;
+}
+
+// a per-frame random seed in the 16-bit range the gather's frame-index uniform carries (murmur3's finalizer)
+static float RB_RHI_DlssRRFrameSeed( void ) {
+	unsigned int h = (unsigned int)tr.frameCount;
+	h ^= h >> 16;	h *= 0x85ebca6bu;	h ^= h >> 13;	h *= 0xc2b2ae35u;	h ^= h >> 16;
+	return (float)( h & 0xFFFFu );
+}
+
 struct diPassCtx_t {
 	const viewDef_t *viewDef;
 	idImage *diDepthImg;
@@ -10600,7 +10665,8 @@ static void RB_RHI_ReStirDIGatherParms( const diPassCtx_t &c, rhi::RenderParams 
 	parms.localParam0[1] = invP11;
 	parms.localParam0[2] = (float)idMath::ClampInt( 0, 128, r_rtReStirDICandidates.GetInteger() );	// M candidates (0 = every light, exhaustive RIS)
 	parms.localParam0[3] = diHitScale;									// NRD hit-distance A = 0.5 * this
-	parms.localParam1[0] = (float)( tr.frameCount & 0xFFFF );			// RNG decorrelation per frame
+	parms.localParam1[0] = rhiDlssRRNoisyThisView ? RB_RHI_DlssRRFrameSeed()	// RR2: re-seeded every frame (white in time)
+		: (float)( tr.frameCount & 0xFFFF );							// RNG decorrelation per frame
 	parms.texGen0S[0] = (float)idMath::ClampInt( 1, 16, r_rtEmissiveSamples.GetInteger() );	// emitter area samples averaged per shade (far-field, restir_di_shade.glsl)
 	parms.texGen0S[1] = r_rtEmissiveCheapTarget.GetBool() ? 1.0f : 0.0f;	// emitter candidates weighed analytically (diTargetLight)
 	parms.texGen0S[2] = (float)idMath::ClampInt( 0, 511, r_rtDiGatherProfile.GetInteger() );	// DIAG: restir_di_prof's removal bits (0 in every other program)
@@ -10751,7 +10817,8 @@ static void RB_RHI_ReStirDIBoostBegin( rhi::RHI *r, int rw, int rh, bool diFullT
 	if ( b.boostK > 0 && b.youngProg != 0 ) {
 		RB_RHI_EnsurePair( r, rhiReStirDIYoungRT[0], rhiReStirDIYoungRT[1], rhiReStirDIYoungW, rhiReStirDIYoungH, rhi::IF_RGBA8, rw, rh, &rhiReStirDIYoungValid );
 	}
-	b.boostWant = b.boostK > 0 && b.boostProg != 0 && b.youngProg != 0 && rhiReStirDIYoungRT[0] != 0 && rhiReStirDIYoungRT[1] != 0 && nrdVel != 0 && nrdFree;
+	b.boostWant = b.boostK > 0 && b.boostProg != 0 && b.youngProg != 0 && rhiReStirDIYoungRT[0] != 0 && rhiReStirDIYoungRT[1] != 0 && nrdVel != 0 && nrdFree
+		&& !rhiDlssRRNoisyThisView;		// RR2: no NRD history to be young against
 	if ( !b.boostWant ) { rhiReStirDIYoungValid = false; }		// a gap breaks the age chain: next run starts with no holds
 }
 
@@ -11460,6 +11527,7 @@ static void RB_RHI_ReStirDIPass( rhi::RHI *r, const viewDef_t *viewDef ) {
 	rhiReStirDIGiDenoisedThisView = false;
 	rhiReStirDIApplyThisView = false;		// Stage D: set below only when DI will light this view (the forward loop + apply key off it)
 	rhiReStirDIAppliedThisView = false;
+	rhiDlssRRNoisyThisView = RB_RHI_DlssRRWanted( r, viewDef );	// RR2: keep the signal raw for Ray Reconstruction
 	// ray_query in restir_di.frag (Stage 2 visibility) pipelines only on RT hardware, so gate on it here
 	// (the shader won't even load otherwise). The TLAS itself may still be absent this frame -> unshadowed.
 	if ( !r_rtReStirDI.GetBool() || rhi::GetActiveBackendType() != rhi::BT_VULKAN || !r->SupportsRayQuery() ) {
@@ -11500,8 +11568,9 @@ static void RB_RHI_ReStirDIPass( rhi::RHI *r, const viewDef_t *viewDef ) {
 	// Resolution: r_rtReStirDIResScale runs the gather + NRD at a fraction of the screen (upscaled for display);
 	// r_rtReStirDICheckerboard then traces half of THOSE pixels (packed left, NRD reconstructs the rest). Both
 	// compose, exactly like RB_RHI_RtgiPass. Checkerboard needs the velocity MRT + an even internal width.
-	const bool  cbActive = r_rtReStirDICheckerboard.GetBool() && rhiNormalVelThisView && rhiNormalReadyThisView;
-	const float resScale = idMath::ClampFloat( 0.25f, 1.0f, r_rtReStirDIResScale.GetFloat() );
+	// RR2: Ray Reconstruction wants every render pixel traced (no checkerboard, full render res)
+	const bool  cbActive = r_rtReStirDICheckerboard.GetBool() && rhiNormalVelThisView && rhiNormalReadyThisView && !rhiDlssRRNoisyThisView;
+	const float resScale = rhiDlssRRNoisyThisView ? 1.0f : idMath::ClampFloat( 0.25f, 1.0f, r_rtReStirDIResScale.GetFloat() );
 	int rw = (int)( w * resScale + 0.5f );	if ( rw < 1 ) rw = 1;
 	int rh = (int)( h * resScale + 0.5f );	if ( rh < 1 ) rh = 1;
 	if ( cbActive ) { rw &= ~1; if ( rw < 2 ) rw = 2; }		// even internal width so the 2x1 checkerboard packs cleanly
@@ -11616,7 +11685,8 @@ static void RB_RHI_ReStirDIPass( rhi::RHI *r, const viewDef_t *viewDef ) {
 	}
 	RB_RHI_ReStirDIFlashBounce( r, c, parms );		// r_rtFlashBounce: the weapon lights' bounce, every frame (default off: no-op)
 
-	const rhi::ImageHandle diGradConfImg = RB_RHI_ReStirDIGradient( r, c, parms, diPrevSideValid, diPrevSide, diPrevCb, nrdVel, diMainF );
+	const rhi::ImageHandle diGradConfImg = rhiDlssRRNoisyThisView ? 0	// RR2: no NRD to feed
+		: RB_RHI_ReStirDIGradient( r, c, parms, diPrevSideValid, diPrevSide, diPrevCb, nrdVel, diMainF );
 	// RT irradiance cache: resolve AFTER the gather (its accumulation atomics) and the gradient (its C3 cell resets),
 	// before the denoise - one compute dispatch mid-scene (docs/rtx-irradiance-cache.md)
 	if ( diCache ) {
@@ -11629,7 +11699,7 @@ static void RB_RHI_ReStirDIPass( rhi::RHI *r, const viewDef_t *viewDef ) {
 	// + shared REBLUR_GI history). For bring-up that means r_rtgi 0 and r_rtao 0; otherwise the raw 1-spp gather
 	// is kept (grainy) and the debug overlay shows that. Also needs the velocity MRT for NRD IN_MV (diVelImg /
 	// nrdVel / nrdFree were resolved above, before the gradient chain).
-	if ( diVelImg != 0 && nrdFree ) {
+	if ( diVelImg != 0 && nrdFree && !rhiDlssRRNoisyThisView ) {	// RR2: Ray Reconstruction denoises instead
 		// DI history confidence fed to NRD (IN_DIFF_CONFIDENCE) = the R1 gradient (r_rtReStirDIGradient) when it ran this
 		// frame, else none. The old luminance-confidence fallback (rtgi_confidence.frag reuse, r_rtReStirDIConfidence) was
 		// trimmed at R6 - it measured noise on the raw 1-spp signal; the gradient measures the actual lighting change.
@@ -14540,6 +14610,146 @@ static void RB_RHI_DecalMaskPass( rhi::RHI *r, const viewDef_t *viewDef ) {
 
 /*
 ===================
+DLSS Ray Reconstruction guides (docs/dlss-ray-reconstruction.md RR1)
+
+RR denoises the noisy lit frame with guide images at the render resolution: diffuse albedo, specular albedo, world
+normal + roughness (and depth / motion, which it reads from the existing buffers). RB_RHI_DlssRRGuides builds them
+from this view's G-buffer in one ray-free fullscreen pass (dlss_rr_guides.frag) into a 4-attachment MRT:
+att0 diffuse albedo, att1 linear view depth, att2 world normal + roughness, att3 specular albedo.
+It runs while the debug view (r_dlssRRDebug) is on or Ray Reconstruction denoises this view (r_dlssRR, RR2, which reads
+them at the DLSS resolve through RB_RHI_DlssRRGuidesFor); otherwise nothing is created or drawn and the frame is unchanged.
+===================
+*/
+idCVar r_dlssRRDebug( "r_dlssRRDebug", "0", CVAR_RENDERER | CVAR_INTEGER,
+	"DLSS Ray Reconstruction guide debug view (Vulkan, Path Tracing tier): 0 off, 1 diffuse albedo, 2 specular albedo, "
+	"3 world normal, 4 roughness, 5 linear depth", 0, 5 );
+
+static rhi::RenderTargetHandle rhiDlssRRGuideRT = 0;
+static int  rhiDlssRRGuideW = 0, rhiDlssRRGuideH = 0;
+static bool rhiDlssRRGuidesThisView = false;		// the guide MRT holds this view's guides (the overlay keys off it)
+static int  rhiDlssRRGuidesFrame = -1;				// RR2: the frame + view the guides were built for (the resolve's key)
+static const viewDef_t *rhiDlssRRGuidesView = NULL;
+
+void RB_RHI_DlssRRResetTargets( void ) {			// the handle died with the context (RB_RHI_ResetWorldTargets)
+	rhiDlssRRGuideRT = 0;	rhiDlssRRGuideW = rhiDlssRRGuideH = 0;	rhiDlssRRGuidesThisView = false;
+	rhiDlssRRGuidesFrame = -1;	rhiDlssRRGuidesView = NULL;
+}
+
+// RR2: the guide MRT for the DLSS resolve of this view - 0 unless the guides were built for it this frame AND its DI pass
+// kept the signal raw for RR (RB_RHI_DlssRRWanted), so Ray Reconstruction never denoises an NRD-denoised frame
+rhi::RenderTargetHandle RB_RHI_DlssRRGuidesFor( const viewDef_t *viewDef ) {
+	if ( rhiDlssRRGuideRT == 0 || rhiDlssRRGuidesFrame != tr.frameCount || rhiDlssRRGuidesView != viewDef || !rhiDlssRRNoisyThisView ) {
+		return 0;
+	}
+	return rhiDlssRRGuideRT;
+}
+
+// outside any open pass, after the decal mask exists (RB_RHI_PrepareViewLighting); the G-buffer + its albedo must be ready
+static void RB_RHI_DlssRRGuides( rhi::RHI *r, const viewDef_t *viewDef ) {
+	rhiDlssRRGuidesThisView = false;
+	if ( ( r_dlssRRDebug.GetInteger() <= 0 && !rhiDlssRRNoisyThisView ) || rhi::GetActiveBackendType() != rhi::BT_VULKAN || !viewDef->isWindowView
+		|| !rhiNormalReadyThisView || !rhiNormalAlbedoThisView || rhiNormalResultRT == 0 ) {
+		return;
+	}
+	const rhi::ImageHandle albedoImg = r->GetRenderTargetImage4( rhiNormalResultRT );
+	const rhi::ImageHandle rawMat    = r->GetRenderTargetImage2( rhiNormalResultRT );
+	const int w = viewDef->viewport.x2 - viewDef->viewport.x1 + 1;
+	const int h = viewDef->viewport.y2 - viewDef->viewport.y1 + 1;
+	const int uploadW = globalImages->currentDepthImage->uploadWidth;
+	const int uploadH = globalImages->currentDepthImage->uploadHeight;
+	if ( albedoImg == 0 || rawMat == 0 || w <= 0 || h <= 0 || uploadW <= 0 || uploadH <= 0 ) {
+		return;
+	}
+	rhi::ShaderHandle prog = r->LoadShader( "dlss_rr_guides" );
+	float invView[16];
+	if ( !prog || !RB_RHI_InvertMatrix( viewDef->worldSpace.modelViewMatrix, invView ) ) {
+		return;
+	}
+	// decals dull the material they cover: the same decal-resolved material the DI apply shades with (a no-op without decals;
+	// RR1 re-runs the resolve rather than depend on which path ran it this view)
+	const rhi::ImageHandle matImg = RB_RHI_DecalResolveMaterial( r, rawMat, w, h );
+	if ( !RB_RHI_EnsureRTWith( r, rhiDlssRRGuideRT, rhiDlssRRGuideW, rhiDlssRRGuideH, w, h, false,
+			[&]() { return r->CreateRenderTargetRtgiShMrt( w, h ); } ) ) {
+		return;
+	}
+	// the COMPLETE scene depth (_currentDepth, view weapon included): by now the deferred weapon is in the normal / albedo /
+	// material buffers too, and RR's depth input is the full depth buffer. (RR1 read the DI chain's world-only depth here,
+	// pairing the weapon's material with the depth behind it - wrong specular albedo, zero guides over the sky.)
+	idImage *depthImg = globalImages->currentDepthImage;
+
+	rhi::RenderParams gp;
+	memset( &gp, 0, sizeof( gp ) );
+	RB_RHI_IdentityMvp( gp.mvpMatrix );
+	memcpy( gp.modelViewMatrix, invView, sizeof( invView ) );			// view -> world
+	gp.screenCorrection[0] = 1.0f / w;									// gl_FragCoord -> G-buffer uv (dlss_rr_guides.frag)
+	gp.screenCorrection[1] = 1.0f / h;
+	gp.depthTexRecip[0] = (float)w / uploadW;							// G-buffer uv -> depth tc (POT depth image)
+	gp.depthTexRecip[1] = (float)h / uploadH;
+	rhi::FillDepthParms( gp, viewDef->projectionMatrix );
+	const float *projA = viewDef->projectionMatrix;						// view-ray reconstruction, as restir_di_apply
+	gp.occlusionParms[0] = ( projA[0] != 0.0f ) ? 1.0f / projA[0] : 1.0f;
+	gp.occlusionParms[1] = ( ( projA[5] != 0.0f ) ? 1.0f / projA[5] : 1.0f ) * -1.0f;
+	gp.diffuseModifier[0] = 1.0f - r_pbrMetalDiffuse.GetFloat();		// diDemodFactor inputs, as the DI gather / apply
+	gp.diffuseModifier[1] = r_pbrSpecScale.GetFloat();
+
+	r->GpuScopeBegin( "dlss.rr.guides" );
+	r->BeginTargetPass( rhiDlssRRGuideRT, NULL );
+	r->SetViewport( 0, 0, w, h );
+	r->SetScissor( 0, 0, w, h );
+	RB_RHI_BindUnit( 0, depthImg );
+	RB_RHI_BindRTUnit( r, 1, rhiNormalResultRT );
+	RB_RHI_BindRTImage( r, 2, albedoImg );
+	RB_RHI_BindRTImage( r, 3, matImg );
+	RB_RHI_DrawFullscreen( r, prog, gp, 0 );
+	r->EndPass();
+	r->GpuScopeEnd();
+	RB_RHI_ForgetTexBinds();
+	rhiDlssRRGuidesThisView = true;
+	rhiDlssRRGuidesFrame = tr.frameCount;
+	rhiDlssRRGuidesView = viewDef;
+}
+
+/*
+===================
+RB_RHI_DlssRRDebugOverlay
+
+r_dlssRRDebug: blit one RR guide over the finished view (dlss_rr_debug.frag), next to the other RT debug overlays.
+It writes the pre-tonemap scene, so the tonemap and auto-exposure still apply: compare surfaces against each other,
+not against absolute white. No-op unless this view built the guides.
+===================
+*/
+void RB_RHI_DlssRRDebugOverlay( rhi::RHI *r, const viewDef_t *viewDef ) {
+	const bool ran = rhiDlssRRGuidesThisView;
+	rhiDlssRRGuidesThisView = false;			// one view only: a later subview never shows the primary view's guides
+	const int mode = r_dlssRRDebug.GetInteger();
+	if ( mode <= 0 || !ran || rhiDlssRRGuideRT == 0 || !viewDef->isWindowView ) {
+		return;
+	}
+	rhi::ImageHandle srcImg;
+	switch ( mode ) {
+		case 1:  srcImg = r->GetRenderTargetImage( rhiDlssRRGuideRT );	break;	// diffuse albedo
+		case 2:  srcImg = r->GetRenderTargetImage4( rhiDlssRRGuideRT );	break;	// specular albedo
+		case 5:  srcImg = r->GetRenderTargetImage2( rhiDlssRRGuideRT );	break;	// linear depth
+		default: srcImg = r->GetRenderTargetImage3( rhiDlssRRGuideRT );	break;	// 3 normal, 4 roughness (.w)
+	}
+	rhi::ShaderHandle prog = r->LoadShader( "dlss_rr_debug" );
+	if ( srcImg == 0 || !prog ) {
+		return;
+	}
+	const int w = viewDef->viewport.x2 - viewDef->viewport.x1 + 1;
+	const int h = viewDef->viewport.y2 - viewDef->viewport.y1 + 1;
+	rhi::RenderParams parms;
+	memset( &parms, 0, sizeof( parms ) );
+	RB_RHI_IdentityMvp( parms.mvpMatrix );
+	parms.localParam0[0] = (float)mode;
+	RB_RHI_SetViewViewportScissor( r, viewDef, w, h );
+	RB_RHI_DrawFullscreen( r, prog, parms, srcImg );
+	RB_RHI_ForgetTexBinds();
+}
+
+
+/*
+===================
 RB_RHI_PrepareViewLighting
 
 Builds this view's lighting inputs before the per-light loop and binds the
@@ -14633,6 +14843,7 @@ static void RB_RHI_PrepareViewLighting( rhi::RHI *r, const viewDef_t *viewDef, b
 		const int dmH = viewDef->viewport.y2 - viewDef->viewport.y1 + 1;
 		RB_RHI_DecalResolveMaterial( r, r->GetRenderTargetImage2( rhiNormalResultRT ), dmW, dmH );
 	}
+	RB_RHI_DlssRRGuides( r, viewDef );		// DLSS RR guide images (RR1: only for r_dlssRRDebug; off = no-op)
 	if ( rhiDecalMaskImage && !vkMode ) {
 		// GL3: raw-bind on unit 14 for the whole light loop (nothing in it touches that unit);
 		// VK carries it per draw as DrawArgs::decalMask

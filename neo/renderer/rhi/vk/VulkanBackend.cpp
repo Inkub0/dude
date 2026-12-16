@@ -163,6 +163,11 @@ static idCVar r_fsr2Test( "r_fsr2Test", "0", CVAR_RENDERER | CVAR_BOOL,
 	"Vulkan backend: FSR2 bring-up self-test - size the scratch, build the FSR2 VK interface, create a Native-AA FSR2 context (no dispatch), destroy it, and print PASS/FAIL. Set to 1 to trigger (docs/fsr-temporal-pipeline.md, R1/C0)" );
 static idCVar r_dlssTest( "r_dlssTest", "0", CVAR_RENDERER | CVAR_BOOL,
 	"Vulkan backend: DLSS bring-up self-test (docs/dlss.md, D0) - init the NVIDIA driver's NGX runtime, report whether DLSS Super Resolution is available (it needs libnvidia-ngx-dlss.so.* next to the dude executable), print the recommended render sizes for this window, create + release a Super Resolution feature per preset (K, M, L) and print PASS/FAIL. No rendering effect. Set to 1 to trigger" );
+extern idCVar r_dlssRR;			// RhiWorld.cpp (docs/dlss-ray-reconstruction.md RR2)
+extern idCVar r_dlssRRPreset;
+extern idCVar r_dlssRRDebug;
+static idCVar r_dlssRRTest( "r_dlssRRTest", "0", CVAR_RENDERER | CVAR_BOOL,
+	"Vulkan backend: DLSS Ray Reconstruction bring-up self-test (docs/dlss-ray-reconstruction.md, RR0) - init the NVIDIA driver's NGX runtime, report whether Ray Reconstruction is available (built into driver 620 and newer), print its recommended render sizes for this window, create + release a feature per model preset (D, E, F, default), then denoise a synthetic noisy plane for 32 frames and print PASS/FAIL. No rendering effect. Set to 1 to trigger" );
 static idCVar r_nrdTest( "r_nrdTest", "0", CVAR_RENDERER | CVAR_BOOL,
 	"Vulkan backend: NRD bring-up self-test (H2b, docs/rtx-nrd.md) - create an NRD instance (REBLUR_DIFFUSE_OCCLUSION + REBLUR_DIFFUSE[_SH], + SIGMA_SHADOW when r_nrdSigma), build every compute pipeline from the embedded SPIR-V, allocate the texture pools + constant-buffer ring, enumerate a frame's dispatches CPU-side, tear it all down, and print PASS/FAIL. No rendering effect. Set to 1 to trigger" );
 static idCVar r_mrt3Test( "r_mrt3Test", "0", CVAR_RENDERER | CVAR_BOOL,
@@ -374,6 +379,7 @@ public:
 	bool			RunFsr2( const TemporalUpscaleArgs &args );	// RunTemporalUpscale's TU_FSR2 path
 	bool			RunDlss( const TemporalUpscaleArgs &args );	// RunTemporalUpscale's TU_DLSS path (docs/dlss.md)
 	virtual bool	DlssAvailable();
+	virtual bool	RayReconstructionAvailable();
 	virtual bool	DlssRenderSize( int displayW, int displayH, int mode, int &w, int &h );
 	virtual void	SetTextureMipBias( float bias );
 	VkSampler		BiasedSampler( VkSampler base );	// base's mip-biased twin (material samplers only)
@@ -397,6 +403,7 @@ private:
 	void			BdaSelfTest();								// r_vkBdaTest: sum a buffer through its device-address pointer (Phase 3.2b BDA primitive)
 	void			Fsr2SelfTest();								// r_fsr2Test: init the vendored FSR2 VK backend + create/destroy a context
 	void			DlssSelfTest();								// r_dlssTest: NGX init + Super Resolution availability + create/release per preset
+	void			DlssRRSelfTest();							// r_dlssRRTest: Ray Reconstruction availability + create/release + a denoise validator
 
 	// NRD denoiser framework (H2b, docs/rtx-nrd.md): translation layer for the vendored
 	// NRD library — VK pipelines from its embedded SPIR-V, pooled textures, CB ring.
@@ -790,6 +797,8 @@ private:
 	VkImageView					dlssOutView = VK_NULL_HANDLE;
 	bool						dlssOutWritten = false;		// false until the first copy-out (layout UNDEFINED)
 	bool						dlssFirstEval = true;		// force reset on a new feature's first evaluate
+	bool						dlssIsRR = false;			// the live feature is Ray Reconstruction (RR2), not Super Resolution
+	int							rrAvail = -1;				// RayReconstructionAvailable: -1 not asked yet, 0 no, 1 yes
 	PFN_vkCmdSetCheckpointNV			pfnCmdSetCheckpointNV = NULL;
 	// VK_KHR_pipeline_executable_properties (r_vkPipelineStats, docs/rtx-irradiance-cache.md G0): the driver's
 	// per-stage pipeline statistics - register count, spills, binary size - the register-headroom readout the RT
@@ -1618,9 +1627,10 @@ private:
 	void						UpscaleCopyOut( VkCommandBuffer cb, const RenderTarget *scene, const RenderTarget *out, uint32_t dw, uint32_t dh, VkImage src, bool &srcWritten );
 	void						UpscaleDepthBack( VkCommandBuffer cb, const VkImageMemoryBarrier &depthPre );
 	// RunDlss: the Super Resolution feature + its display-size storage output, (re)made on a size change
-	bool						DlssEnsureFeature( VkCommandBuffer cb, uint32_t rw, uint32_t rh, uint32_t dw, uint32_t dh );
+	bool						DlssEnsureFeature( VkCommandBuffer cb, uint32_t rw, uint32_t rh, uint32_t dw, uint32_t dh, bool rr );
 	bool						DlssFeatureStale() const;	// the live feature's mode / model no longer match the cvars
 	dudeNgx::SrPreset			DlssResolvedPreset() const;	// r_dlssPreset with "auto" resolved for this GPU
+	dudeNgx::RrPreset			RrResolvedPreset() const;	// r_dlssRRPreset
 	void						DlssDestroy( bool deviceIdle );
 	// GetPipeline
 	static uint32_t				PipelineStages( const ShaderRec &sh, bool tessellate, VkPipelineShaderStageCreateInfo stages[4] );
@@ -3481,6 +3491,8 @@ uint64_t VulkanBackend::ComputeGfxCfgSignature() const {
 	// pipeline / pass toggles (each resizes or (de)allocates its targets)
 	mixB( r_hdr ); mixB( r_fsr ); mixB( r_dlss ); mixI( r_dlssMode ); mixI( r_dlssPreset ); mixB( r_ssao ); mixB( r_ssr ); mixB( r_shadowMapping );
 	mixB( r_volumetrics ); mixB( r_motionVectors ); mixB( r_gpuSkinning );
+	// DLSS RR (RR2): swaps the feature + resizes the DI gather to full render res; the debug view allocates the guide MRT
+	mixB( r_dlssRR ); mixI( r_dlssRRPreset ); mix( r_dlssRRDebug.GetInteger() > 0 ? 1u : 0u );
 	mixB( r_motionBlur );		// forces the velocity prepass + allocates the motion blur targets (its sliders resize nothing)
 	mixB( r_postVhs );			// allocates the display-size target the resolve writes for the VHS pass (its sliders resize nothing)
 	mixI( r_rhiAA ); mixI( r_shadowMapSize ); mixI( r_shadowMapPointSize );
@@ -3623,6 +3635,14 @@ void VulkanBackend::BeginFrameSelfTests() {
 		r_dlssTest.ClearModified();
 		if ( r_dlssTest.GetBool() ) {
 			DlssSelfTest();
+		}
+	}
+
+	// DLSS Ray Reconstruction bring-up self-test (docs/dlss-ray-reconstruction.md, RR0): one-shot on the cvar toggle.
+	if ( r_dlssRRTest.IsModified() ) {
+		r_dlssRRTest.ClearModified();
+		if ( r_dlssRRTest.GetBool() ) {
+			DlssRRSelfTest();
 		}
 	}
 
@@ -10616,8 +10636,42 @@ dudeNgx::SrPreset VulkanBackend::DlssResolvedPreset() const {
 }
 
 bool VulkanBackend::DlssFeatureStale() const {
-	return dlssFeature != NULL
-		&& ( dlssQuality != (int)DlssQualityForMode( r_dlssMode.GetInteger() ) || dlssPreset != (int)DlssResolvedPreset() );
+	if ( dlssFeature == NULL ) {
+		return false;
+	}
+	const int preset = dlssIsRR ? (int)RrResolvedPreset() : (int)DlssResolvedPreset();
+	return dlssQuality != (int)DlssQualityForMode( r_dlssMode.GetInteger() ) || dlssPreset != preset
+		|| dlssIsRR != r_dlssRR.GetBool();		// RR2: r_dlssRR flipped (RunDlss would swap it mid-frame otherwise)
+}
+
+dudeNgx::RrPreset VulkanBackend::RrResolvedPreset() const {
+	switch ( r_dlssRRPreset.GetInteger() ) {
+		case 1: return dudeNgx::RR_PRESET_D;
+		case 2: return dudeNgx::RR_PRESET_E;
+		case 3: return dudeNgx::RR_PRESET_F;
+		default: return dudeNgx::RR_PRESET_DEFAULT;
+	}
+}
+
+// RR2: Ray Reconstruction rides the DLSS path (r_dlss: its render size, jitter, motion vectors and resolve), so it needs
+// DLSS SR available too for now; RR itself is the driver's built-in library (no player file)
+bool VulkanBackend::RayReconstructionAvailable() {
+	if ( rrAvail < 0 ) {
+		if ( device == VK_NULL_HANDLE ) {
+			return false;		// asked before the device exists: answer again later
+		}
+		rrAvail = 0;
+		int initResult = 0;
+		if ( !DlssAvailable() ) {
+			common->Printf( "DLSS Ray Reconstruction: unavailable - it runs on the DLSS path, which is unavailable here\n" );
+		} else if ( ngx.RayReconstructionAvailable( &initResult ) ) {
+			rrAvail = 1;
+			common->Printf( "DLSS Ray Reconstruction: ready (the driver's built-in library)\n" );
+		} else {
+			common->Printf( "DLSS Ray Reconstruction: unavailable (init result 0x%08x) - r_dlssRR stays off\n", (unsigned)initResult );
+		}
+	}
+	return rrAvail == 1;
 }
 
 bool VulkanBackend::DlssRenderSize( int displayW, int displayH, int mode, int &w, int &h ) {
@@ -10649,29 +10703,45 @@ bool VulkanBackend::DlssRenderSize( int displayW, int displayH, int mode, int &w
 	return true;
 }
 
-bool VulkanBackend::DlssEnsureFeature( VkCommandBuffer cb, uint32_t rw, uint32_t rh, uint32_t dw, uint32_t dh ) {
+bool VulkanBackend::DlssEnsureFeature( VkCommandBuffer cb, uint32_t rw, uint32_t rh, uint32_t dw, uint32_t dh, bool rr ) {
 	const int mode = r_dlssMode.GetInteger();
 	const dudeNgx::QualityMode quality = DlssQualityForMode( mode );
 	const dudeNgx::SrPreset preset = DlssResolvedPreset();
+	const dudeNgx::RrPreset rrPreset = RrResolvedPreset();
+	const int presetValue = rr ? (int)rrPreset : (int)preset;
 	if ( dlssFeature != NULL && dlssRW == rw && dlssRH == rh && dlssDW == dw && dlssDH == dh
-	     && dlssQuality == (int)quality && dlssPreset == (int)preset ) {
+	     && dlssQuality == (int)quality && dlssPreset == presetValue && dlssIsRR == rr ) {
 		return true;
 	}
-	DlssDestroy( false );		// size / mode / model changed (or first use)
+	DlssDestroy( false );		// size / mode / model / SR <-> RR changed (or first use)
 
 	const int flags = dudeNgx::FLAG_HDR_INPUT | dudeNgx::FLAG_LOW_RES_MOTION_VECTORS | dudeNgx::FLAG_AUTO_EXPOSURE;
 	dudeNgx::Result r = 0;
-	dlssFeature = ngx.CreateSuperResolution( device, cb, rw, rh, dw, dh, quality, preset, flags, &r );
-	if ( dlssFeature == NULL ) {
-		// no retry every frame: the selector falls back to r_fsr from the next frame
-		common->Warning( "DLSS: creating Super Resolution %ux%u -> %ux%u failed (0x%08x) - r_dlss falls back to r_fsr", rw, rh, dw, dh, (unsigned)r );
-		dlssAvail = 0;
-		return false;
+	if ( rr ) {
+		// RR2 (docs/dlss-ray-reconstruction.md): depth-buffer depth like SR, roughness packed in the guide normals' w
+		dlssFeature = ngx.CreateRayReconstruction( device, cb, rw, rh, dw, dh, quality, rrPreset, flags, true, true, &r );
+		if ( dlssFeature == NULL ) {
+			// no retry every frame: r_dlssRR falls back to Super Resolution from the next frame
+			common->Warning( "DLSS: creating Ray Reconstruction %ux%u -> %ux%u failed (0x%08x) - r_dlssRR falls back to Super Resolution", rw, rh, dw, dh, (unsigned)r );
+			rrAvail = 0;
+			return false;
+		}
+		static const char *rrNames[] = { "D", "E", "F" };
+		common->Printf( "DLSS Ray Reconstruction: %s %ux%u -> %ux%u, model %s\n", DlssModeName( mode ), rw, rh, dw, dh,
+			rrPreset == dudeNgx::RR_PRESET_DEFAULT ? "- (the library's default)" : rrNames[ rrPreset - dudeNgx::RR_PRESET_D ] );
+	} else {
+		dlssFeature = ngx.CreateSuperResolution( device, cb, rw, rh, dw, dh, quality, preset, flags, &r );
+		if ( dlssFeature == NULL ) {
+			// no retry every frame: the selector falls back to r_fsr from the next frame
+			common->Warning( "DLSS: creating Super Resolution %ux%u -> %ux%u failed (0x%08x) - r_dlss falls back to r_fsr", rw, rh, dw, dh, (unsigned)r );
+			dlssAvail = 0;
+			return false;
+		}
+		static const char presetNames[] = "KLM";
+		common->Printf( "DLSS: %s %ux%u -> %ux%u, model %c%s\n", DlssModeName( mode ), rw, rh, dw, dh,
+			preset == dudeNgx::SR_PRESET_DEFAULT ? '-' : presetNames[ preset - dudeNgx::SR_PRESET_K ],
+			preset == dudeNgx::SR_PRESET_DEFAULT ? " (the library's default for the mode)" : "" );
 	}
-	static const char presetNames[] = "KLM";
-	common->Printf( "DLSS: %s %ux%u -> %ux%u, model %c%s\n", DlssModeName( mode ), rw, rh, dw, dh,
-		preset == dudeNgx::SR_PRESET_DEFAULT ? '-' : presetNames[ preset - dudeNgx::SR_PRESET_K ],
-		preset == dudeNgx::SR_PRESET_DEFAULT ? " (the library's default for the mode)" : "" );
 
 	// display-size output the driver writes (storage) + its copy source role, like fsr2Out
 	VkImageCreateInfo ici = {};
@@ -10704,7 +10774,7 @@ bool VulkanBackend::DlssEnsureFeature( VkCommandBuffer cb, uint32_t rw, uint32_t
 		return false;
 	}
 	dlssRW = rw;	dlssRH = rh;	dlssDW = dw;	dlssDH = dh;
-	dlssQuality = (int)quality;	dlssPreset = (int)preset;
+	dlssQuality = (int)quality;	dlssPreset = presetValue;	dlssIsRR = rr;
 	dlssOutWritten = false;
 	dlssFirstEval = true;
 	return true;
@@ -10728,6 +10798,7 @@ void VulkanBackend::DlssDestroy( bool deviceIdle ) {
 	}
 	dlssRW = dlssRH = dlssDW = dlssDH = 0;
 	dlssQuality = dlssPreset = -1;
+	dlssIsRR = false;
 	dlssOutWritten = false;
 	dlssFirstEval = true;
 }
@@ -10746,6 +10817,363 @@ static dudeNgx::Resource DlssImage( VkImageView view, VkImage image, VkImageAspe
 	res.r.image.height = h;
 	res.readWrite = readWrite;
 	return res;
+}
+
+/*
+====================
+VulkanBackend::DlssRRSelfTest
+
+r_dlssRRTest (docs/dlss-ray-reconstruction.md, RR0): DLSS Ray Reconstruction from the NVIDIA driver's built-in
+library, inside the engine process. NGX init, RR availability, the recommended render sizes, one feature created and
+released per model preset (D, E, F, the library default), then an end-to-end validator in the spirit of r_nrdTest: a
+flat camera-facing plane (constant albedo, normal, roughness, depth, no motion) whose lighting is per-pixel Bernoulli
+0/1 noise re-rolled every frame (mean 0.5, variance 0.25), run through RR at DLAA for a number of frames, the output
+read back. PASS = no NaN/Inf, the variance far below the input's and the mean near 0.5. No rendering effect.
+====================
+*/
+void VulkanBackend::DlssRRSelfTest() {
+	if ( physical == VK_NULL_HANDLE || device == VK_NULL_HANDLE || uploadCb == VK_NULL_HANDLE ) {
+		common->Printf( "DLSS RR self-test: unavailable (no VK device)\n" );
+		return;
+	}
+	if ( !ngx.CoreLoaded() ) {
+		common->Printf( "DLSS RR self-test: FAIL - the NVIDIA driver's NGX runtime (libnvidia-ngx.so.1) is not installed\n" );
+		return;
+	}
+	if ( !ngx.DeviceReady() ) {
+		common->Printf( "DLSS RR self-test: FAIL - the device was created without the NGX extensions (not an NVIDIA GPU, or the driver lacks one)\n" );
+		return;
+	}
+	if ( !ngx.Init( instance, physical, device ) ) {
+		common->Printf( "DLSS RR self-test: FAIL - NGX init (see the line above)\n" );
+		return;
+	}
+	int initResult = 0;
+	if ( !ngx.RayReconstructionAvailable( &initResult ) ) {
+		common->Printf( "DLSS RR self-test: FAIL - Ray Reconstruction not available (init result 0x%08x). It is built into NVIDIA driver 620 and newer (libnvidia-ngx-builtin-dlssd.so)\n", (unsigned)initResult );
+		return;
+	}
+
+	// ---- the recommended render sizes for this window ----
+	const unsigned outW = (unsigned)glConfig.vidWidth, outH = (unsigned)glConfig.vidHeight;
+	common->Printf( "DLSS RR self-test: Ray Reconstruction available; recommended render sizes for %ux%u:\n", outW, outH );
+	struct mode_t { dudeNgx::QualityMode mode; const char *name; };
+	static const mode_t modes[] = {
+		{ dudeNgx::QUALITY_DLAA, "DLAA" },
+		{ dudeNgx::QUALITY_QUALITY, "Quality" },
+		{ dudeNgx::QUALITY_BALANCED, "Balanced" },
+		{ dudeNgx::QUALITY_PERFORMANCE, "Performance" },
+		{ dudeNgx::QUALITY_ULTRA_PERFORMANCE, "Ultra Performance" },
+	};
+	unsigned rw[5], rh[5];
+	for ( int i = 0; i < 5; i++ ) {
+		const bool ok = ngx.RayReconstructionRenderSize( outW, outH, modes[i].mode, &rw[i], &rh[i] );
+		common->Printf( "  %-17s %ux%u (%.1f%%)%s\n", modes[i].name, rw[i], rh[i], outW ? 100.0f * rw[i] / outW : 0.0f, ok ? "" : " (no recommendation)" );
+	}
+
+	// ---- one feature per preset, created and released (Quality size, depth-buffer depth like the game will use) ----
+	struct try_t { dudeNgx::RrPreset preset; const char *name; };
+	static const try_t tries[] = {
+		{ dudeNgx::RR_PRESET_D, "D (transformer)" },
+		{ dudeNgx::RR_PRESET_E, "E (transformer)" },
+		{ dudeNgx::RR_PRESET_F, "F (RR 2)" },
+		{ dudeNgx::RR_PRESET_DEFAULT, "default" },
+	};
+	const int numTries = (int)( sizeof( tries ) / sizeof( tries[0] ) );
+	const int flags = dudeNgx::FLAG_HDR_INPUT | dudeNgx::FLAG_LOW_RES_MOTION_VECTORS | dudeNgx::FLAG_AUTO_EXPOSURE;
+	int created = 0;
+	for ( int t = 0; t < numTries; t++ ) {
+		BeginSyncUpload( "sync:DlssRRSelfTest" );
+		dudeNgx::Result r = 0;
+		dudeNgx::FeatureHandle *h = ngx.CreateRayReconstruction( device, uploadCb, rw[1], rh[1], outW, outH,
+			dudeNgx::QUALITY_QUALITY, tries[t].preset, flags, true, false, &r );
+		const bool submitted = EndSyncUpload( "DLSS RR self-test" );
+		common->Printf( "  preset %-16s %ux%u -> %ux%u: %s (0x%08x)\n", tries[t].name, rw[1], rh[1], outW, outH,
+			( h && submitted ) ? "created" : "FAILED", (unsigned)r );
+		if ( h ) {
+			ngx.Release( h );
+			if ( submitted ) {
+				created++;
+			}
+		}
+	}
+
+	// ---- the validator: synthetic guides + noisy lighting -> RR (DLAA) for FRAMES frames -> read back ----
+	const int W = 256, H = 256;
+	const int FRAMES = 32;
+	struct TestImage {
+		VkImage image = VK_NULL_HANDLE;
+		VmaAllocation alloc = VK_NULL_HANDLE;
+		VkImageView view = VK_NULL_HANDLE;
+		VkFormat format = VK_FORMAT_UNDEFINED;
+		VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT;
+	};
+	TestImage imgColor, imgDiff, imgSpec, imgNormal, imgRough, imgMv, imgDepth, imgOut;
+	VkBuffer stageBuf = VK_NULL_HANDLE, readBuf = VK_NULL_HANDLE;
+	VmaAllocation stageAlloc = VK_NULL_HANDLE, readAlloc = VK_NULL_HANDLE;
+	void *stageMap = NULL, *readMap = NULL;
+	dudeNgx::FeatureHandle *feature = NULL;
+	bool ok = true;
+
+	auto makeImage = [&]( TestImage &t, VkFormat fmt, VkImageUsageFlags usage, VkImageAspectFlags aspect ) {
+		if ( !ok ) { return; }
+		t.format = fmt;
+		t.aspect = aspect;
+		VkImageCreateInfo ici = {};
+		ici.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+		ici.imageType = VK_IMAGE_TYPE_2D;
+		ici.format = fmt;
+		ici.extent = { (uint32_t)W, (uint32_t)H, 1 };
+		ici.mipLevels = 1;
+		ici.arrayLayers = 1;
+		ici.samples = VK_SAMPLE_COUNT_1_BIT;
+		ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+		ici.usage = usage;
+		ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+		VmaAllocationCreateInfo vci = {};
+		vci.usage = VMA_MEMORY_USAGE_AUTO;
+		if ( !vkCheck( vmaCreateImage( vma, &ici, &vci, &t.image, &t.alloc, NULL ), "vmaCreateImage(DLSS RR test)" ) ) {
+			ok = false;
+			return;
+		}
+		VkImageViewCreateInfo vwi = {};
+		vwi.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+		vwi.image = t.image;
+		vwi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+		vwi.format = fmt;
+		vwi.subresourceRange.aspectMask = aspect;
+		vwi.subresourceRange.levelCount = 1;
+		vwi.subresourceRange.layerCount = 1;
+		if ( !vkCheck( vkCreateImageView( device, &vwi, NULL, &t.view ), "vkCreateImageView(DLSS RR test)" ) ) {
+			ok = false;
+		}
+	};
+	const VkImageUsageFlags inUsage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+	makeImage( imgColor,  VK_FORMAT_R16G16B16A16_SFLOAT, inUsage, VK_IMAGE_ASPECT_COLOR_BIT );	// the noisy lighting
+	makeImage( imgDiff,   VK_FORMAT_R8G8B8A8_UNORM,      inUsage, VK_IMAGE_ASPECT_COLOR_BIT );	// white
+	makeImage( imgSpec,   VK_FORMAT_R8G8B8A8_UNORM,      inUsage, VK_IMAGE_ASPECT_COLOR_BIT );	// dielectric 0.04
+	makeImage( imgNormal, VK_FORMAT_R16G16B16A16_SFLOAT, inUsage, VK_IMAGE_ASPECT_COLOR_BIT );	// +Z, facing the camera
+	makeImage( imgRough,  VK_FORMAT_R16_SFLOAT,          inUsage, VK_IMAGE_ASPECT_COLOR_BIT );	// 0.5
+	makeImage( imgMv,     VK_FORMAT_R16G16_SFLOAT,       inUsage, VK_IMAGE_ASPECT_COLOR_BIT );	// no motion
+	makeImage( imgDepth,  VK_FORMAT_D32_SFLOAT,          inUsage, VK_IMAGE_ASPECT_DEPTH_BIT );	// constant
+	makeImage( imgOut,    VK_FORMAT_R16G16B16A16_SFLOAT,
+		VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_ASPECT_COLOR_BIT );
+
+	const VkDeviceSize texBytes = (VkDeviceSize)W * H * 8;		// RGBA16F
+	auto makeBuffer = [&]( VkBuffer &buf, VmaAllocation &alloc, void **map, VkBufferUsageFlags usage ) {
+		if ( !ok ) { return; }
+		VkBufferCreateInfo bci = {};
+		bci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+		bci.size = texBytes;
+		bci.usage = usage;
+		VmaAllocationCreateInfo aci = {};
+		aci.usage = VMA_MEMORY_USAGE_AUTO;
+		aci.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+		VmaAllocationInfo info = {};
+		if ( !vkCheck( vmaCreateBuffer( vma, &bci, &aci, &buf, &alloc, &info ), "vmaCreateBuffer(DLSS RR test)" ) ) {
+			ok = false;
+			return;
+		}
+		*map = info.pMappedData;
+	};
+	makeBuffer( stageBuf, stageAlloc, &stageMap, VK_BUFFER_USAGE_TRANSFER_SRC_BIT );
+	makeBuffer( readBuf,  readAlloc,  &readMap,  VK_BUFFER_USAGE_TRANSFER_DST_BIT );
+
+	TestImage *all[] = { &imgColor, &imgDiff, &imgSpec, &imgNormal, &imgRough, &imgMv, &imgDepth, &imgOut };
+	const int numImages = (int)( sizeof( all ) / sizeof( all[0] ) );
+	auto cleanup = [&]() {
+		vkQueueWaitIdle( gfxQueue );
+		if ( feature ) { ngx.Release( feature ); feature = NULL; }
+		for ( int i = 0; i < numImages; i++ ) {
+			if ( all[i]->view )  { vkDestroyImageView( device, all[i]->view, NULL ); }
+			if ( all[i]->image ) { vmaDestroyImage( vma, all[i]->image, all[i]->alloc ); }
+		}
+		if ( stageBuf ) { vmaDestroyBuffer( vma, stageBuf, stageAlloc ); }
+		if ( readBuf )  { vmaDestroyBuffer( vma, readBuf, readAlloc ); }
+	};
+	if ( !ok ) {
+		common->Printf( "DLSS RR self-test: FAIL - test resource creation\n" );
+		cleanup();
+		return;
+	}
+
+	auto imageBarrier = [&]( const TestImage &t, VkImageLayout from, VkImageLayout to, VkAccessFlags srcAccess, VkAccessFlags dstAccess,
+			VkPipelineStageFlags srcStage, VkPipelineStageFlags dstStage ) {
+		VkImageMemoryBarrier b = {};
+		b.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+		b.oldLayout = from;
+		b.newLayout = to;
+		b.srcAccessMask = srcAccess;
+		b.dstAccessMask = dstAccess;
+		b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		b.image = t.image;
+		b.subresourceRange.aspectMask = t.aspect;
+		b.subresourceRange.levelCount = 1;
+		b.subresourceRange.layerCount = 1;
+		vkCmdPipelineBarrier( uploadCb, srcStage, dstStage, 0, 0, NULL, 0, NULL, 1, &b );
+	};
+
+	// one-shot init: constant guides cleared and left in SHADER_READ_ONLY, the output in GENERAL, the DLAA feature created
+	{
+		vkQueueWaitIdle( gfxQueue );
+		BeginSyncUpload( "sync:DlssRRSelfTest" );
+		for ( int i = 0; i < numImages - 1; i++ ) {
+			imageBarrier( *all[i], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, VK_ACCESS_TRANSFER_WRITE_BIT,
+				VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT );
+		}
+		imageBarrier( imgOut, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, 0, VK_ACCESS_SHADER_WRITE_BIT,
+			VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT );
+		VkImageSubresourceRange range = {};
+		range.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+		range.levelCount = 1;
+		range.layerCount = 1;
+		auto clear = [&]( const TestImage &t, float r, float g, float b, float a ) {
+			VkClearColorValue cv = {};
+			cv.float32[0] = r; cv.float32[1] = g; cv.float32[2] = b; cv.float32[3] = a;
+			vkCmdClearColorImage( uploadCb, t.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &cv, 1, &range );
+		};
+		clear( imgDiff, 1.0f, 1.0f, 1.0f, 1.0f );
+		clear( imgSpec, 0.04f, 0.04f, 0.04f, 1.0f );
+		clear( imgNormal, 0.0f, 0.0f, 1.0f, 0.0f );
+		clear( imgRough, 0.5f, 0.0f, 0.0f, 0.0f );
+		clear( imgMv, 0.0f, 0.0f, 0.0f, 0.0f );
+		VkClearDepthStencilValue dv = {};
+		dv.depth = 0.5f;
+		VkImageSubresourceRange drange = range;
+		drange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+		vkCmdClearDepthStencilImage( uploadCb, imgDepth.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &dv, 1, &drange );
+		for ( int i = 1; i < numImages - 1; i++ ) {		// every guide but the per-frame color
+			imageBarrier( *all[i], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+				VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT );
+		}
+		dudeNgx::Result r = 0;
+		feature = ngx.CreateRayReconstruction( device, uploadCb, W, H, W, H, dudeNgx::QUALITY_DLAA, dudeNgx::RR_PRESET_DEFAULT,
+			flags, true, false, &r );
+		if ( !EndSyncUpload( "DLSS RR self-test" ) || feature == NULL ) {
+			common->Printf( "DLSS RR self-test: FAIL - the %dx%d DLAA validator feature (0x%08x)\n", W, H, (unsigned)r );
+			cleanup();
+			return;
+		}
+	}
+
+	dudeNgx::Resource rColor  = DlssImage( imgColor.view,  imgColor.image,  VK_IMAGE_ASPECT_COLOR_BIT, imgColor.format,  W, H, false );
+	dudeNgx::Resource rDiff   = DlssImage( imgDiff.view,   imgDiff.image,   VK_IMAGE_ASPECT_COLOR_BIT, imgDiff.format,   W, H, false );
+	dudeNgx::Resource rSpec   = DlssImage( imgSpec.view,   imgSpec.image,   VK_IMAGE_ASPECT_COLOR_BIT, imgSpec.format,   W, H, false );
+	dudeNgx::Resource rNormal = DlssImage( imgNormal.view, imgNormal.image, VK_IMAGE_ASPECT_COLOR_BIT, imgNormal.format, W, H, false );
+	dudeNgx::Resource rRough  = DlssImage( imgRough.view,  imgRough.image,  VK_IMAGE_ASPECT_COLOR_BIT, imgRough.format,  W, H, false );
+	dudeNgx::Resource rMv     = DlssImage( imgMv.view,     imgMv.image,     VK_IMAGE_ASPECT_COLOR_BIT, imgMv.format,     W, H, false );
+	dudeNgx::Resource rDepth  = DlssImage( imgDepth.view,  imgDepth.image,  VK_IMAGE_ASPECT_DEPTH_BIT, imgDepth.format,  W, H, false );
+	dudeNgx::Resource rOut    = DlssImage( imgOut.view,    imgOut.image,    VK_IMAGE_ASPECT_COLOR_BIT, imgOut.format,    W, H, true );
+
+	// a plausible camera: identity world-to-view, an infinite-far perspective (fov 90, near 0.1). The matrix convention
+	// the driver expects is pinned down in RR1, where the real camera feeds it; a flat test plane does not depend on it.
+	float worldToView[16] = {}, viewToClip[16] = {};
+	for ( int i = 0; i < 4; i++ ) {
+		worldToView[i * 5] = 1.0f;
+	}
+	viewToClip[0] = 1.0f;
+	viewToClip[5] = 1.0f;
+	viewToClip[11] = -1.0f;
+	viewToClip[14] = 0.1f;
+
+	uint32_t rng = 0x12345678;
+	dudeNgx::Result evalResult = 0;
+	for ( int f = 0; f < FRAMES && ok; f++ ) {
+		// re-roll the lighting: independent grey 0/1 realizations, mean 0.5, variance 0.25
+		uint16_t *px = (uint16_t *)stageMap;
+		for ( int i = 0; i < W * H; i++ ) {
+			rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
+			const uint16_t v = ( rng & 1 ) ? 0x3C00 : 0x0000;		// 1.0h : 0.0h
+			px[i * 4 + 0] = px[i * 4 + 1] = px[i * 4 + 2] = v;
+			px[i * 4 + 3] = 0x3C00;
+		}
+
+		vkQueueWaitIdle( gfxQueue );
+		BeginSyncUpload( "sync:DlssRRSelfTest" );
+		if ( f > 0 ) {
+			imageBarrier( imgColor, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+				VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT );
+		}
+		VkBufferImageCopy copy = {};
+		copy.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+		copy.imageSubresource.layerCount = 1;
+		copy.imageExtent = { (uint32_t)W, (uint32_t)H, 1 };
+		vkCmdCopyBufferToImage( uploadCb, stageBuf, imgColor.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy );
+		imageBarrier( imgColor, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+			VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT );
+
+		dudeNgx::RrEvaluate e;
+		memset( &e, 0, sizeof( e ) );
+		e.color = &rColor;
+		e.diffuseAlbedo = &rDiff;
+		e.specularAlbedo = &rSpec;
+		e.normals = &rNormal;
+		e.roughness = &rRough;
+		e.depth = &rDepth;
+		e.motionVectors = &rMv;
+		e.specularHitDistance = NULL;
+		e.output = &rOut;
+		e.worldToView = worldToView;
+		e.viewToClip = viewToClip;
+		e.mvScaleX = 1.0f;
+		e.mvScaleY = 1.0f;
+		e.renderW = W;
+		e.renderH = H;
+		e.frameTimeMs = 16.7f;
+		e.reset = ( f == 0 );
+		evalResult = ngx.EvaluateRayReconstruction( uploadCb, feature, e );
+		if ( dudeNgx::Failed( evalResult ) || evalResult == 0 ) {
+			common->Printf( "DLSS RR self-test: FAIL - evaluate (frame %d, 0x%08x)\n", f, (unsigned)evalResult );
+			ok = false;
+		}
+
+		if ( ok && f == FRAMES - 1 ) {
+			imageBarrier( imgOut, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+				VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT );
+			vkCmdCopyImageToBuffer( uploadCb, imgOut.image, VK_IMAGE_LAYOUT_GENERAL, readBuf, 1, &copy );
+			VkMemoryBarrier mb = {};
+			mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+			mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+			mb.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+			vkCmdPipelineBarrier( uploadCb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &mb, 0, NULL, 0, NULL );
+		}
+		if ( !EndSyncUpload( "DLSS RR self-test" ) ) {
+			common->Printf( "DLSS RR self-test: FAIL - submit (frame %d)\n", f );
+			ok = false;
+		}
+	}
+	if ( !ok ) {
+		cleanup();
+		return;
+	}
+
+	// ---- asserts: no NaN/Inf, the noise gone, the mean kept (the red channel; the signal is grey) ----
+	const uint16_t *out = (const uint16_t *)readMap;
+	double sum = 0.0, sumSq = 0.0;
+	int nanCount = 0;
+	const int N = W * H;
+	for ( int i = 0; i < N; i++ ) {
+		const float v = NrdHalfToFloat( out[i * 4] );
+		if ( v != v || v > 1e30f || v < -1e30f ) {
+			nanCount++;
+			continue;
+		}
+		sum += v;
+		sumSq += (double)v * v;
+	}
+	const int valid = N - nanCount;
+	const double mean = valid > 0 ? sum / valid : 0.0;
+	const double variance = valid > 0 ? sumSq / valid - mean * mean : 0.0;
+	const bool passNan  = nanCount == 0;
+	const bool passVar  = variance < 0.05;				// input variance 0.25 -> at least 5x lower
+	const bool passMean = mean > 0.3 && mean < 0.7;		// the signal's 0.5 kept (auto-exposure may shift it a little)
+	common->Printf( "DLSS RR self-test: validator %dx%d DLAA, %d frames: mean %.3f (signal 0.5), variance %.5f (input 0.25), %d NaN/Inf\n",
+		W, H, FRAMES, mean, variance, nanCount );
+	const bool pass = passNan && passVar && passMean && created == numTries;
+	common->Printf( "DLSS RR self-test: %s - %d of %d Ray Reconstruction features created and released; validator %s\n",
+		pass ? "PASS" : "FAIL", created, numTries, ( passNan && passVar && passMean ) ? "denoised the noise" : "did NOT denoise as expected" );
+
+	cleanup();
 }
 
 bool VulkanBackend::RunDlss( const TemporalUpscaleArgs &args ) {
@@ -10772,7 +11200,13 @@ bool VulkanBackend::RunDlss( const TemporalUpscaleArgs &args ) {
 	}
 
 	const uint32_t w = (uint32_t)scene->w, h = (uint32_t)scene->h;
-	if ( !DlssEnsureFeature( cb, w, h, in.dw, in.dh ) ) {
+	// RR2: Ray Reconstruction when the caller built this frame's guides (r_dlssRR on the Path Tracing tier) at the render size
+	RenderTarget *guides = ( args.rrGuideRT != 0 && rrAvail == 1 ) ? LookupTarget( args.rrGuideRT ) : NULL;
+	if ( guides != NULL && ( guides->colorCount < 4 || guides->w != scene->w || guides->h != scene->h ) ) {
+		guides = NULL;
+	}
+	const bool rr = guides != NULL;
+	if ( !DlssEnsureFeature( cb, w, h, in.dw, in.dh, rr ) ) {
 		return false;
 	}
 
@@ -10788,22 +11222,54 @@ bool VulkanBackend::RunDlss( const TemporalUpscaleArgs &args ) {
 	// The motion vectors and jitter use FSR2's derivation (Fsr2DispatchParms): DLSS takes the same
 	// (prev - curr) motion in top-left +Y-down pixels and the same content jitter displacement in
 	// render pixels (user-verified 2026-12-13: no boil on a static scene, no smear on a fast pan).
-	dudeNgx::SrEvaluate e;
-	memset( &e, 0, sizeof( e ) );
-	e.color = &color;
-	e.depth = &depth;
-	e.motionVectors = &mv;
-	e.output = &output;
-	e.jitterX = -args.jitterX;
-	e.jitterY = args.jitterY;
-	e.mvScaleX = -(float)w;
-	e.mvScaleY = (float)h;
-	e.renderW = w;
-	e.renderH = h;
-	e.frameTimeMs = args.frameTimeMs;
-	e.reset = args.reset || dlssFirstEval;
-
-	const dudeNgx::Result r = ngx.EvaluateSuperResolution( cb, dlssFeature, e );
+	dudeNgx::Result r = 0;
+	if ( rr ) {
+		// RR2: the guides rest in SHADER_READ_ONLY after their pass, like the scene colour here. Roughness is packed in the
+		// normals' w (the feature was created so); the same image is handed as the roughness input too
+		auto guide = [&]( int i ) {
+			return DlssImage( guides->colorSampleView[i] != VK_NULL_HANDLE ? guides->colorSampleView[i] : guides->colorView[i],
+				guides->colorImage[i], VK_IMAGE_ASPECT_COLOR_BIT, guides->colorFormat[i], w, h, false );
+		};
+		dudeNgx::Resource diffuse = guide( 0 ), normals = guide( 2 ), specular = guide( 3 );
+		dudeNgx::RrEvaluate e;
+		memset( &e, 0, sizeof( e ) );
+		e.color = &color;
+		e.depth = &depth;
+		e.motionVectors = &mv;
+		e.output = &output;
+		e.diffuseAlbedo = &diffuse;
+		e.specularAlbedo = &specular;
+		e.normals = &normals;
+		e.roughness = &normals;
+		e.specularHitDistance = NULL;			// optional; the reflection trace stores none (docs/dlss-ray-reconstruction.md)
+		e.worldToView = args.worldToView;		// the engine's column-major float[16] = row-major, row-vector (RR2 checks this)
+		e.viewToClip = args.viewToClip;
+		e.jitterX = -args.jitterX;				// the same jitter + motion-vector convention as Super Resolution
+		e.jitterY = args.jitterY;
+		e.mvScaleX = -(float)w;
+		e.mvScaleY = (float)h;
+		e.renderW = w;
+		e.renderH = h;
+		e.frameTimeMs = args.frameTimeMs;
+		e.reset = args.reset || dlssFirstEval;
+		r = ngx.EvaluateRayReconstruction( cb, dlssFeature, e );
+	} else {
+		dudeNgx::SrEvaluate e;
+		memset( &e, 0, sizeof( e ) );
+		e.color = &color;
+		e.depth = &depth;
+		e.motionVectors = &mv;
+		e.output = &output;
+		e.jitterX = -args.jitterX;
+		e.jitterY = args.jitterY;
+		e.mvScaleX = -(float)w;
+		e.mvScaleY = (float)h;
+		e.renderW = w;
+		e.renderH = h;
+		e.frameTimeMs = args.frameTimeMs;
+		e.reset = args.reset || dlssFirstEval;
+		r = ngx.EvaluateSuperResolution( cb, dlssFeature, e );
+	}
 	dlssFirstEval = false;
 
 	// NGX bound its own pipelines / descriptors / push constants in this command buffer: forget
@@ -10818,8 +11284,13 @@ bool VulkanBackend::RunDlss( const TemporalUpscaleArgs &args ) {
 	if ( dudeNgx::Failed( r ) || r == 0 ) {
 		UpscaleDepthBack( cb, pre[0] );
 		dlssOutWritten = false;		// the output sits in GENERAL now; next pre-barrier starts from UNDEFINED
-		common->Warning( "DLSS: evaluate failed (0x%08x) - r_dlss falls back to r_fsr", (unsigned)r );
-		dlssAvail = 0;
+		if ( rr ) {
+			common->Warning( "DLSS: Ray Reconstruction evaluate failed (0x%08x) - r_dlssRR falls back to Super Resolution", (unsigned)r );
+			rrAvail = 0;
+		} else {
+			common->Warning( "DLSS: evaluate failed (0x%08x) - r_dlss falls back to r_fsr", (unsigned)r );
+			dlssAvail = 0;
+		}
 		return false;
 	}
 

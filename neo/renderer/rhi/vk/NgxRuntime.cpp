@@ -34,7 +34,10 @@ static const char *	NGX_ENGINE_VERSION	= "1.0";
 // the parameter keys DUDE uses
 static const char *	KEY_SR_AVAILABLE		= "SuperSampling.Available";
 static const char *	KEY_SR_INIT_RESULT		= "SuperSampling.FeatureInitResult";
+static const char *	KEY_RR_AVAILABLE		= "SuperSamplingDenoising.Available";
+static const char *	KEY_RR_INIT_RESULT		= "SuperSamplingDenoising.FeatureInitResult";
 static const char *	KEY_OPTIMAL_CALLBACK	= "DLSSOptimalSettingsCallback";
+static const char *	KEY_RR_OPTIMAL_CALLBACK	= "DLSSDOptimalSettingsCallback";
 static const char *	KEY_WIDTH				= "Width";
 static const char *	KEY_HEIGHT				= "Height";
 static const char *	KEY_OUT_WIDTH			= "OutWidth";
@@ -55,6 +58,17 @@ static const char *	KEY_PRESET[] = {		// one hint per quality mode, indexed by Q
 	"DLSS.Hint.Render.Preset.UltraQuality",
 	"DLSS.Hint.Render.Preset.DLAA"
 };
+static const char *	KEY_RR_PRESET[] = {		// Ray Reconstruction's, indexed the same way
+	"RayReconstruction.Hint.Render.Preset.Performance",
+	"RayReconstruction.Hint.Render.Preset.Balanced",
+	"RayReconstruction.Hint.Render.Preset.Quality",
+	"RayReconstruction.Hint.Render.Preset.UltraPerformance",
+	"RayReconstruction.Hint.Render.Preset.UltraQuality",
+	"RayReconstruction.Hint.Render.Preset.DLAA"
+};
+static const char *	KEY_DENOISE_MODE		= "DLSS.Denoise.Mode";		// 1 = the unified denoiser + upscaler (RR)
+static const char *	KEY_ROUGHNESS_MODE		= "DLSS.Roughness.Mode";	// 0 = roughness in its own resource
+static const char *	KEY_USE_HW_DEPTH		= "DLSS.Use.HW.Depth";		// 1 = depth-buffer view, 0 = linear depth
 
 // The driver's newer extension-requirement queries answer "not implemented" for Super Resolution
 // on driver 620 (probe 2026-12-13); its older one-shot query returns this fixed list, and the
@@ -167,6 +181,10 @@ void NgxRuntime::Shutdown( VkDevice device ) {
 		pDestroyParameters( evalParams );
 	}
 	evalParams = NULL;
+	if ( rrEvalParams != NULL && pDestroyParameters != NULL ) {
+		pDestroyParameters( rrEvalParams );
+	}
+	rrEvalParams = NULL;
 	if ( initialized && pShutdown1 != NULL ) {
 		int out = 0;
 		pShutdown1( device, &out );
@@ -179,10 +197,10 @@ void NgxRuntime::Shutdown( VkDevice device ) {
 
 /*
 ====================
-NgxRuntime::SuperResolutionAvailable
+NgxRuntime::FeatureAvailable / SuperResolutionAvailable / RayReconstructionAvailable
 ====================
 */
-bool NgxRuntime::SuperResolutionAvailable( int *initResult ) const {
+bool NgxRuntime::FeatureAvailable( const char *availableKey, const char *initResultKey, int *initResult ) const {
 	if ( initResult ) {
 		*initResult = 0;
 	}
@@ -194,8 +212,8 @@ bool NgxRuntime::SuperResolutionAvailable( int *initResult ) const {
 		return false;
 	}
 	int available = 0, init = 0;
-	caps->Get( KEY_SR_AVAILABLE, &available );
-	caps->Get( KEY_SR_INIT_RESULT, &init );
+	caps->Get( availableKey, &available );
+	caps->Get( initResultKey, &init );
 	pDestroyParameters( caps );
 	if ( initResult ) {
 		*initResult = init;
@@ -203,13 +221,32 @@ bool NgxRuntime::SuperResolutionAvailable( int *initResult ) const {
 	return available != 0;
 }
 
+bool NgxRuntime::SuperResolutionAvailable( int *initResult ) const {
+	return FeatureAvailable( KEY_SR_AVAILABLE, KEY_SR_INIT_RESULT, initResult );
+}
+
+bool NgxRuntime::RayReconstructionAvailable( int *initResult ) const {
+	return FeatureAvailable( KEY_RR_AVAILABLE, KEY_RR_INIT_RESULT, initResult );
+}
+
 /*
 ====================
-NgxRuntime::OptimalRenderSize
+NgxRuntime::OptimalRenderSize / RayReconstructionRenderSize
+
+Each feature library publishes its own size callback in the capability parameters.
 ====================
 */
 bool NgxRuntime::OptimalRenderSize( unsigned outW, unsigned outH, QualityMode mode, unsigned *renderW, unsigned *renderH,
 		unsigned *minW, unsigned *minH ) const {
+	return RenderSizeFor( KEY_OPTIMAL_CALLBACK, outW, outH, mode, renderW, renderH, minW, minH );
+}
+
+bool NgxRuntime::RayReconstructionRenderSize( unsigned outW, unsigned outH, QualityMode mode, unsigned *renderW, unsigned *renderH ) const {
+	return RenderSizeFor( KEY_RR_OPTIMAL_CALLBACK, outW, outH, mode, renderW, renderH, NULL, NULL );
+}
+
+bool NgxRuntime::RenderSizeFor( const char *callbackKey, unsigned outW, unsigned outH, QualityMode mode, unsigned *renderW,
+		unsigned *renderH, unsigned *minW, unsigned *minH ) const {
 	*renderW = outW;
 	*renderH = outH;
 	if ( minW ) { *minW = outW; }
@@ -222,7 +259,7 @@ bool NgxRuntime::OptimalRenderSize( unsigned outW, unsigned outH, QualityMode mo
 		return false;
 	}
 	void *fn = NULL;
-	caps->Get( KEY_OPTIMAL_CALLBACK, &fn );
+	caps->Get( callbackKey, &fn );
 	bool ok = false;
 	if ( fn != NULL ) {
 		caps->Set( KEY_WIDTH, outW );
@@ -330,6 +367,96 @@ Result NgxRuntime::EvaluateSuperResolution( VkCommandBuffer cmd, FeatureHandle *
 	p->Set( "DLSS.Input.MV.Subrect.Base.Y", 0u );
 	p->Set( "DLSS.Output.Subrect.Base.X", 0u );
 	p->Set( "DLSS.Output.Subrect.Base.Y", 0u );
+	p->Set( "DLSS.Pre.Exposure", 1.0f );
+	p->Set( "DLSS.Exposure.Scale", 1.0f );
+	return pEvaluateFeature( cmd, h, p, NULL );
+}
+
+/*
+====================
+NgxRuntime::CreateRayReconstruction
+====================
+*/
+FeatureHandle *NgxRuntime::CreateRayReconstruction( VkDevice device, VkCommandBuffer cmd, unsigned renderW, unsigned renderH,
+		unsigned outW, unsigned outH, QualityMode mode, RrPreset preset, int flags, bool hwDepth, bool packedRoughness, Result *result ) {
+	*result = 0;
+	if ( !initialized ) {
+		return NULL;
+	}
+	ParameterMap *p = NULL;
+	if ( Failed( pAllocateParameters( &p ) ) || p == NULL ) {
+		return NULL;
+	}
+	p->Set( KEY_CREATION_NODE, 1u );
+	p->Set( KEY_VISIBILITY_NODE, 1u );
+	p->Set( KEY_WIDTH, renderW );
+	p->Set( KEY_HEIGHT, renderH );
+	p->Set( KEY_OUT_WIDTH, outW );
+	p->Set( KEY_OUT_HEIGHT, outH );
+	p->Set( KEY_QUALITY, (int)mode );
+	p->Set( KEY_CREATE_FLAGS, flags );
+	p->Set( KEY_OUTPUT_SUBRECTS, 0 );
+	p->Set( KEY_DENOISE_MODE, 1 );
+	p->Set( KEY_ROUGHNESS_MODE, packedRoughness ? 1u : 0u );	// 1 = packed in the normals' w
+	p->Set( KEY_USE_HW_DEPTH, hwDepth ? 1u : 0u );
+	for ( int i = 0; i < (int)( sizeof( KEY_RR_PRESET ) / sizeof( KEY_RR_PRESET[0] ) ); i++ ) {
+		p->Set( KEY_RR_PRESET[i], (unsigned)preset );
+	}
+	FeatureHandle *h = NULL;
+	*result = pCreateFeature1( device, cmd, FEATURE_RAY_RECONSTRUCTION, p, &h );
+	pDestroyParameters( p );
+	return Failed( *result ) ? NULL : h;
+}
+
+/*
+====================
+NgxRuntime::EvaluateRayReconstruction
+====================
+*/
+Result NgxRuntime::EvaluateRayReconstruction( VkCommandBuffer cmd, FeatureHandle *h, const RrEvaluate &e ) {
+	if ( !initialized || h == NULL ) {
+		return 0;
+	}
+	if ( rrEvalParams == NULL && ( Failed( pAllocateParameters( &rrEvalParams ) ) || rrEvalParams == NULL ) ) {
+		rrEvalParams = NULL;
+		return 0;
+	}
+	ParameterMap *p = rrEvalParams;
+	p->Set( "Color", (void *)e.color );
+	p->Set( "Output", (void *)e.output );
+	p->Set( "Depth", (void *)e.depth );
+	p->Set( "MotionVectors", (void *)e.motionVectors );
+	p->Set( "DLSS.Input.DiffuseAlbedo", (void *)e.diffuseAlbedo );
+	p->Set( "DLSS.Input.SpecularAlbedo", (void *)e.specularAlbedo );
+	p->Set( "GBuffer.Normals", (void *)e.normals );
+	p->Set( "GBuffer.Roughness", (void *)e.roughness );
+	p->Set( "DLSSD.SpecularHitDistance", (void *)e.specularHitDistance );
+	p->Set( "WorldToViewMatrix", (void *)e.worldToView );
+	p->Set( "ViewToClipMatrix", (void *)e.viewToClip );
+	p->Set( "ExposureTexture", (void *)NULL );					// auto-exposure (set at creation)
+	p->Set( "DLSS.Input.Bias.Current.Color.Mask", (void *)NULL );
+	p->Set( "Jitter.Offset.X", e.jitterX );
+	p->Set( "Jitter.Offset.Y", e.jitterY );
+	p->Set( "MV.Scale.X", e.mvScaleX );
+	p->Set( "MV.Scale.Y", e.mvScaleY );
+	p->Set( "Reset", e.reset ? 1 : 0 );
+	p->Set( "FrameTimeDeltaInMsec", e.frameTimeMs );
+	p->Set( "DLSS.Render.Subrect.Dimensions.Width", e.renderW );
+	p->Set( "DLSS.Render.Subrect.Dimensions.Height", e.renderH );
+	static const char *subrectBases[] = {
+		"DLSS.Input.Color.Subrect.Base.X", "DLSS.Input.Color.Subrect.Base.Y",
+		"DLSS.Input.Depth.Subrect.Base.X", "DLSS.Input.Depth.Subrect.Base.Y",
+		"DLSS.Input.MV.SubrectBase.X", "DLSS.Input.MV.Subrect.Base.Y",
+		"DLSS.Output.Subrect.Base.X", "DLSS.Output.Subrect.Base.Y",
+		"DLSS.Input.DiffuseAlbedo.Subrect.Base.X", "DLSS.Input.DiffuseAlbedo.Subrect.Base.Y",
+		"DLSS.Input.SpecularAlbedo.Subrect.Base.X", "DLSS.Input.SpecularAlbedo.Subrect.Base.Y",
+		"DLSS.Input.Normals.Subrect.Base.X", "DLSS.Input.Normals.Subrect.Base.Y",
+		"DLSS.Input.Roughness.Subrect.Base.X", "DLSS.Input.Roughness.Subrect.Base.Y",
+		"DLSSD.SpecularHitDistance.Subrect.Base.X", "DLSSD.SpecularHitDistance.Subrect.Base.Y"
+	};
+	for ( int i = 0; i < (int)( sizeof( subrectBases ) / sizeof( subrectBases[0] ) ); i++ ) {
+		p->Set( subrectBases[i], 0u );
+	}
 	p->Set( "DLSS.Pre.Exposure", 1.0f );
 	p->Set( "DLSS.Exposure.Scale", 1.0f );
 	return pEvaluateFeature( cmd, h, p, NULL );

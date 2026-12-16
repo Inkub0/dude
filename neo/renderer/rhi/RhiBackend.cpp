@@ -4680,7 +4680,16 @@ static void RB_RHI_DrawViewFsr2( rhi::RHI *r, const viewDef_t *viewDef ) {
 			// sub-native: the display-size composite receives the output (0 = the Native-AA
 			// copy-back over the scene, kept as the fallback when no composite exists)
 			fa.outputRT = rhiHdrCompositeRT;
-			r->GpuScopeBegin( upscaler == TU_DLSS ? "dlss" : "fsr2" );
+			// DLSS Ray Reconstruction (r_dlssRR, docs/dlss-ray-reconstruction.md RR2): this view's guides + matrices when its DI
+			// pass kept the signal raw for RR; 0 = Super Resolution
+			if ( upscaler == TU_DLSS ) {
+				fa.rrGuideRT = RB_RHI_DlssRRGuidesFor( viewDef );
+				if ( fa.rrGuideRT != 0 ) {
+					memcpy( fa.worldToView, viewDef->worldSpace.modelViewMatrix, sizeof( fa.worldToView ) );
+					memcpy( fa.viewToClip, viewDef->unjitteredProjectionMatrix, sizeof( fa.viewToClip ) );
+				}
+			}
+			r->GpuScopeBegin( upscaler == TU_DLSS ? ( fa.rrGuideRT != 0 ? "dlss.rr" : "dlss" ) : "fsr2" );
 			rbFsrRanThisFrame = r->RunTemporalUpscale( fa );
 			r->GpuScopeEnd();
 			// the scene/HUD reorder: from here on the frame draws into the display-size
@@ -4736,6 +4745,8 @@ static void RB_RHI_DrawViewPost( rhi::RHI *r, viewDef_t *viewDef ) {
 		RB_RHI_RtgiDebugOverlay( r, viewDef );
 		// r_rtReStirDIDebug: overlay the raw ReSTIR DI unshadowed irradiance (Stage 1 bring-up)
 		RB_RHI_ReStirDIDebugOverlay( r, viewDef );
+		// r_dlssRRDebug: overlay one DLSS Ray Reconstruction guide image (RR1)
+		RB_RHI_DlssRRDebugOverlay( r, viewDef );
 		// r_rtgiCacheDebug: overlay the RT irradiance cache's cells / values / age / history (docs/rtx-irradiance-cache.md)
 		RB_RHI_RtgiCacheDebugOverlay( r, viewDef );
 		// r_rtLightGridDebug: overlay the RT light grid's cascades / candidate counts / dominant light (docs/rtx-light-grid.md)

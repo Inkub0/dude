@@ -43,6 +43,7 @@
 - `volumetric-lighting.md` / `volumetric-raster-plan.md` — volumetrics
 - `fsr-temporal-pipeline.md` — FSR2
 - `dlss.md` — DLSS Super Resolution through the driver's NGX runtime (no NVIDIA code; player-supplied library)
+- `dlss-ray-reconstruction.md` — DLSS Ray Reconstruction for the Path Tracing tier (opt-in; the driver's built-in library), RR0-RR4
 - `upscale-mip-bias.md` — r_upscaleMipBias: world texture mip bias under FSR2 / DLSS (opt-in)
 - `motion-blur.md` — velocity-buffer motion blur (r_motionBlur)
 - `vhs-post.md` / `crt-post.md` — worn VHS tape (r_postVhs), then the CRT monitor (r_postCrt)

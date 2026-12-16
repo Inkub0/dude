@@ -24,7 +24,9 @@ DUDE contains no NVIDIA code and links no NVIDIA library. At run time it opens
 the NGX core that the NVIDIA driver installs (libnvidia-ngx.so.1) and resolves
 its entry points by name. The DLSS Super Resolution model library
 (libnvidia-ngx-dlss.so.*) is NOT shipped with DUDE: the player places it next
-to the dude executable, where the NGX core looks for feature libraries.
+to the dude executable, where the NGX core looks for feature libraries. DLSS Ray
+Reconstruction needs nothing from the player: the driver ships it built in
+(libnvidia-ngx-builtin-dlssd.so, driver 620 and newer).
 
 The declarations below are DUDE's own description of the binary interface the
 driver exports (entry-point argument order, structure layouts, enum values and
@@ -71,6 +73,13 @@ enum SrPreset {						// Super Resolution model hint (0 = the library's default f
 	SR_PRESET_K			= 11,		// transformer, generation 1 (the default on RTX 20/30)
 	SR_PRESET_L			= 12,		// transformer, generation 2 ("DLSS 4.5"), Ultra Performance
 	SR_PRESET_M			= 13		// transformer, generation 2 ("DLSS 4.5"), Performance
+};
+
+enum RrPreset {						// Ray Reconstruction model hint (0 = the library's default)
+	RR_PRESET_DEFAULT	= 0,
+	RR_PRESET_D			= 4,		// transformer
+	RR_PRESET_E			= 5,		// newer transformer
+	RR_PRESET_F			= 6			// "RR 2", the library's default model
 };
 
 // the identity the driver keys features and logs on: a project GUID + "custom engine"
@@ -155,6 +164,27 @@ struct SrEvaluate {
 	bool		reset;
 };
 
+// one Ray Reconstruction evaluate (docs/dlss-ray-reconstruction.md): the NOISY render-size frame and its guides in,
+// the denoised + upscaled display-size frame out. RR replaces every denoiser and the upscaler.
+struct RrEvaluate {
+	Resource *	color;				// noisy HDR lighting, render size: not demodulated, not denoised
+	Resource *	diffuseAlbedo;		// render size
+	Resource *	specularAlbedo;		// render size: the pre-integrated specular reflectance
+	Resource *	normals;			// render size: world-space normal in xyz
+	Resource *	roughness;			// render size: linear roughness in r
+	Resource *	depth;				// depth-only view (hwDepth at creation) or linear depth in r
+	Resource *	motionVectors;		// render size
+	Resource *	specularHitDistance;	// optional (NULL): world distance to the reflection hit
+	Resource *	output;				// display size, storage
+	const float *worldToView;		// 4x4
+	const float *viewToClip;		// 4x4
+	float		jitterX, jitterY;	// pixels, the driver's convention
+	float		mvScaleX, mvScaleY;	// engine velocity -> the driver's pixel motion
+	unsigned	renderW, renderH;
+	float		frameTimeMs;
+	bool		reset;
+};
+
 }	// namespace dudeNgx
 
 /*
@@ -192,16 +222,29 @@ public:
 
 	// Super Resolution: availability (library found + supported), the driver's init result
 	bool			SuperResolutionAvailable( int *initResult ) const;
+	// Ray Reconstruction: availability (the driver's built-in library), the driver's init result
+	bool			RayReconstructionAvailable( int *initResult ) const;
 	// the recommended render size for an output size + quality mode; minW / minH (optional) receive the smallest
 	// render size the mode accepts (any size from there up to the output size works for it)
 	bool			OptimalRenderSize( unsigned outW, unsigned outH, dudeNgx::QualityMode mode, unsigned *renderW, unsigned *renderH,
 						unsigned *minW = NULL, unsigned *minH = NULL ) const;
+	// the same for Ray Reconstruction (its own size table)
+	bool			RayReconstructionRenderSize( unsigned outW, unsigned outH, dudeNgx::QualityMode mode, unsigned *renderW, unsigned *renderH ) const;
 	// create / release a Super Resolution feature (records into cmd)
 	dudeNgx::FeatureHandle *CreateSuperResolution( VkDevice device, VkCommandBuffer cmd, unsigned renderW, unsigned renderH,
 						unsigned outW, unsigned outH, dudeNgx::QualityMode mode, dudeNgx::SrPreset preset, int flags, dudeNgx::Result *result );
 	void			Release( dudeNgx::FeatureHandle *h );
 	// record one Super Resolution evaluate into cmd (outside a render pass; inputs in SHADER_READ_ONLY, output in GENERAL)
 	dudeNgx::Result	EvaluateSuperResolution( VkCommandBuffer cmd, dudeNgx::FeatureHandle *h, const dudeNgx::SrEvaluate &e );
+	// create a Ray Reconstruction feature (records into cmd; released with Release). hwDepth: the depth resource is a
+	// depth-buffer view (true) or linear depth (false); packedRoughness: roughness rides the normals' w (true) or its own
+	// texture's x (false)
+	dudeNgx::FeatureHandle *CreateRayReconstruction( VkDevice device, VkCommandBuffer cmd, unsigned renderW, unsigned renderH,
+						unsigned outW, unsigned outH, dudeNgx::QualityMode mode, dudeNgx::RrPreset preset, int flags, bool hwDepth,
+						bool packedRoughness,
+						dudeNgx::Result *result );
+	// record one Ray Reconstruction evaluate into cmd (outside a render pass; inputs in SHADER_READ_ONLY, output in GENERAL)
+	dudeNgx::Result	EvaluateRayReconstruction( VkCommandBuffer cmd, dudeNgx::FeatureHandle *h, const dudeNgx::RrEvaluate &e );
 
 private:
 	void *			core;
@@ -210,6 +253,11 @@ private:
 	bool			initTried;
 	VkDevice		initDevice;
 	dudeNgx::ParameterMap *evalParams;		// reused by every evaluate (allocated on first use, freed at Shutdown)
+	dudeNgx::ParameterMap *rrEvalParams;	// the same for Ray Reconstruction (its own keys)
+
+	bool			FeatureAvailable( const char *availableKey, const char *initResultKey, int *initResult ) const;
+	bool			RenderSizeFor( const char *callbackKey, unsigned outW, unsigned outH, dudeNgx::QualityMode mode,
+						unsigned *renderW, unsigned *renderH, unsigned *minW, unsigned *minH ) const;
 
 	// driver entry points (resolved by name from the core)
 	dudeNgx::Result	( *pInitProjectId )( const char *projectId, int engineType, const char *engineVersion, const wchar_t *dataPath,

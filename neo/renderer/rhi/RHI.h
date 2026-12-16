@@ -219,6 +219,11 @@ struct TemporalUpscaleArgs {
 	// muzzle flashes, GUI screens get less history = no ghost trails). < 0 disables; also
 	// inert unless Fsr2CaptureOpaque ran this frame (the mask needs the opaque-only copy).
 	float	reactiveScale;
+	// DLSS Ray Reconstruction (docs/dlss-ray-reconstruction.md RR2, TU_DLSS only): this frame's render-size guide MRT
+	// (att0 diffuse albedo, att2 world normal + roughness in w, att3 specular albedo) and the view's matrices (float[16],
+	// the engine's column-major layout, view-to-clip unjittered). 0 = Super Resolution, exactly as before.
+	RenderTargetHandle	rrGuideRT;
+	float	worldToView[16], viewToClip[16];
 };
 
 // H4 RTAO denoise (docs/rtx-rtao.md H4c). Vulkan + RT hardware only; other backends
@@ -645,6 +650,8 @@ public:
 	virtual bool	RunTemporalUpscale( const TemporalUpscaleArgs &args ) { return false; }
 	// DLSS Super Resolution can run on this device (NGX up + the player's model library found); cached per device
 	virtual bool	DlssAvailable() { return false; }
+	// DLSS Ray Reconstruction can run (the driver's built-in library; RR2 also needs DlssAvailable); cached per device
+	virtual bool	RayReconstructionAvailable() { return false; }
 	// the render size DLSS uses for a display size + r_dlssMode value (0 = DLAA = the display size; 5 = Custom = r_renderScale)
 	virtual bool	DlssRenderSize( int displayW, int displayH, int mode, int &w, int &h ) { return false; }
 	// texture LOD bias for the material textures of the draws that follow (r_upscaleMipBias,

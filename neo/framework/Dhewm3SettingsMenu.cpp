@@ -38,6 +38,10 @@ extern bool R_IsVidModeOnDisplay( int mode );	// DUDE: RenderSystem_init.cpp
 
 extern const char *Com_BuiltInGamepadBindings( void );	// DUDE: Common.cpp, Prey's built-in gamepad layout
 
+// DLSS Ray Reconstruction (RhiWorld.cpp, docs/dlss-ray-reconstruction.md): the Antialiasing & Upscaling group's entry
+extern idCVar r_dlssRR;
+extern idCVar r_dlssRRPreset;
+
 namespace {
 
 const char* GetLocalizedString( const char* id, const char* fallback )
@@ -4439,6 +4443,52 @@ static void DrawGroup_Antialiasing()
 					ImGui::TextDisabled( "Renders at %d x %d (native)", dw, dh );
 				} else {
 					ImGui::TextDisabled( "Renders at %d x %d, upscaled to %d x %d", rw, rh, dw, dh );
+				}
+			}
+
+			// DLSS Ray Reconstruction (docs/dlss-ray-reconstruction.md): replaces NRD + DLSS Super Resolution on the Path
+			// Tracing tier. The presets never set it; it greys out (with the reason) wherever it cannot run, and the frame
+			// then falls back to NRD + Super Resolution on its own (the same checks r_dlssRR reports in the console)
+			{
+				const char *rrWhy = NULL;
+				rhi::RHI *rrBackend = rhi::GetRHI();
+				if ( !r_rtReStirDI.GetBool() || !r_rtReStirDIApply.GetBool() ) {
+					rrWhy = "needs the Path Tracing lighting tier";
+				} else if ( aa != 4 || R_TemporalUpscaler() != TU_DLSS ) {
+					rrWhy = "needs DLSS selected and available";
+				} else if ( rrBackend == NULL || !rrBackend->RayReconstructionAvailable() ) {
+					rrWhy = "not available on this GPU / driver (see the console)";
+				}
+				bool rrOn = r_dlssRR.GetBool();
+				ImGui::BeginDisabled( rrWhy != NULL && !rrOn );	// a ticked box stays untickable wherever it cannot run
+				if ( ImGui::Checkbox( "Ray Reconstruction", &rrOn ) ) {
+					r_dlssRR.SetBool( rrOn );
+				}
+				AddTooltip( "NVIDIA's Ray Reconstruction denoises and upscales the path-traced lighting in one pass, "
+					"instead of DUDE's denoiser (NRD) followed by DLSS Super Resolution. Steadier, sharper lighting: less "
+					"noise on moving objects and less lag behind the flashlight. It costs more GPU time: about 6 ms at "
+					"1440p Quality on an RTX 3080 Ti with the default model, replacing about 3 ms. Uses the DLSS Mode "
+					"above for the render size. Path Tracing tier only; built into the NVIDIA driver (620 and newer). "
+					"(r_dlssRR)" );
+				CvarResetButton( r_dlssRR );
+				if ( rrOn ) {
+					int rrModel = idMath::ClampInt( 0, 3, r_dlssRRPreset.GetInteger() );
+					ImGui::SetNextItemWidth( 220.0f );
+					if ( ImGui::Combo( "Ray Reconstruction Model", &rrModel, "Default\0D\0E\0F\0" ) ) {
+						r_dlssRRPreset.SetInteger( rrModel );
+					}
+					AddTooltip( "Which of NVIDIA's Ray Reconstruction models runs. Default lets NVIDIA's library choose. "
+						"The models differ in cost and detail; r_vkGpuTime 2 shows the cost on the dlss.rr line. "
+						"(r_dlssRRPreset)" );
+					CvarResetButton( r_dlssRRPreset );
+				}
+				ImGui::EndDisabled();	// Ray Reconstruction cannot run here
+				if ( rrWhy != NULL && aa == 4 ) {
+					if ( r_dlssRR.GetBool() ) {
+						ImGui::TextColored( ImVec4( 1.0f, 0.6f, 0.3f, 1.0f ), "Ray Reconstruction is on but inactive: %s.", rrWhy );
+					} else {
+						ImGui::TextDisabled( "Ray Reconstruction %s.", rrWhy );
+					}
 				}
 			}
 			ImGui::EndDisabled();	// aa != 4 (DLSS not selected)
