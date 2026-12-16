@@ -4736,6 +4736,8 @@ static void RB_RHI_DrawViewPost( rhi::RHI *r, viewDef_t *viewDef ) {
 		RB_RHI_RtgiDebugOverlay( r, viewDef );
 		// r_rtReStirDIDebug: overlay the raw ReSTIR DI unshadowed irradiance (Stage 1 bring-up)
 		RB_RHI_ReStirDIDebugOverlay( r, viewDef );
+		// r_dlssRRDebug: overlay one DLSS Ray Reconstruction guide image (RR1)
+		RB_RHI_DlssRRDebugOverlay( r, viewDef );
 		// r_rtgiCacheDebug: overlay the RT irradiance cache's cells / values / age / history (docs/rtx-irradiance-cache.md)
 		RB_RHI_RtgiCacheDebugOverlay( r, viewDef );
 		// r_rtLightGridDebug: overlay the RT light grid's cascades / candidate counts / dominant light (docs/rtx-light-grid.md)

@@ -5800,6 +5800,7 @@ void RB_RHI_ResetWorldTargets( void ) {
 	rhiRtaoResolveRT = 0;		rhiRtaoResolveW = rhiRtaoResolveH = 0;
 	rhiRtaoDenoisedThisView = false;	rhiRtaoPrevValid = false;
 	rhiReStirDIApplyThisView = false;	rhiReStirDIAppliedThisView = false;
+	RB_RHI_DlssRRResetTargets();		// DLSS RR guide MRT (docs/dlss-ray-reconstruction.md)
 
 	rhiSsrRT = 0;				rhiSsrW = rhiSsrH = 0;
 	rhiSsrDepthMinRT = 0;		rhiSsrDepthMinW = rhiSsrDepthMinH = rhiSsrDepthMinLevels = 0;
@@ -14540,6 +14541,131 @@ static void RB_RHI_DecalMaskPass( rhi::RHI *r, const viewDef_t *viewDef ) {
 
 /*
 ===================
+DLSS Ray Reconstruction guides (docs/dlss-ray-reconstruction.md RR1)
+
+RR denoises the noisy lit frame with guide images at the render resolution: diffuse albedo, specular albedo, world
+normal + roughness (and depth / motion, which it reads from the existing buffers). RB_RHI_DlssRRGuides builds them
+from this view's G-buffer in one ray-free fullscreen pass (dlss_rr_guides.frag) into a 4-attachment MRT:
+att0 diffuse albedo, att1 linear view depth, att2 world normal + roughness, att3 specular albedo.
+RR1 has no consumer yet except the debug view (r_dlssRRDebug), so the pass runs only while that is on: off, nothing
+is created or drawn and the frame is unchanged. RR2 runs it for the RR evaluate.
+===================
+*/
+idCVar r_dlssRRDebug( "r_dlssRRDebug", "0", CVAR_RENDERER | CVAR_INTEGER,
+	"DLSS Ray Reconstruction guide debug view (Vulkan, Path Tracing tier): 0 off, 1 diffuse albedo, 2 specular albedo, "
+	"3 world normal, 4 roughness, 5 linear depth", 0, 5 );
+
+static rhi::RenderTargetHandle rhiDlssRRGuideRT = 0;
+static int  rhiDlssRRGuideW = 0, rhiDlssRRGuideH = 0;
+static bool rhiDlssRRGuidesThisView = false;		// the guide MRT holds this view's guides (the overlay keys off it)
+
+void RB_RHI_DlssRRResetTargets( void ) {			// the handle died with the context (RB_RHI_ResetWorldTargets)
+	rhiDlssRRGuideRT = 0;	rhiDlssRRGuideW = rhiDlssRRGuideH = 0;	rhiDlssRRGuidesThisView = false;
+}
+
+// outside any open pass, after the decal mask exists (RB_RHI_PrepareViewLighting); the G-buffer + its albedo must be ready
+static void RB_RHI_DlssRRGuides( rhi::RHI *r, const viewDef_t *viewDef ) {
+	rhiDlssRRGuidesThisView = false;
+	if ( r_dlssRRDebug.GetInteger() <= 0 || rhi::GetActiveBackendType() != rhi::BT_VULKAN || !viewDef->isWindowView
+		|| !rhiNormalReadyThisView || !rhiNormalAlbedoThisView || rhiNormalResultRT == 0 ) {
+		return;
+	}
+	const rhi::ImageHandle albedoImg = r->GetRenderTargetImage4( rhiNormalResultRT );
+	const rhi::ImageHandle rawMat    = r->GetRenderTargetImage2( rhiNormalResultRT );
+	const int w = viewDef->viewport.x2 - viewDef->viewport.x1 + 1;
+	const int h = viewDef->viewport.y2 - viewDef->viewport.y1 + 1;
+	const int uploadW = globalImages->currentDepthImage->uploadWidth;
+	const int uploadH = globalImages->currentDepthImage->uploadHeight;
+	if ( albedoImg == 0 || rawMat == 0 || w <= 0 || h <= 0 || uploadW <= 0 || uploadH <= 0 ) {
+		return;
+	}
+	rhi::ShaderHandle prog = r->LoadShader( "dlss_rr_guides" );
+	float invView[16];
+	if ( !prog || !RB_RHI_InvertMatrix( viewDef->worldSpace.modelViewMatrix, invView ) ) {
+		return;
+	}
+	// decals dull the material they cover: the same decal-resolved material the DI apply shades with (a no-op without decals;
+	// RR1 re-runs the resolve rather than depend on which path ran it this view)
+	const rhi::ImageHandle matImg = RB_RHI_DecalResolveMaterial( r, rawMat, w, h );
+	if ( !RB_RHI_EnsureRTWith( r, rhiDlssRRGuideRT, rhiDlssRRGuideW, rhiDlssRRGuideH, w, h, false,
+			[&]() { return r->CreateRenderTargetRtgiShMrt( w, h ); } ) ) {
+		return;
+	}
+	// the world-only depth when the prepass deferred the weapon this view (as the DI gather), else _currentDepth
+	idImage *depthImg = ( rhiWorldDepthThisView && globalImages->worldDepthImage->rhiHandle != 0 )
+		? globalImages->worldDepthImage : globalImages->currentDepthImage;
+
+	rhi::RenderParams gp;
+	memset( &gp, 0, sizeof( gp ) );
+	RB_RHI_IdentityMvp( gp.mvpMatrix );
+	memcpy( gp.modelViewMatrix, invView, sizeof( invView ) );			// view -> world
+	gp.screenCorrection[0] = 1.0f / w;									// gl_FragCoord -> G-buffer uv (dlss_rr_guides.frag)
+	gp.screenCorrection[1] = 1.0f / h;
+	gp.depthTexRecip[0] = (float)w / uploadW;							// G-buffer uv -> depth tc (POT depth image)
+	gp.depthTexRecip[1] = (float)h / uploadH;
+	rhi::FillDepthParms( gp, viewDef->projectionMatrix );
+	const float *projA = viewDef->projectionMatrix;						// view-ray reconstruction, as restir_di_apply
+	gp.occlusionParms[0] = ( projA[0] != 0.0f ) ? 1.0f / projA[0] : 1.0f;
+	gp.occlusionParms[1] = ( ( projA[5] != 0.0f ) ? 1.0f / projA[5] : 1.0f ) * -1.0f;
+	gp.diffuseModifier[0] = 1.0f - r_pbrMetalDiffuse.GetFloat();		// diDemodFactor inputs, as the DI gather / apply
+	gp.diffuseModifier[1] = r_pbrSpecScale.GetFloat();
+
+	r->GpuScopeBegin( "dlss.rr.guides" );
+	r->BeginTargetPass( rhiDlssRRGuideRT, NULL );
+	r->SetViewport( 0, 0, w, h );
+	r->SetScissor( 0, 0, w, h );
+	RB_RHI_BindUnit( 0, depthImg );
+	RB_RHI_BindRTUnit( r, 1, rhiNormalResultRT );
+	RB_RHI_BindRTImage( r, 2, albedoImg );
+	RB_RHI_BindRTImage( r, 3, matImg );
+	RB_RHI_DrawFullscreen( r, prog, gp, 0 );
+	r->EndPass();
+	r->GpuScopeEnd();
+	RB_RHI_ForgetTexBinds();
+	rhiDlssRRGuidesThisView = true;
+}
+
+/*
+===================
+RB_RHI_DlssRRDebugOverlay
+
+r_dlssRRDebug: blit one RR guide over the finished view (dlss_rr_debug.frag), next to the other RT debug overlays.
+It writes the pre-tonemap scene, so the tonemap and auto-exposure still apply: compare surfaces against each other,
+not against absolute white. No-op unless this view built the guides.
+===================
+*/
+void RB_RHI_DlssRRDebugOverlay( rhi::RHI *r, const viewDef_t *viewDef ) {
+	const bool ran = rhiDlssRRGuidesThisView;
+	rhiDlssRRGuidesThisView = false;			// one view only: a later subview never shows the primary view's guides
+	const int mode = r_dlssRRDebug.GetInteger();
+	if ( mode <= 0 || !ran || rhiDlssRRGuideRT == 0 || !viewDef->isWindowView ) {
+		return;
+	}
+	rhi::ImageHandle srcImg;
+	switch ( mode ) {
+		case 1:  srcImg = r->GetRenderTargetImage( rhiDlssRRGuideRT );	break;	// diffuse albedo
+		case 2:  srcImg = r->GetRenderTargetImage4( rhiDlssRRGuideRT );	break;	// specular albedo
+		case 5:  srcImg = r->GetRenderTargetImage2( rhiDlssRRGuideRT );	break;	// linear depth
+		default: srcImg = r->GetRenderTargetImage3( rhiDlssRRGuideRT );	break;	// 3 normal, 4 roughness (.w)
+	}
+	rhi::ShaderHandle prog = r->LoadShader( "dlss_rr_debug" );
+	if ( srcImg == 0 || !prog ) {
+		return;
+	}
+	const int w = viewDef->viewport.x2 - viewDef->viewport.x1 + 1;
+	const int h = viewDef->viewport.y2 - viewDef->viewport.y1 + 1;
+	rhi::RenderParams parms;
+	memset( &parms, 0, sizeof( parms ) );
+	RB_RHI_IdentityMvp( parms.mvpMatrix );
+	parms.localParam0[0] = (float)mode;
+	RB_RHI_SetViewViewportScissor( r, viewDef, w, h );
+	RB_RHI_DrawFullscreen( r, prog, parms, srcImg );
+	RB_RHI_ForgetTexBinds();
+}
+
+
+/*
+===================
 RB_RHI_PrepareViewLighting
 
 Builds this view's lighting inputs before the per-light loop and binds the
@@ -14633,6 +14759,7 @@ static void RB_RHI_PrepareViewLighting( rhi::RHI *r, const viewDef_t *viewDef, b
 		const int dmH = viewDef->viewport.y2 - viewDef->viewport.y1 + 1;
 		RB_RHI_DecalResolveMaterial( r, r->GetRenderTargetImage2( rhiNormalResultRT ), dmW, dmH );
 	}
+	RB_RHI_DlssRRGuides( r, viewDef );		// DLSS RR guide images (RR1: only for r_dlssRRDebug; off = no-op)
 	if ( rhiDecalMaskImage && !vkMode ) {
 		// GL3: raw-bind on unit 14 for the whole light loop (nothing in it touches that unit);
 		// VK carries it per draw as DrawArgs::decalMask
