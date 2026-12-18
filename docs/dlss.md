@@ -17,6 +17,9 @@ first. Opt-in like everything else: with DLSS off the frame is unchanged.
   libraries in the calling executable's folder.
 - The driver itself only ships Ray Reconstruction (`libnvidia-ngx-builtin-dlssd.so`, driver 620), not Super
   Resolution. Its over-the-air update (`NVSDK_NGX_UpdateFeature`) refuses an unregistered project.
+- Ray Reconstruction therefore needs no player file: it is its own switch (Path Tracing tier), independent of the
+  DLSS entry in the antialiasing list, which needs the SR library (docs/dlss-ray-reconstruction.md, "RR without the
+  SR library").
 
 Developer setup: the library lives in `~/dude-ngx/` (outside the repo) and is symlinked into `build/`. Re-create
 the link after `./build.sh -c`, which wipes `build/`:

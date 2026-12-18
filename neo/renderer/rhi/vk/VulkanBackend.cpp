@@ -790,7 +790,7 @@ private:
 	dudeNgx::FeatureHandle *	dlssFeature = NULL;
 	uint32_t					dlssRW = 0, dlssRH = 0, dlssDW = 0, dlssDH = 0;
 	int							dlssQuality = -1, dlssPreset = -1;	// the live feature's quality value + model
-	int							dlssSizeKey[4] = { 0, 0, -1, 0 };	// DlssRenderSize cache: display w, h, r_dlssMode, Custom scale (x1000)
+	int							dlssSizeKey[5] = { 0, 0, -1, 0, -1 };	// DlssRenderSize cache: display w, h, r_dlssMode, Custom scale (x1000), size table (0 SR, 1 RR)
 	int							dlssSizeW = 0, dlssSizeH = 0;
 	VkImage						dlssOut = VK_NULL_HANDLE;		// display-size RGBA16F storage image DLSS writes, copied out like fsr2Out
 	VmaAllocation				dlssOutAlloc = NULL;
@@ -3559,8 +3559,8 @@ void VulkanBackend::BeginFrameIdleRebuild() {
 	if ( fsrSizeChanged ) {
 		Fsr2DestroyContext( true );		// FSR size changed: clean teardown so the mid-frame rebuild + its internal wait-idle are skipped
 	}
-	if ( dlssFeature != NULL && ( fsrSizeChanged || ( cfgChanged && ( !r_dlss.GetBool() || DlssFeatureStale() ) ) ) ) {
-		DlssDestroy( true );			// DLSS: same idle point (size / mode / model keyed; r_dlss off frees its VRAM)
+	if ( dlssFeature != NULL && ( fsrSizeChanged || ( cfgChanged && ( ( !r_dlss.GetBool() && !r_dlssRR.GetBool() ) || DlssFeatureStale() ) ) ) ) {
+		DlssDestroy( true );			// DLSS: same idle point (size / mode / model keyed; r_dlss + r_dlssRR off frees its VRAM)
 	}
 	fsrAppliedW = fsrW;
 	fsrAppliedH = fsrH;
@@ -10594,7 +10594,7 @@ bool VulkanBackend::DlssAvailable() {
 				common->Printf( "DLSS: Super Resolution ready (r_dlssPreset 0 = %s on this GPU)\n",
 					DlssResolvedPreset() == dudeNgx::SR_PRESET_K ? "K for every mode (RTX 20/30)" : "the library's default per mode (RTX 40 and newer)" );
 			} else {
-				common->Printf( "DLSS: Super Resolution unavailable (init result 0x%08x) - place libnvidia-ngx-dlss.so.<version> next to the dude executable; r_dlss falls back to r_fsr\n", (unsigned)initResult );
+				common->Printf( "DLSS: Super Resolution unavailable (init result 0x%08x) - place libnvidia-ngx-dlss.so.<version> next to the dude executable; r_dlss falls back to r_fsr except where Ray Reconstruction runs (r_dlssRR on the Path Tracing tier)\n", (unsigned)initResult );
 			}
 		} else {
 			common->Printf( "DLSS: r_dlss falls back to r_fsr\n" );
@@ -10653,17 +10653,19 @@ dudeNgx::RrPreset VulkanBackend::RrResolvedPreset() const {
 	}
 }
 
-// RR2: Ray Reconstruction rides the DLSS path (r_dlss: its render size, jitter, motion vectors and resolve), so it needs
-// DLSS SR available too for now; RR itself is the driver's built-in library (no player file)
+// Ray Reconstruction is the driver's built-in library (no player file). It rides the DLSS path (r_dlss: render size, jitter,
+// motion vectors, resolve) but not the Super Resolution library: without that library, R_TemporalUpscaler still picks DLSS
+// on the frames RR runs (docs/dlss-ray-reconstruction.md, "RR without the SR library")
 bool VulkanBackend::RayReconstructionAvailable() {
 	if ( rrAvail < 0 ) {
-		if ( device == VK_NULL_HANDLE ) {
+		if ( device == VK_NULL_HANDLE || physical == VK_NULL_HANDLE ) {
 			return false;		// asked before the device exists: answer again later
 		}
+		DlssAvailable();		// starts NGX once (and reports Super Resolution's state)
 		rrAvail = 0;
 		int initResult = 0;
-		if ( !DlssAvailable() ) {
-			common->Printf( "DLSS Ray Reconstruction: unavailable - it runs on the DLSS path, which is unavailable here\n" );
+		if ( !haveSeparateDepthStencilLayouts || !ngx.Init( instance, physical, device ) ) {
+			common->Printf( "DLSS Ray Reconstruction: unavailable (no DLSS runtime on this device, see above)\n" );
 		} else if ( ngx.RayReconstructionAvailable( &initResult ) ) {
 			rrAvail = 1;
 			common->Printf( "DLSS Ray Reconstruction: ready (the driver's built-in library)\n" );
@@ -10680,14 +10682,20 @@ bool VulkanBackend::DlssRenderSize( int displayW, int displayH, int mode, int &w
 	if ( mode <= 0 ) {
 		return true;		// DLAA: the display size
 	}
-	if ( dlssAvail != 1 ) {
+	// Super Resolution's size table; without the SR library, Ray Reconstruction's own (the frames RR runs, R_TemporalUpscaler)
+	const int table = ( dlssAvail == 1 ) ? 0 : ( rrAvail == 1 ) ? 1 : -1;
+	if ( table < 0 ) {
 		return false;
 	}
 	const float scale = idMath::ClampFloat( 0.5f, 1.0f, r_renderScale.GetFloat() );
 	const int scaleKey = ( mode == DLSS_MODE_CUSTOM ) ? (int)( scale * 1000.0f + 0.5f ) : 0;
-	if ( dlssSizeKey[0] != displayW || dlssSizeKey[1] != displayH || dlssSizeKey[2] != mode || dlssSizeKey[3] != scaleKey ) {
+	if ( dlssSizeKey[0] != displayW || dlssSizeKey[1] != displayH || dlssSizeKey[2] != mode || dlssSizeKey[3] != scaleKey
+	     || dlssSizeKey[4] != table ) {
 		unsigned rw = 0, rh = 0, minW = 0, minH = 0;
-		if ( !ngx.OptimalRenderSize( (unsigned)displayW, (unsigned)displayH, DlssQualityForMode( mode ), &rw, &rh, &minW, &minH ) ) {
+		const bool sized = ( table == 0 )
+			? ngx.OptimalRenderSize( (unsigned)displayW, (unsigned)displayH, DlssQualityForMode( mode ), &rw, &rh, &minW, &minH )
+			: ngx.RayReconstructionRenderSize( (unsigned)displayW, (unsigned)displayH, DlssQualityForMode( mode ), &rw, &rh, &minW, &minH );
+		if ( !sized ) {
 			return false;	// no recommendation: asked again next frame
 		}
 		if ( mode == DLSS_MODE_CUSTOM ) {
@@ -10695,7 +10703,7 @@ bool VulkanBackend::DlssRenderSize( int displayW, int displayH, int mode, int &w
 			rw = (unsigned)idMath::ClampInt( (int)minW, displayW, (int)floorf( (float)displayW * scale + 0.5f ) );
 			rh = (unsigned)idMath::ClampInt( (int)minH, displayH, (int)floorf( (float)displayH * scale + 0.5f ) );
 		}
-		dlssSizeKey[0] = displayW;	dlssSizeKey[1] = displayH;	dlssSizeKey[2] = mode;	dlssSizeKey[3] = scaleKey;
+		dlssSizeKey[0] = displayW;	dlssSizeKey[1] = displayH;	dlssSizeKey[2] = mode;	dlssSizeKey[3] = scaleKey;	dlssSizeKey[4] = table;
 		dlssSizeW = (int)rw;		dlssSizeH = (int)rh;
 	}
 	w = dlssSizeW;
@@ -10721,8 +10729,8 @@ bool VulkanBackend::DlssEnsureFeature( VkCommandBuffer cb, uint32_t rw, uint32_t
 		// RR2 (docs/dlss-ray-reconstruction.md): depth-buffer depth like SR, roughness packed in the guide normals' w
 		dlssFeature = ngx.CreateRayReconstruction( device, cb, rw, rh, dw, dh, quality, rrPreset, flags, true, true, &r );
 		if ( dlssFeature == NULL ) {
-			// no retry every frame: r_dlssRR falls back to Super Resolution from the next frame
-			common->Warning( "DLSS: creating Ray Reconstruction %ux%u -> %ux%u failed (0x%08x) - r_dlssRR falls back to Super Resolution", rw, rh, dw, dh, (unsigned)r );
+			// no retry every frame: r_dlssRR falls back to Super Resolution (or, without its library, r_fsr) from the next frame
+			common->Warning( "DLSS: creating Ray Reconstruction %ux%u -> %ux%u failed (0x%08x) - r_dlssRR falls back to Super Resolution or r_fsr", rw, rh, dw, dh, (unsigned)r );
 			rrAvail = 0;
 			return false;
 		}
@@ -11177,7 +11185,7 @@ void VulkanBackend::DlssRRSelfTest() {
 }
 
 bool VulkanBackend::RunDlss( const TemporalUpscaleArgs &args ) {
-	if ( device == VK_NULL_HANDLE || !frameOpen || skipFrame || dlssAvail != 1 ) {
+	if ( device == VK_NULL_HANDLE || !frameOpen || skipFrame || ( dlssAvail != 1 && rrAvail != 1 ) ) {
 		return false;
 	}
 	fsr2Inputs_t in;
@@ -11206,6 +11214,15 @@ bool VulkanBackend::RunDlss( const TemporalUpscaleArgs &args ) {
 		guides = NULL;
 	}
 	const bool rr = guides != NULL;
+	if ( !rr && dlssAvail != 1 ) {
+		// Ray Reconstruction alone (no SR library) but this view built no guides: R_TemporalUpscaler picks DLSS only on
+		// RR frames, so this is a transient (a cvar flipped mid-frame); the frame goes un-upscaled, the next one re-selects
+		static int warned = 0;
+		if ( !warned++ ) {
+			common->DPrintf( "DLSS: a frame without Ray Reconstruction guides and no Super Resolution library - not upscaled\n" );
+		}
+		return false;
+	}
 	if ( !DlssEnsureFeature( cb, w, h, in.dw, in.dh, rr ) ) {
 		return false;
 	}

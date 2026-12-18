@@ -241,8 +241,9 @@ bool NgxRuntime::OptimalRenderSize( unsigned outW, unsigned outH, QualityMode mo
 	return RenderSizeFor( KEY_OPTIMAL_CALLBACK, outW, outH, mode, renderW, renderH, minW, minH );
 }
 
-bool NgxRuntime::RayReconstructionRenderSize( unsigned outW, unsigned outH, QualityMode mode, unsigned *renderW, unsigned *renderH ) const {
-	return RenderSizeFor( KEY_RR_OPTIMAL_CALLBACK, outW, outH, mode, renderW, renderH, NULL, NULL );
+bool NgxRuntime::RayReconstructionRenderSize( unsigned outW, unsigned outH, QualityMode mode, unsigned *renderW, unsigned *renderH,
+		unsigned *minW, unsigned *minH ) const {
+	return RenderSizeFor( KEY_RR_OPTIMAL_CALLBACK, outW, outH, mode, renderW, renderH, minW, minH );
 }
 
 bool NgxRuntime::RenderSizeFor( const char *callbackKey, unsigned outW, unsigned outH, QualityMode mode, unsigned *renderW,

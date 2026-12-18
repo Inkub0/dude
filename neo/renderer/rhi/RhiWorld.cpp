@@ -10565,7 +10565,7 @@ static bool RB_RHI_DlssRRWanted( rhi::RHI *r, const viewDef_t *viewDef ) {
 			"active - Ray Reconstruction denoises + upscales the Path Tracing tier at the DLSS resolve",
 			"inactive - Vulkan only",
 			"inactive - needs the Path Tracing tier's direct lighting (r_rtReStirDI 1, r_rtReStirDIApply 1, r_rtReStirDIDebug 0)",
-			"inactive - needs the DLSS path (r_dlss 1 with the DLSS Super Resolution library next to the executable)",
+			"inactive - the DLSS path is not running this frame",
 			"inactive - Ray Reconstruction is unavailable here (see the line above)"
 		};
 		common->Printf( "r_dlssRR: %s\n", msg[why] );

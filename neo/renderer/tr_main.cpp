@@ -4076,9 +4076,28 @@ R_TemporalUpscaler
 The temporal upscaler that resolves the primary view (docs/dlss.md): DLSS when r_dlss is on and the
 Vulkan backend can run it, else FSR2 when r_fsr is on. The availability answer is cached per device,
 so a missing NVIDIA library falls back to FSR2 (or nothing) without a per-frame cost.
+
+Ray Reconstruction (r_dlssRR, the driver's built-in library) is its own switch: on a frame it resolves
+(R_DlssRRFrame) the DLSS path runs whatever r_dlss / r_fsr say and whether or not the Super Resolution
+library (the player's file) is present (docs/dlss-ray-reconstruction.md, "RR without the SR library").
+r_dlssRR off = exactly the old selection.
 ===============
 */
+bool R_DlssRRFrame( void ) {
+	if ( !r_dlssRR.GetBool() || rhi::GetActiveBackendType() != rhi::BT_VULKAN ) {
+		return false;
+	}
+	if ( !r_rtReStirDI.GetBool() || !r_rtReStirDIApply.GetBool() || r_rtReStirDIDebug.GetBool() ) {
+		return false;	// the Path Tracing tier's DI lights the scene (RB_RHI_DlssRRWanted's tier check)
+	}
+	rhi::RHI *r = rhi::GetRHI();
+	return r != NULL && r->SupportsRayQuery() && r->RayReconstructionAvailable();
+}
+
 temporalUpscaler_t R_TemporalUpscaler( void ) {
+	if ( R_DlssRRFrame() ) {
+		return TU_DLSS;
+	}
 	if ( r_dlss.GetBool() && rhi::GetActiveBackendType() == rhi::BT_VULKAN ) {
 		rhi::RHI *r = rhi::GetRHI();
 		if ( r != NULL && r->DlssAvailable() ) {

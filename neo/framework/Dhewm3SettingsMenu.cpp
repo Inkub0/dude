@@ -4237,6 +4237,8 @@ static void DrawGroup_Antialiasing()
 		if ( ImGui::BeginCombo( "Post Antialiasing", aaNames[aa] ) ) {
 			// DLSS availability is asked only while the list is open (or DLSS is already chosen): the
 			// first ask starts NVIDIA's runtime, and on other GPUs answers no at once
+			// DLSS here is Super Resolution: greyed without NVIDIA's library. Ray Reconstruction (the driver's built-in
+			// library) has its own switch below and needs no entry here
 			rhi::RHI *rhiBackend = isVulkan ? rhi::GetRHI() : NULL;
 			const bool dlssOk = rhiBackend != NULL && rhiBackend->DlssAvailable();
 			const int count = isVulkan ? 5 : 3;
@@ -4251,7 +4253,8 @@ static void DrawGroup_Antialiasing()
 					AddTooltip( "DLSS needs an NVIDIA RTX GPU on Vulkan, the NVIDIA driver's NGX runtime "
 						"(libnvidia-ngx.so.1), and NVIDIA's DLSS library (libnvidia-ngx-dlss.so.<version>, from "
 						"NVIDIA's DLSS SDK) placed next to the dude executable. DUDE does not ship it. The console "
-						"says which part is missing. (docs/dlss.md)" );
+						"says which part is missing. Ray Reconstruction (Path Tracing tier) is built into the NVIDIA "
+						"driver and has its own switch below. (docs/dlss.md)" );
 				}
 				if ( aa == i ) {
 					ImGui::SetItemDefaultFocus();
@@ -4270,6 +4273,20 @@ static void DrawGroup_Antialiasing()
 			"3080 Ti). Only one runs at a time. Both auto-enable motion vectors + sub-pixel jitter and "
 			"keep your SMAA/FXAA choice as the fallback where they can't run. HUD and menus are never "
 			"affected. (docs/fsr-temporal-pipeline.md, docs/dlss.md)" );
+		// what actually resolves the 3D view this frame (the fallbacks and Ray Reconstruction can differ from the list)
+		if ( isVulkan ) {
+			const temporalUpscaler_t tu = R_TemporalUpscaler();
+			static const char *postNames[3] = { "no antialiasing", "FXAA", "SMAA" };
+			const char *running = ( tu == TU_DLSS ) ? ( R_DlssRRFrame() ? "DLSS Ray Reconstruction" : "DLSS Super Resolution" )
+				: ( tu == TU_FSR2 ) ? "FSR2" : postNames[ idMath::ClampInt( 0, 2, r_rhiAA.GetInteger() ) ];
+			int rw = 0, rh = 0;
+			R_FsrWorldSize( rw, rh );
+			if ( tu == TU_NONE || ( rw == glConfig.vidWidth && rh == glConfig.vidHeight ) ) {
+				ImGui::TextDisabled( "Now running: %s, at %d x %d", running, glConfig.vidWidth, glConfig.vidHeight );
+			} else {
+				ImGui::TextDisabled( "Now running: %s, %d x %d upscaled to %d x %d", running, rw, rh, glConfig.vidWidth, glConfig.vidHeight );
+			}
+		}
 
 		// Strength drives FXAA's subpixel term (the part that actually chases shimmer): 0 =
 		// edge-only FXAA (sharpest), higher = more subpixel smoothing at some texture softening.
@@ -4384,18 +4401,17 @@ static void DrawGroup_Antialiasing()
 		// DLSS sub-options (docs/dlss.md) — only meaningful while DLSS is the selection above.
 		if ( isVulkan ) {
 			ImGui::SeparatorText( "DLSS" );
-			ImGui::BeginDisabled( aa != 4 );
-			// the renderer asks every frame while r_dlss is on, so this costs nothing here
-			if ( aa == 4 ) {
-				rhi::RHI *rhiBackend = rhi::GetRHI();
-				if ( rhiBackend == NULL || !rhiBackend->DlssAvailable() ) {
-					// an older config can carry r_fsr 1 next to r_dlss 1 (set from the console): the renderer then
-					// falls back to FSR2, so say what actually runs
-					ImGui::TextColored( ImVec4( 1.0f, 0.6f, 0.3f, 1.0f ), r_fsr.GetBool()
-						? "DLSS is not available on this system - FSR2 runs instead (see the console)."
-						: "DLSS is not available on this system - no temporal AA runs (see the console). Pick FSR2 instead." );
-				}
+			// DLSS Super Resolution: everything here needs NVIDIA's library (asked only while DLSS is the selection, so the
+			// menu never starts NVIDIA's runtime just by opening)
+			rhi::RHI *srBackend = ( aa == 4 ) ? rhi::GetRHI() : NULL;
+			const bool srOk = srBackend != NULL && srBackend->DlssAvailable();
+			if ( aa == 4 && !srOk ) {
+				// an older config (or the console) can leave r_dlss 1 without the library: say what actually runs
+				ImGui::TextColored( ImVec4( 1.0f, 0.6f, 0.3f, 1.0f ), r_fsr.GetBool()
+					? "DLSS is not available on this system - FSR2 runs instead (see the console)."
+					: "DLSS is not available on this system - pick another option above (see the console)." );
 			}
+			ImGui::BeginDisabled( aa != 4 || !srOk );
 			int mode = idMath::ClampInt( 0, 5, r_dlssMode.GetInteger() );
 			ImGui::SetNextItemWidth( 220.0f );
 			if ( ImGui::Combo( "DLSS Mode", &mode, "DLAA (native)\0Quality (67%)\0Balanced (58%)\0Performance (50%)\0"
@@ -4434,44 +4450,60 @@ static void DrawGroup_Antialiasing()
 				"(r_dlssPreset)" );
 			CvarResetButton( r_dlssPreset );
 
-			// what the scene actually renders at this frame, while DLSS is resolving it
-			if ( aa == 4 && R_TemporalUpscaler() == TU_DLSS ) {
-				int rw = 0, rh = 0;
-				R_FsrWorldSize( rw, rh );
-				const int dw = glConfig.vidWidth, dh = glConfig.vidHeight;
-				if ( rw == dw && rh == dh ) {
-					ImGui::TextDisabled( "Renders at %d x %d (native)", dw, dh );
-				} else {
-					ImGui::TextDisabled( "Renders at %d x %d, upscaled to %d x %d", rw, rh, dw, dh );
-				}
-			}
+			ImGui::EndDisabled();	// DLSS Super Resolution not selected / unavailable
 
-			// DLSS Ray Reconstruction (docs/dlss-ray-reconstruction.md): replaces NRD + DLSS Super Resolution on the Path
-			// Tracing tier. The presets never set it; it greys out (with the reason) wherever it cannot run, and the frame
-			// then falls back to NRD + Super Resolution on its own (the same checks r_dlssRR reports in the console)
+			// DLSS Ray Reconstruction (docs/dlss-ray-reconstruction.md): its own switch, independent of the list above. On
+			// the Path Tracing tier it replaces NRD and whichever upscaler is selected; the driver ships it, so it needs no
+			// player file. It greys out (with the reason) wherever it cannot run, and the frame then uses the selection
+			// above (the same checks r_dlssRR reports in the console). The presets never set it
+			ImGui::SeparatorText( "Ray Reconstruction (Path Tracing)" );
 			{
 				const char *rrWhy = NULL;
 				rhi::RHI *rrBackend = rhi::GetRHI();
 				if ( !r_rtReStirDI.GetBool() || !r_rtReStirDIApply.GetBool() ) {
 					rrWhy = "needs the Path Tracing lighting tier";
-				} else if ( aa != 4 || R_TemporalUpscaler() != TU_DLSS ) {
-					rrWhy = "needs DLSS selected and available";
 				} else if ( rrBackend == NULL || !rrBackend->RayReconstructionAvailable() ) {
 					rrWhy = "not available on this GPU / driver (see the console)";
 				}
 				bool rrOn = r_dlssRR.GetBool();
-				ImGui::BeginDisabled( rrWhy != NULL && !rrOn );	// a ticked box stays untickable wherever it cannot run
+				ImGui::BeginDisabled( rrWhy != NULL );	// greyed (ticked or not, with its mode / model) wherever it cannot run: it is inert there
 				if ( ImGui::Checkbox( "Ray Reconstruction", &rrOn ) ) {
 					r_dlssRR.SetBool( rrOn );
 				}
 				AddTooltip( "NVIDIA's Ray Reconstruction denoises and upscales the path-traced lighting in one pass, "
-					"instead of DUDE's denoiser (NRD) followed by DLSS Super Resolution. Steadier, sharper lighting: less "
-					"noise on moving objects and less lag behind the flashlight. It costs more GPU time: about 6 ms at "
-					"1440p Quality on an RTX 3080 Ti with the default model, replacing about 3 ms. Uses the DLSS Mode "
-					"above for the render size. Path Tracing tier only; built into the NVIDIA driver (620 and newer). "
-					"(r_dlssRR)" );
+					"instead of DUDE's denoiser (NRD) followed by the upscaler selected above. Steadier, sharper lighting: "
+					"less noise on moving objects and less lag behind the flashlight. It costs more GPU time: about 6 ms "
+					"at 1440p Quality on an RTX 3080 Ti with the default model, replacing about 3 ms. Path Tracing tier "
+					"only; built into the NVIDIA driver (620 and newer), no extra file needed. Other tiers keep the "
+					"selection above. (r_dlssRR)" );
 				CvarResetButton( r_dlssRR );
 				if ( rrOn ) {
+					// the render size: DLSS's own Mode while DLSS Super Resolution is the selection, else this one (the same cvar)
+					if ( aa == 4 && srOk ) {
+						ImGui::TextDisabled( "Render size: the DLSS Mode above" );
+					} else {
+						int rrMode = idMath::ClampInt( 0, 5, r_dlssMode.GetInteger() );
+						ImGui::SetNextItemWidth( 220.0f );
+						if ( ImGui::Combo( "Ray Reconstruction Mode", &rrMode, "DLAA (native)\0Quality\0Balanced\0Performance\0"
+								"Ultra Performance\0Custom (Render Scale)\0" ) ) {
+							r_dlssMode.SetInteger( rrMode );
+						}
+						AddTooltip( "How much of the display resolution the 3D scene is rendered at before Ray Reconstruction "
+							"upscales it. DLAA renders every pixel; the others render at the size NVIDIA's library recommends "
+							"for the mode; Custom uses the Render Scale (shared with FSR2 and DLSS). Shared with DLSS Mode. "
+							"(r_dlssMode)" );
+						CvarResetButton( r_dlssMode );
+						if ( rrMode == 5 ) {
+							float rrScale = r_renderScale.GetFloat();
+							ImGui::SetNextItemWidth( 220.0f );
+							if ( ImGui::SliderFloat( "Render Scale##rr", &rrScale, 0.5f, 1.0f, "%.2f" ) ) {
+								r_renderScale.SetFloat( rrScale );
+							}
+							AddTooltip( "The render scale for Custom, 0.50 - 1.00 of the display size per axis. Shared with "
+								"FSR2 and DLSS. (r_renderScale)" );
+							CvarResetButton( r_renderScale );
+						}
+					}
 					int rrModel = idMath::ClampInt( 0, 3, r_dlssRRPreset.GetInteger() );
 					ImGui::SetNextItemWidth( 220.0f );
 					if ( ImGui::Combo( "Ray Reconstruction Model", &rrModel, "Default\0D\0E\0F\0" ) ) {
@@ -4483,7 +4515,7 @@ static void DrawGroup_Antialiasing()
 					CvarResetButton( r_dlssRRPreset );
 				}
 				ImGui::EndDisabled();	// Ray Reconstruction cannot run here
-				if ( rrWhy != NULL && aa == 4 ) {
+				if ( rrWhy != NULL ) {
 					if ( r_dlssRR.GetBool() ) {
 						ImGui::TextColored( ImVec4( 1.0f, 0.6f, 0.3f, 1.0f ), "Ray Reconstruction is on but inactive: %s.", rrWhy );
 					} else {
@@ -4491,7 +4523,6 @@ static void DrawGroup_Antialiasing()
 					}
 				}
 			}
-			ImGui::EndDisabled();	// aa != 4 (DLSS not selected)
 
 			// Texture mip bias, shared by both upscalers (docs/upscale-mip-bias.md)
 			ImGui::SeparatorText( "Upscaler Texture Detail" );
