@@ -1454,6 +1454,31 @@ bool idGameLocal::InitFromSaveGame( const char *mapName, idRenderWorld *renderWo
 		return false;
 	}
 
+	// DUDE: heal savegames written without the map's own script (#44). An engine-side mod-compat
+	// dedup skipped maps/<map>.script on the second load of a map in a session, so the save
+	// recorded no map script (and a checksum to match) and every later load died at the first
+	// map-script call. Compile it now, before the entities come back: their gui/trigger calls
+	// look functions up by name, and the script's $entity references resolve at run time.
+	// Its globals start at their defaults and its main() is not re-run (that would redo the
+	// map's start-up mid-level). A save that already lists the script is left alone.
+	{
+		idStr mapScript = mapName;
+		mapScript.SetFileExtension( ".script" );
+		bool listed = false;
+		mapScript.BackSlashesToSlashes();
+		for ( i = 0; i < program.NumFilenames() && !listed; i++ ) {
+			// suffix match: a script off the base path is listed under its full OS path
+			idStr listedName = program.GetFilename( i );
+			listedName.BackSlashesToSlashes();
+			int skip = listedName.Length() - mapScript.Length();
+			listed = ( skip >= 0 && idStr::Icmp( listedName.c_str() + skip, mapScript.c_str() ) == 0 );
+		}
+		if ( !listed && fileSystem->ReadFile( mapScript, NULL, NULL ) > 0 ) {
+			Warning( "savegame has no '%s' (saved by a DUDE build that skipped it); compiling it now", mapScript.c_str() );
+			program.CompileFile( mapScript );
+		}
+	}
+
 	// load the map needed for this savegame
 	LoadMap( mapName, 0 );
 

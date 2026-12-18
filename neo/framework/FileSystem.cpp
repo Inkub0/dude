@@ -261,6 +261,22 @@ public:
 
 static idInitExclusions	initExclusions;
 
+/*
+================
+FS_IsMapScriptPath
+
+DUDE: a map's own script (maps/.../<map>.script). The mod-compat script-compile dedup below must
+never touch it: idWorldspawn::Spawn compiles it after idProgram::Restart has rolled the program
+back to the startup scripts, so every load of the map needs it again. Deduping it skipped the
+script on the second load of a map in a session (reload, restart, revisit), and the savegame
+written after that carried no map script, so every later load failed at the first map-script
+call (#44, Lost Mission le_underground: "Can't find function 'ambush_lift_start'").
+================
+*/
+static bool FS_IsMapScriptPath( const char *relativePath ) {
+	return idStr::Icmpn( relativePath, "maps/", 5 ) == 0 || idStr::Icmpn( relativePath, "maps\\", 5 ) == 0;
+}
+
 #define MAX_ZIPPED_FILE_NAME	2048
 #define FILE_HASH_SIZE			1024
 
@@ -1152,7 +1168,7 @@ int idFileSystemLocal::ReadFile( const char *relativePath, void **buffer, ID_TIM
 	// OpenFileReadFlags on successful opens (covers both #include and ReadFile
 	// paths). Reset when doom_main.script is opened — SCRIPT_DEFAULT is always
 	// the first script per program-compile cycle.
-	if ( buffer == NULL && ModCompat::IsForeignMod() ) {
+	if ( buffer == NULL && ModCompat::IsForeignMod() && !FS_IsMapScriptPath( relativePath ) ) {
 		int rpLen = idStr::Length( relativePath );
 		if ( rpLen > 7 && idStr::Icmp( relativePath + rpLen - 7, ".script" ) == 0 ) {
 			const char *slash = strrchr( relativePath, '/' );
@@ -3433,7 +3449,7 @@ idFile *idFileSystemLocal::OpenFileReadFlags( const char *relativePath, int sear
 	// See the matching hook near the top of ReadFile() for the actual dedup.
 	// doom_main.script (SCRIPT_DEFAULT) is always the first script per
 	// program-compile cycle → treat it as the set-reset signal.
-	if ( result != NULL && relativePath && ModCompat::IsForeignMod() ) {
+	if ( result != NULL && relativePath && ModCompat::IsForeignMod() && !FS_IsMapScriptPath( relativePath ) ) {
 		int rpLen = idStr::Length( relativePath );
 		if ( rpLen > 7 && idStr::Icmp( relativePath + rpLen - 7, ".script" ) == 0 ) {
 			const char *slash = strrchr( relativePath, '/' );
