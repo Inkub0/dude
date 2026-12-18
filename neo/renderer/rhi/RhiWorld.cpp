@@ -14012,7 +14012,38 @@ rhi::ImageHandle RB_RHI_Bloom( rhi::RHI *r, rhi::ImageHandle sceneImg, const flo
 	}
 
 	RB_RHI_ForgetTexBinds();
-	return r->GetRenderTargetImage( rhiBloomU[0] );				// half-res glow (resolve bilinear-upsamples + adds)
+	return r->GetRenderTargetImage( rhiBloomU[0] );				// half-res glow (RB_RHI_BloomComposite adds it)
+}
+
+/*
+===================
+RB_RHI_BloomComposite
+
+Adds the bloom glow into the live linear scene target at the end of the 3D view it was measured
+from, BEFORE the 2D draws (HUD, the game's screen fades, letterbox bars, menus, console) land on
+the scene buffer. The resolve used to add it at swap, on top of them: a fade to black, or a black
+letterbox bar, still showed the glow of every bright light behind it. Same sum for the scene's own
+pixels (the resolve added it to the linear scene before exposure/tonemap, as this does); only what
+the 2D draws cover changes. ONE/ONE blending, alpha 0 (scene alpha untouched).
+===================
+*/
+void RB_RHI_BloomComposite( rhi::RHI *r, rhi::ImageHandle bloomImg, int x, int y, int w, int h ) {
+	const float strength = r_hdrBloom.GetFloat();
+	if ( bloomImg == 0 || strength <= 0.0f || w <= 0 || h <= 0 ) {
+		return;
+	}
+	rhi::ShaderHandle prog = r->LoadShader( "bloomadd" );
+	if ( !prog ) {
+		return;
+	}
+	rhi::RenderParams p;
+	memset( &p, 0, sizeof( p ) );
+	RB_RHI_IdentityMvp( p.mvpMatrix );
+	p.localParam0[0] = strength;
+	r->SetViewport( x, y, w, h );
+	r->SetScissor( x, y, w, h );
+	RB_RHI_DrawFullscreen( r, prog, p, bloomImg, GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE );
+	RB_RHI_ForgetTexBinds();
 }
 
 /*

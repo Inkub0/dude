@@ -984,7 +984,6 @@ static bool						rbHdrAaFloat = false;			// rhiHdrAaRT is RGBA16F vs RGBA8 — m
 static rhi::RenderTargetHandle	rhiVhsRT = 0;
 static int						rhiVhsW = 0, rhiVhsH = 0;
 static rhi::ImageHandle			rbEyeExposureImg = 0;			// B1 eye-adapt: 1x1 adapted exposure, measured at end of the primary 3D view, sampled by the resolve
-static rhi::ImageHandle			rbBloomImg = 0;					// Phase C bloom: half-res glow, produced at end of the primary 3D view, added by the resolve
 static bool						rbHdrActiveThisFrame = false;	// scene post-target bound *right now* (view pass)
 static bool						rbFsrRanThisFrame = false;		// FSR2 resolved this frame's scene (R1/C2): RCAS replaces FXAA/SMAA at the resolve
 static bool						rbHdrFrameActive = false;		// this whole frame is a true float-HDR frame
@@ -1234,7 +1233,6 @@ static void RB_RHI_HdrBeginFrame( rhi::RHI *r, const emptyCommand_t *cmds ) {
 	rbHdrCropFrame = ( worldScene == WORLD_SCENE_CROP );
 	rbHdrActiveThisFrame = true;
 	rbEyeExposureImg = 0;		// B1: recomputed at the end of the primary 3D view (0 = use static exposure)
-	rbBloomImg = 0;				// Phase C: recomputed at the end of the primary 3D view (0 = no bloom)
 	// only a true float-HDR frame forces _currentRender to RGBA16F; the off-HDR post
 	// target is RGBA8, so captures (glass refraction) keep the default 8-bit format
 	rbHdrFrameActive = wantHdr;	// stays true past HdrResolve so _currentRender keeps one format all frame
@@ -1578,7 +1576,8 @@ static void RB_RHI_HdrResolve( rhi::RHI *r ) {
 	parms.color[0] = ( h > 0 ) ? (float)w / (float)h : 1.777f;	// aspect for square debug boxes (u_color.x)
 	parms.color[1] = r_hdrAdaptGrain.GetFloat();				// low-light grain boost at full brighten (u_color.y)
 	parms.color[2] = r_hdrAdaptDesat.GetFloat();				// low-light desaturation at full brighten (u_color.z)
-	parms.color[3] = ( rbBloomImg != 0 ) ? r_hdrBloom.GetFloat() : 0.0f;	// bloom strength (u_color.w); 0 = no bloom this frame
+	// u_color.w: free. Bloom is no longer added here: RB_RHI_BloomComposite adds it into the scene
+	// at the end of the 3D view, before the HUD / fades / letterbox bars cover it.
 	parms.windowCoord[2] = r_hdrDudeKnee.GetFloat();	// DUDE tonemap knee (chroma runs pre-HUD, this slot is free)
 	parms.windowCoord[3] = r_hdrDudeDesat.GetFloat();	// DUDE tonemap highlight desaturation
 	// gamma / brightness: folded into the resolve on Vulkan (the backend has no separate
@@ -1653,9 +1652,6 @@ static void RB_RHI_HdrResolve( rhi::RHI *r ) {
 	// unit 1 = the 1x1 adapted exposure (Phase B1); a valid dummy (the scene) when adaptation is
 	// off, since the shader only samples it when the eye-adapt flag is set (windowCoord.x).
 	da.textures[1] = ( eyeExposureImg != 0 ) ? eyeExposureImg : da.textures[0];
-	// unit 2 = the half-res bloom glow (Phase C); dummy (scene) when off — the shader only samples
-	// it when the bloom strength (color.w) is > 0.
-	da.textures[2] = ( rbBloomImg != 0 ) ? rbBloomImg : da.textures[0];
 	r->Draw( da );
 
 	backEnd.pc.c_drawElements++;
@@ -4447,7 +4443,10 @@ static void RB_RHI_HdrMeterCropView( rhi::RHI *r, const viewDef_t *viewDef ) {
 	const float uvRect[4] = { (float)x / tw, (float)row / th, (float)w / tw, (float)h / th };
 	const rhi::ImageHandle sceneImg = r->GetRenderTargetImage( rt );
 	rbEyeExposureImg = RB_RHI_EyeAdaptExposure( r, sceneImg, uvRect );
-	rbBloomImg = RB_RHI_Bloom( r, sceneImg, uvRect );
+	// the glow goes into the crop itself, before the game copies the crop out and stretches it in 2D
+	// (so it is stretched with it) and before any fade / HUD draws over the screen
+	const rhi::ImageHandle bloomImg = RB_RHI_Bloom( r, sceneImg, uvRect );
+	RB_RHI_BloomComposite( r, bloomImg, x, y, w, h );
 }
 
 // the view's pass: a 3D view clears depth/stencil and draws the world (shadow maps, light loop, interactions),
@@ -4807,6 +4806,7 @@ static void RB_RHI_DrawViewPost( rhi::RHI *r, viewDef_t *viewDef ) {
 		// the blur at display resolution) and BEFORE the eye-adapt / bloom measurement, so bloom sees the
 		// streaked highlights as a lens would. Linear HDR, before the HUD composite. No-op without a prepare.
 		RB_RHI_MotionBlur( r, viewDef, rbHdrCompositeActive ? &compositeRect : NULL );
+		rhi::ImageHandle bloomImg = 0;
 		// HDR eye adaptation (Phase B1): measure the SCENE luminance HERE — end of the primary
 		// 3D view, before the HUD / console / menus are composited into the HDR buffer — so the
 		// adapted exposure tracks the world, not the UI. The resolve samples rbEyeExposureImg.
@@ -4814,8 +4814,8 @@ static void RB_RHI_DrawViewPost( rhi::RHI *r, viewDef_t *viewDef ) {
 			const rhi::ImageHandle sceneImg = r->GetRenderTargetImage( rbHdrCompositeActive ? rhiHdrCompositeRT : rhiHdrRT );
 			rbEyeExposureImg = RB_RHI_EyeAdaptExposure( r, sceneImg );
 			// HDR bloom (Phase C): same scene-only point — threshold + blur the bright scene into a
-			// half-res glow the resolve adds before the tonemap.
-			rbBloomImg = RB_RHI_Bloom( r, sceneImg );
+			// half-res glow, added into the scene below (after chroma), before the HUD.
+			bloomImg = RB_RHI_Bloom( r, sceneImg );
 		}
 		// DUDE chromatic aberration, scene-only, BEFORE the HUD / console / FPS counter
 		// composite into the scene buffer — so the RGB split fringes the world, not the UI.
@@ -4825,6 +4825,18 @@ static void RB_RHI_DrawViewPost( rhi::RHI *r, viewDef_t *viewDef ) {
 		// eye-adapt/bloom measurement (clean scene luminance). No-op at strength 0.
 		if ( rbHdrActiveThisFrame ) {
 			RB_RHI_ChromaticAberration( r, viewDef, rbHdrCompositeActive ? &compositeRect : NULL );	// rect: see above
+		}
+		// HDR bloom composite: add the glow into the whole scene buffer it was measured from (the
+		// resolve's source), HERE rather than in the resolve, so everything 2D drawn over the scene
+		// from now on (the game's screen fades, letterbox bars, the HUD, menus) covers it. After
+		// chroma, whose input stays the bloom-free scene as before. Then back to the view's rect.
+		if ( bloomImg != 0 ) {
+			const int bw = rbHdrCompositeActive ? rhiHdrCompW : rhiHdrW;
+			const int bh = rbHdrCompositeActive ? rhiHdrCompH : rhiHdrH;
+			RB_RHI_BloomComposite( r, bloomImg, 0, 0, bw, bh );
+			const idScreenRect &vr = rbHdrCompositeActive ? compositeRect : viewDef->viewport;
+			r->SetViewport( tr.viewportOffset[0] + vr.x1, tr.viewportOffset[1] + vr.y1, vr.x2 - vr.x1 + 1, vr.y2 - vr.y1 + 1 );
+			r->SetScissor( tr.viewportOffset[0] + vr.x1, tr.viewportOffset[1] + vr.y1, vr.x2 - vr.x1 + 1, vr.y2 - vr.y1 + 1 );
 		}
 		// r_mvDebug: overlay the per-object velocity buffer (R1/A2; VK-only, no-op otherwise)
 		RB_RHI_MotionVectorDebugOverlay( r, viewDef );

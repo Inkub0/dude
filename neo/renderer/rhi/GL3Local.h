@@ -271,10 +271,14 @@ rhi::ImageHandle RB_RHI_EyeAdaptHeld( rhi::RHI *r );
 // Effects that model the PLAYER's eye - eye adaptation - stand down for it and resume by
 // themselves afterwards; no cvar is touched, so there is nothing to restore.
 bool RB_RHI_CinematicView( void );
-// HDR bloom (Phase C): threshold + blur the bright HDR scene, return the half-res glow for the
-// resolve to add before the tonemap (0 = bloom off).
+// HDR bloom (Phase C): threshold + blur the bright HDR scene, return the half-res glow
+// (0 = bloom off) for RB_RHI_BloomComposite to add into the scene before the HUD.
 // uvRect as RB_RHI_EyeAdaptExposure's.
 rhi::ImageHandle RB_RHI_Bloom( rhi::RHI *r, rhi::ImageHandle sceneImg, const float *uvRect = NULL );
+// Add the glow RB_RHI_Bloom returned into the live scene target over the GL-convention rect
+// x, y, w, h (the part of the target it was measured from), before the 2D draws land, so screen
+// fades, letterbox bars, the HUD and menus cover it. No-op for bloomImg 0.
+void RB_RHI_BloomComposite( rhi::RHI *r, rhi::ImageHandle bloomImg, int x, int y, int w, int h );
 
 // motion-vector debug overlay (r_mvDebug; docs/fsr-temporal-pipeline.md R1/A2): blit the
 // velocity MRT over the finished 3D view. No-op unless r_motionVectors + r_mvDebug are on (VK).
