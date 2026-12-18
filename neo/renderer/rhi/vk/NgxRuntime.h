@@ -229,7 +229,8 @@ public:
 	bool			OptimalRenderSize( unsigned outW, unsigned outH, dudeNgx::QualityMode mode, unsigned *renderW, unsigned *renderH,
 						unsigned *minW = NULL, unsigned *minH = NULL ) const;
 	// the same for Ray Reconstruction (its own size table)
-	bool			RayReconstructionRenderSize( unsigned outW, unsigned outH, dudeNgx::QualityMode mode, unsigned *renderW, unsigned *renderH ) const;
+	bool			RayReconstructionRenderSize( unsigned outW, unsigned outH, dudeNgx::QualityMode mode, unsigned *renderW, unsigned *renderH,
+						unsigned *minW = NULL, unsigned *minH = NULL ) const;
 	// create / release a Super Resolution feature (records into cmd)
 	dudeNgx::FeatureHandle *CreateSuperResolution( VkDevice device, VkCommandBuffer cmd, unsigned renderW, unsigned renderH,
 						unsigned outW, unsigned outH, dudeNgx::QualityMode mode, dudeNgx::SrPreset preset, int flags, dudeNgx::Result *result );

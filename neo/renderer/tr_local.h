@@ -992,6 +992,7 @@ extern idCVar r_hdr;					// HDR float scene buffer (removes banding); opengl3/Vu
 extern idCVar r_fsr;					// AMD FSR2 temporal AA, Native-AA mode (Vulkan only, R1/C2)
 extern idCVar r_fsrSharpness;			// FSR2 RCAS sharpening amount (0 = off)
 extern idCVar r_dlss;					// NVIDIA DLSS temporal AA / upscaling, Vulkan + NGX only; falls back to r_fsr (docs/dlss.md)
+extern idCVar r_dlssRR;				// DLSS Ray Reconstruction on the Path Tracing tier; runs without the SR library (docs/dlss-ray-reconstruction.md)
 extern idCVar r_dlssMode;				// DLSS quality mode: 0 DLAA .. 4 Ultra Performance, 5 Custom (r_renderScale)
 extern idCVar r_dlssPreset;				// DLSS model: 0 auto, 1 K, 2 L, 3 M
 extern idCVar r_upscaleMipBias;			// world texture mip bias under FSR2 / DLSS (docs/upscale-mip-bias.md)
@@ -2011,6 +2012,7 @@ void	R_FsrWorldSize( int &w, int &h );
 // selected (each caller still checks it runs on Vulkan); TU_FSR2-only parts (the reactive mask) test for it.
 enum temporalUpscaler_t { TU_NONE = 0, TU_FSR2 = 1, TU_DLSS = 2 };
 temporalUpscaler_t	R_TemporalUpscaler( void );
+bool				R_DlssRRFrame( void );		// DLSS Ray Reconstruction resolves this frame (r_dlssRR on the Path Tracing tier, RR available)
 bool RB_RHI_HdrFrameActive( void );
 
 void R_CreateEntityRefs( idRenderEntityLocal *def );

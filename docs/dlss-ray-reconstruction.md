@@ -122,7 +122,7 @@ About 2.9 ms removed. RR costs about 4 ms at 1440p output on a 3080 Ti (NVIDIA's
     the GPU at the frame boundary and swaps the feature there.
   - **Not in RR2:** the reflection temporal pass (`rtrefl.temporal`) still runs when `r_rtReflections` is on (off by
     default; it is also the reflections' upscale, so skipping it needs a full-res reflection path). Particles, fog and
-    the view weapon are RR3. RR needs `r_dlss` to work (the DLSS SR library present); RR4 decouples it.
+    the view weapon are RR3. RR needed the DLSS SR library until "RR without the SR library" below.
   - **Status line:** while `r_dlssRR` is on, the console prints `r_dlssRR: active` or what it waits for (Vulkan, the
     PT tier's DI, the DLSS path, RR availability), once per change. The first in-game try (2026-12-16) silently ran
     FSR2: `./build.sh -c` had deleted the `build/` symlink to the DLSS SR library, so `r_dlss` fell back.
@@ -162,6 +162,34 @@ About 2.9 ms removed. RR costs about 4 ms at 1440p output on a 3080 Ti (NVIDIA's
     inactive" with the reason. The frame falls back to NRD + Super Resolution by itself in those cases.
   - Open: time the models (the default costs 6.1 ms at 1440p Quality) to decide whether RTX 20/30 should get a
     recommended model, as DLSS Model's Auto picks K there; the bench A/B against tier A.
+- **RR without the SR library (user-checked 2026-12-18, committed):** RR is the driver's built-in library, so a
+  player with driver 620+ and no `libnvidia-ngx-dlss.so` can use it. RR is now **its own switch**, independent of the
+  antialiasing selection.
+  - **Selector:** `R_DlssRRFrame()` (tr_main.cpp) is true when `r_dlssRR 1`, the Path Tracing tier's DI lights the
+    scene (`r_rtReStirDI`, `r_rtReStirDIApply`, no `r_rtReStirDIDebug`), ray query, and RR is available.
+    `R_TemporalUpscaler` then returns DLSS whatever `r_dlss` / `r_fsr` say and whether or not the SR library is
+    present. Every other frame uses the selection as before. `r_dlssRR 0` = the old selection exactly.
+  - **Render size:** `r_dlssMode` as before. Without the SR library, `DlssRenderSize` uses RR's own size table
+    (`DLSSDOptimalSettingsCallback`, now also returning the mode's minimum for Custom); the size cache keys on which
+    table answered.
+  - **`RayReconstructionAvailable`** no longer requires Super Resolution: it starts NGX through `DlssAvailable` (which
+    still reports SR's state) and asks for RR directly.
+  - **`RunDlss`** runs with either library; a frame that built no guides while only RR exists is left un-upscaled
+    (a transient: the selector only picks DLSS there on RR frames). The DLSS feature is freed on a settings change
+    only when both `r_dlss` and `r_dlssRR` are off.
+  - **Menu (Antialiasing & Upscaling):**
+    - The Post Antialiasing list's DLSS entry is DLSS Super Resolution: greyed without NVIDIA's library (the tooltip
+      points to Ray Reconstruction's own switch). The whole DLSS block (Mode, Render Scale, Model) greys out too.
+    - A "Now running" line under the list says what resolves the 3D view this frame (DLSS Ray Reconstruction, DLSS
+      Super Resolution, FSR2, or the post AA) and at what size, so a fallback is never hidden behind the selection.
+    - **Ray Reconstruction (Path Tracing)** is its own section: the checkbox (needs only the Path Tracing tier and RR;
+      greyed with its mode and model, even when ticked, outside the Path Tracing tier or without RR, where it is inert),
+      and while ticked its render size (`r_dlssMode`, shown as "Ray Reconstruction Mode" + Render Scale for Custom,
+      unless DLSS Super Resolution is the selection, whose DLSS Mode it then uses) and its model.
+  - **Behaviour change for existing configs:** a config with `r_dlssRR 1` and FSR2 selected now gets RR on the Path
+    Tracing tier (before, RR needed DLSS selected). `r_dlssRR` defaults to 0 and the presets never set it.
+  - **Test:** remove the `build/` symlink to the SR library; DLSS is greyed in the list; tick Ray Reconstruction on the
+    Path Tracing tier: "Now running: DLSS Ray Reconstruction"; switch tier: the selection takes over.
 
 ## Limits
 
