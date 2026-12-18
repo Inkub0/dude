@@ -9312,27 +9312,27 @@ view. Visibility needs the RT scene (a TLAS - r_rtSunShadows / r_rtAllLights / r
 one the march still runs, unshadowed. Opt-in, no preset enables it (fidelity: adds light stock never had).
 ===================
 */
-void RB_RHI_VolumetricLighting( rhi::RHI *r, const viewDef_t *viewDef ) {
+bool RB_RHI_VolumetricLighting( rhi::RHI *r, const viewDef_t *viewDef ) {
 	if ( !r_volumetrics.GetBool() || rhi::GetActiveBackendType() != rhi::BT_VULKAN || !r->SupportsRayQuery() ) {
-		return;
+		return false;
 	}
 	const bool fullscreenView = viewDef->isWindowView;	// the primary scene view (set by RenderScene)
 	if ( !viewDef->viewEntitys || viewDef->isSubview || !fullscreenView || !RB_RHI_HdrCaptureActive() ) {
-		return;
+		return false;
 	}
 	if ( !globalImages->currentDepthImage->rhiCaptured ) {
-		return;
+		return false;
 	}
 	unsigned long long lightAddr = 0;
 	const int numLights = RB_RHI_GatherSceneLights( r, viewDef, &lightAddr );
 	if ( numLights <= 0 || lightAddr == 0 ) {
-		return;
+		return false;
 	}
 	rhi::ShaderHandle marchProg = r->LoadShader( "vol_march" );
 	rhi::ShaderHandle compProg  = r->LoadShader( "vol_composite" );
 	float invView[16];
 	if ( !marchProg || !compProg || !RB_RHI_InvertMatrix( viewDef->worldSpace.modelViewMatrix, invView ) ) {
-		return;
+		return false;
 	}
 
 	const int fullW = viewDef->viewport.x2 - viewDef->viewport.x1 + 1;
@@ -9353,7 +9353,7 @@ void RB_RHI_VolumetricLighting( rhi::RHI *r, const viewDef_t *viewDef ) {
 		rhiVolRT = r->CreateRenderTarget( rhi::IF_RGBA16F, volW, volH );
 		if ( !rhiVolRT ) {
 			rhiVolW = rhiVolH = 0;
-			return;
+			return false;
 		}
 		rhiVolW = volW;	rhiVolH = volH;
 	}
@@ -9386,7 +9386,7 @@ void RB_RHI_VolumetricLighting( rhi::RHI *r, const viewDef_t *viewDef ) {
 		rhiVolHistValid = false;
 		if ( !rhiVolUpRT ) {
 			rhiVolFullW = rhiVolFullH = 0;
-			return;
+			return false;
 		}
 	}
 	if ( wantTemporal && ( !rhiVolHistRT[0] || !rhiVolHistRT[1] ) ) {
@@ -9398,7 +9398,7 @@ void RB_RHI_VolumetricLighting( rhi::RHI *r, const viewDef_t *viewDef ) {
 	rhi::ShaderHandle upProg   = r->LoadShader( "vol_upsample" );
 	rhi::ShaderHandle tempProg = wantTemporal ? r->LoadShader( "ssr_temporal" ) : 0;
 	if ( !upProg ) {
-		return;
+		return false;
 	}
 	const bool doTemporal = wantTemporal && tempProg && rhiVolHistRT[0] && rhiVolHistRT[1];
 	if ( doTemporal ) {
@@ -9595,6 +9595,7 @@ void RB_RHI_VolumetricLighting( rhi::RHI *r, const viewDef_t *viewDef ) {
 	}
 	r->GpuScopeEnd();	// vol.composite
 	RB_RHI_ForgetTexBinds();
+	return true;
 }
 
 /*

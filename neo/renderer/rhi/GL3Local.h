@@ -251,7 +251,7 @@ void RB_RHI_DepthOfField( rhi::RHI *r, const viewDef_s *viewDef );
 bool RB_RHI_PreyGlowBegin( rhi::RHI *r, const viewDef_s *viewDef );
 void RB_RHI_PreyGlowEnd( rhi::RHI *r, const viewDef_s *viewDef );
 // DUDE volumetric lighting (docs/volumetric-lighting.md): light shafts marched into the HDR scene, after fog
-void RB_RHI_VolumetricLighting( rhi::RHI *r, const viewDef_s *viewDef );
+bool RB_RHI_VolumetricLighting( rhi::RHI *r, const viewDef_s *viewDef );	// true = composited into this view
 // Chromatic aberration (r_postChromaticAberration): scene-only fullscreen pass at the
 // end of the 3D view, before the HUD composites — so the RGB split never touches the
 // HUD / FPS counter. Split out of the swap-time resolve for the resolve-folded frames

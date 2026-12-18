@@ -4555,6 +4555,18 @@ static void RB_RHI_PreyGlowOverlay( rhi::RHI *r, viewDef_t *viewDef ) {
 	r->GpuScopeEnd();
 }
 
+// RoE's x-ray screen (#45): a material showing the x-ray capture, through an xrayRenderMap stage or a stage
+// mapping _scratch2, the image R_XrayRender captures into
+static bool RB_RHI_IsXrayScreenMaterial( const idMaterial *material ) {
+	for ( int s = 0; s < material->GetNumStages(); s++ ) {
+		const shaderStage_t *stage = material->GetStage( s );
+		if ( stage->texture.dynamic == DI_XRAY_RENDER || stage->texture.image == globalImages->scratchImage2 ) {
+			return true;
+		}
+	}
+	return false;
+}
+
 // the forward stage: ambient/emissive/decal passes, the opaque split, fog + volumetrics, the post-process-sort
 // surfaces. For a 2D view (no world) this is the GUI/HUD/menu draw.
 static void RB_RHI_DrawViewForward( rhi::RHI *r, viewDef_t *viewDef ) {
@@ -4613,8 +4625,19 @@ static void RB_RHI_DrawViewForward( rhi::RHI *r, viewDef_t *viewDef ) {
 		// surfaces so heat haze distorts the shafts with the scene and no 2D/HUD is ever touched; FSR2,
 		// eye adaptation and bloom downstream all see the shafts as part of the scene.
 		r->GpuScopeBegin( "volumetrics" );
-		RB_RHI_VolumetricLighting( r, viewDef );
+		const bool volComposited = RB_RHI_VolumetricLighting( r, viewDef );
 		r->GpuScopeEnd();
+		// RoE's x-ray screen (#45) is translucent, so it writes no depth: the march ran through it into the room
+		// behind and the shafts landed on the screen. Draw the x-ray screen surfaces once more over the in-scatter;
+		// their opaque black base stage covers it as a wall would. Nothing changes in a view without volumetrics.
+		if ( volComposited ) {
+			currentSpace = NULL;
+			for ( int x = 0; x < i; x++ ) {
+				if ( !drawSurfs[x]->material->SuppressInSubview() && RB_RHI_IsXrayScreenMaterial( drawSurfs[x]->material ) ) {
+					RB_RHI_RenderShaderPasses( r, viewDef, drawSurfs[x], currentSpace, mvp );
+				}
+			}
+		}
 	}
 
 	// post-process-sort surfaces, now that fog is down; copy _currentRender
