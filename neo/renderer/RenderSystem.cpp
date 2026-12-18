@@ -679,6 +679,27 @@ BeginFrame
 // r_fsrScale was renamed r_renderScale (2026-12-14): forward a value set through the old name (an older
 // config's seta, +set, a script) once. Compared with the last value seen rather than the modified flag, which a
 // freshly registered cvar starts with, so the old name's default never overrides a saved r_renderScale.
+/*
+=============
+R_LowLatencyFrameStart / R_LowLatencyRenderStart
+
+r_lowLatency (docs/low-latency.md): engine-internal hooks (idRenderSystem is the frozen game ABI, so no new
+virtual there). FrameStart is called by idCommonLocal::Frame before input is read and may sleep; RenderStart
+when the render frontend begins. Only the Vulkan backend does anything, and only with a low-latency swapchain.
+=============
+*/
+void R_LowLatencyFrameStart( void ) {
+	if ( rhi::GetActiveBackendType() == rhi::BT_VULKAN && rhi::GetRHI() != NULL ) {
+		rhi::GetRHI()->LowLatencyFrameStart();
+	}
+}
+
+static void R_LowLatencyRenderStart( void ) {
+	if ( rhi::GetActiveBackendType() == rhi::BT_VULKAN && rhi::GetRHI() != NULL ) {
+		rhi::GetRHI()->LowLatencyRenderStart();
+	}
+}
+
 static void R_ForwardLegacyRenderScale( void ) {
 	static float seen = 1.0f;
 	const float v = r_fsrScale.GetFloat();
@@ -709,6 +730,7 @@ void idRenderSystemLocal::BeginFrame( int windowWidth, int windowHeight ) {
 	} // DG end
 
 	R_ForwardLegacyRenderScale();
+	R_LowLatencyRenderStart();		// r_lowLatency: the game tick is done, rendering starts (Reflex markers)
 
 	// Phase 0 (r_shadowMapSkipStencilBuild): these cvars change WHICH lights fall back to
 	// stencil shadows vs a shadow map, i.e. whether a cached interaction's stencil shadow

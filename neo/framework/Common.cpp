@@ -3562,9 +3562,15 @@ void idCommonLocal::InitSIMD( void ) {
 idCommonLocal::Frame
 =================
 */
+extern void R_LowLatencyFrameStart( void );	// renderer/RenderSystem.cpp (r_lowLatency, docs/low-latency.md)
+
 void idCommonLocal::Frame( void ) {
 	D3P_ScopedCPUSample(Common_Frame);
 	try {
+		// r_lowLatency (NVIDIA Reflex): wait here - before any input is read - until the GPU is about to be free,
+		// so the frame is built from fresh input. A no-op unless the Vulkan swapchain runs in low-latency mode.
+		R_LowLatencyFrameStart();
+
 		// DG: update tic number here for ticNumAtStart (used below to decide whether to sleep before next frame)
 		Com_UpdateTicNumber();
 		int ticNumAtStart = com_ticNumber;

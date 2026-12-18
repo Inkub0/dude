@@ -45,6 +45,7 @@
 - `dlss.md` — DLSS Super Resolution through the driver's NGX runtime (no NVIDIA code; player-supplied library)
 - `dlss-ray-reconstruction.md` — DLSS Ray Reconstruction for the Path Tracing tier (opt-in; the driver's built-in library), RR0-RR4
 - `upscale-mip-bias.md` — r_upscaleMipBias: world texture mip bias under FSR2 / DLSS (opt-in)
+- `low-latency.md` — r_lowLatency: NVIDIA Reflex (VK_NV_low_latency2) low-latency frame pacing; AMD Anti-Lag planned (opt-in)
 - `motion-blur.md` — velocity-buffer motion blur (r_motionBlur)
 - `vhs-post.md` / `crt-post.md` — worn VHS tape (r_postVhs), then the CRT monitor (r_postCrt)
 - `hdr-pipeline.md` — HDR

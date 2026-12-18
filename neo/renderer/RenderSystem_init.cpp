@@ -412,6 +412,12 @@ idCVar r_dlssPreset( "r_dlssPreset", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_IN
 // a negative LOD bias of log2(render / display width) - 1 (AMD's and NVIDIA's recommendation:
 // -1 at native, -1.42 at r_renderScale 0.75, -2 at 0.5), plus r_upscaleMipBiasOffset. HUD, menus,
 // subviews and render-target reads are never biased. Vulkan only.
+// NVIDIA Reflex through the Vulkan extension VK_NV_low_latency2 (docs/low-latency.md; no NVIDIA SDK). Default off:
+// the swapchain is created exactly as before. On, the CPU waits at the top of each frame - before input is read -
+// until the GPU is about to be ready, instead of waiting inside the renderer with stale input: lower input latency
+// when GPU-bound, at a possible 1-2% frame-rate cost. 2 also asks the driver to keep the GPU clocks up.
+idCVar r_lowLatency( "r_lowLatency", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "low-latency frame pacing: 0 = off, 1 = on, 2 = on + GPU clock boost (NVIDIA only; = 1 on AMD). Vulkan: NVIDIA Reflex via VK_NV_low_latency2 or AMD Anti-Lag via VK_AMD_anti_lag; no effect where the driver has neither; docs/low-latency.md", 0, 2, idCmdSystem::ArgCompletion_Integer<0,2> );
+idCVar r_lowLatencyStats( "r_lowLatencyStats", "0", CVAR_RENDERER | CVAR_BOOL, "print the driver's per-frame latency once a second: input -> GPU done, split into game tick, render CPU, queued and GPU (NVIDIA Reflex driver timings; works with r_lowLatency 0 too, for an on / off comparison; docs/low-latency.md)" );
 idCVar r_upscaleMipBias( "r_upscaleMipBias", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "sharper world textures under FSR2 / DLSS: negative texture mip bias log2(render / display) - 1 (+ r_upscaleMipBiasOffset); Vulkan only, docs/upscale-mip-bias.md" );
 idCVar r_upscaleMipBiasOffset( "r_upscaleMipBiasOffset", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "added to the r_upscaleMipBias bias: positive = softer (eases shimmer on fine patterns), negative = sharper; the result is kept in -3..0", -1.0f, 1.0f );
 idCVar r_fsrSharpness( "r_fsrSharpness", "0.8", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "FSR2 RCAS sharpening amount (needs r_fsr): 0 = off, 1 = maximum", 0.0f, 1.0f );
