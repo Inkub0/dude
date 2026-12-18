@@ -385,6 +385,8 @@ public:
 	bool			RunFsr2( const TemporalUpscaleArgs &args );	// RunTemporalUpscale's TU_FSR2 path
 	bool			RunDlss( const TemporalUpscaleArgs &args );	// RunTemporalUpscale's TU_DLSS path (docs/dlss.md)
 	virtual bool	DlssAvailable();
+	virtual bool	DlssLibraryMissing();
+	virtual bool	DlssRescan();
 	virtual bool	RayReconstructionAvailable();
 	virtual bool	DlssRenderSize( int displayW, int displayH, int mode, int &w, int &h );
 	virtual void	SetTextureMipBias( float bias );
@@ -10789,7 +10791,7 @@ bool VulkanBackend::DlssAvailable() {
 				common->Printf( "DLSS: Super Resolution ready (r_dlssPreset 0 = %s on this GPU)\n",
 					DlssResolvedPreset() == dudeNgx::SR_PRESET_K ? "K for every mode (RTX 20/30)" : "the library's default per mode (RTX 40 and newer)" );
 			} else {
-				common->Printf( "DLSS: Super Resolution unavailable (init result 0x%08x) - place libnvidia-ngx-dlss.so.<version> next to the dude executable; r_dlss falls back to r_fsr except where Ray Reconstruction runs (r_dlssRR on the Path Tracing tier)\n", (unsigned)initResult );
+				common->Printf( "DLSS: Super Resolution unavailable (init result 0x%08x) - NVIDIA's libnvidia-ngx-dlss.so.<version> is not next to the dude executable (dlssDownload fetches it); r_dlss falls back to r_fsr except where Ray Reconstruction runs (r_dlssRR on the Path Tracing tier)\n", (unsigned)initResult );
 			}
 		} else {
 			common->Printf( "DLSS: r_dlss falls back to r_fsr\n" );
@@ -10846,6 +10848,37 @@ dudeNgx::RrPreset VulkanBackend::RrResolvedPreset() const {
 		case 3: return dudeNgx::RR_PRESET_F;
 		default: return dudeNgx::RR_PRESET_DEFAULT;
 	}
+}
+
+// The NGX runtime started on this device but Super Resolution did not report available: on a device NGX accepts,
+// that is the missing model library (docs/dlss.md, "Downloading the library"). The same separateDepthStencilLayouts
+// gate as DlssAvailable, so a device DLSS could never run on is not offered the download.
+bool VulkanBackend::DlssLibraryMissing() {
+	if ( device == VK_NULL_HANDLE || !haveSeparateDepthStencilLayouts ) {
+		return false;
+	}
+	return !DlssAvailable() && ngx.Initialized();
+}
+
+// After DUDE placed the model library: release any feature, shut NGX down and let the next DlssAvailable /
+// RayReconstructionAvailable start it again, which makes the driver look for feature libraries afresh. The core
+// stays loaded and the device keeps the extensions NGX needs, so only the per-device state resets.
+bool VulkanBackend::DlssRescan() {
+	if ( device == VK_NULL_HANDLE ) {
+		return true;
+	}
+	if ( frameOpen ) {
+		return false;		// mid-frame: the caller retries between frames
+	}
+	vkDeviceWaitIdle( device );
+	DlssDestroy( true );
+	const bool ready = ngx.DeviceReady();
+	ngx.Shutdown( device );
+	ngx.SetDeviceReady( ready );
+	dlssAvail = -1;
+	rrAvail = -1;
+	dlssSizeKey[2] = -1;
+	return true;
 }
 
 // Ray Reconstruction is the driver's built-in library (no player file). It rides the DLSS path (r_dlss: render size, jitter,

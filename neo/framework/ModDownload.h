@@ -47,6 +47,10 @@ bool ModDownload_EnsureLibrary( const char *fsGame );
 // loader uses it first because no dhewm3 mod DLL is 64-bit.
 bool ModDownload_RegistryLibrary( const char *fsGame, idStr &pathOut );
 
+// SHA-256 of a file on disk as lowercase hex; false on a read error. Also used by the DLSS library download
+// (DlssDownload.cpp). Safe off the main thread (no engine calls).
+bool ModDownload_HashFile( const char *path, idStr &hexOut );
+
 // True when downloads are enabled and the registry lists fsGame.
 bool ModDownload_IsRegistryMod( const char *fsGame );
 

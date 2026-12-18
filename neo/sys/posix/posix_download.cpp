@@ -52,7 +52,7 @@ static bool Sys_RunDownloader( const char *const argv[] ) {
 	return WIFEXITED( status ) && WEXITSTATUS( status ) == 0;
 }
 
-bool Sys_DownloadURL( const char *url, const char *destPath ) {
+bool Sys_DownloadURL( const char *url, const char *destPath, int maxSeconds ) {
 	if ( url == NULL || destPath == NULL ) {
 		return false;
 	}
@@ -62,9 +62,11 @@ bool Sys_DownloadURL( const char *url, const char *destPath ) {
 	}
 
 	// curl: fail on HTTP errors, follow redirects but stay on https, min TLS 1.2
+	char maxTime[16];
+	snprintf( maxTime, sizeof( maxTime ), "%d", maxSeconds > 0 ? maxSeconds : 120 );
 	const char *curlArgv[] = {
 		"curl", "-fsSL", "--proto", "=https", "--tlsv1.2",
-		"--max-time", "120", "-o", destPath, url, (const char *)NULL
+		"--max-time", maxTime, "-o", destPath, url, (const char *)NULL
 	};
 	if ( Sys_RunDownloader( curlArgv ) ) {
 		return true;
