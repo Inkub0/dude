@@ -12,9 +12,10 @@ first. Opt-in like everything else: with DLSS off the frame is unchanged.
   points by name ([NgxRuntime.h](../neo/renderer/rhi/vk/NgxRuntime.h)).
 - The declarations there are DUDE's own: the argument order, structure layouts, enum values and parameter-key
   strings of the driver interface, limited to what DUDE calls.
-- **The Super Resolution model library is not shipped.** Players put `libnvidia-ngx-dlss.so.<version>` (from
+- **The Super Resolution model library is not shipped.** It has to be `libnvidia-ngx-dlss.so.<version>` (from
   NVIDIA's DLSS SDK, `lib/Linux_x86_64/rel/`) next to the `dude` executable. The NGX core looks for feature
-  libraries in the calling executable's folder.
+  libraries in the calling executable's folder. DUDE can fetch it on the player's consent ("Downloading the library"
+  below).
 - The driver itself only ships Ray Reconstruction (`libnvidia-ngx-builtin-dlssd.so`, driver 620), not Super
   Resolution. Its over-the-air update (`NVSDK_NGX_UpdateFeature`) refuses an unregistered project.
 - Ray Reconstruction therefore needs no player file: it is its own switch (Path Tracing tier), independent of the
@@ -27,6 +28,36 @@ the link after `./build.sh -c`, which wipes `build/`:
 ```bash
 ln -sf ~/dude-ngx/libnvidia-ngx-dlss.so.310.9.16 build/
 ```
+
+## Downloading the library (2026-12-18, `feat/dlss-download`, user-tested: download, checksum and the live NGX restart)
+
+DUDE cannot ship NVIDIA's model library (the NVIDIA RTX SDKs licence forbids it in open source software), so it
+offers to fetch it, the way it fetches Doom 3 mod libraries ([mod-auto-download.md](mod-auto-download.md)):
+
+- **Source:** NVIDIA's own repository, pinned to one release: `github.com/NVIDIA/DLSS`, tag `v310.9.16` (DLSS 4.5),
+  `lib/Linux_x86_64/rel/libnvidia-ngx-dlss.so.310.9.16`, 59 MB. The URL names the tag, never `main`.
+- **Integrity:** the file must match a pinned SHA-256 (`neo/framework/DlssDownload.cpp`) or it is discarded. The pin
+  was checked against the tag's git blob (identical to the developer copy in `~/dude-ngx/`).
+- **Target:** next to the executable (where NGX looks), as `<name>.part` first, renamed once verified. A folder that
+  is not writable gets the manual instruction instead (file, source, exact folder).
+- **Licence:** the file stays NVIDIA's, under NVIDIA's licence; the prompt says so and names the repository.
+  DUDE distributes nothing. Choosing this over "open NVIDIA's page" was the user's decision (2026-12-18).
+- **Consent, three ways:** the classic System menu asks with a dialog when the Antialiasing row passes DLSS without
+  the library (once per session; the row still skips DLSS that time); the settings menu (F10) has a "Download
+  NVIDIA's DLSS library" button in its DLSS section (the click is the consent); the `dlssDownload` command.
+  `com_allowModDownload 0` (shared with the mod downloads) turns all of it off.
+- **When it is offered:** only when the renderer reports the library as the only gap (`DlssLibraryMissing`: Vulkan,
+  NVIDIA's NGX runtime up on a device DLSS can run on, Super Resolution not available), and only on a platform with
+  a pin (Linux x86_64 today; Windows DLSS is not wired up). The F10 menu offers it once the AA list was opened (or DLSS
+  chosen), so opening the menu alone never starts NVIDIA's runtime.
+- **No relaunch:** the transfer (`Sys_DownloadURL`, curl / wget, up to 900 s) and the checksum run on a worker thread.
+  Once installed, `DlssDownload_Frame` (the top of each frame) restarts NGX between frames (`DlssRescan`: release
+  the feature, NGX shutdown, availability asked again), and DLSS becomes selectable. If NGX still does not see it,
+  the status says to restart DUDE.
+- **Why not an NGX search path:** the SDK's `FeatureCommonInfo` path list is handed to the driver through an
+  undocumented export / parameter key; DUDE does not guess driver layouts it has not probed (see `Shutdown1`).
+
+Testing: remove the library (or its developer symlink) from `build/` first.
 
 ## What the probe established (2026-12-13, RTX 3080 Ti, driver 620.85.02)
 

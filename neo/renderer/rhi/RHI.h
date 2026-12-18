@@ -652,6 +652,13 @@ public:
 	virtual bool	DlssAvailable() { return false; }
 	// DLSS Ray Reconstruction can run (the driver's built-in library; RR2 also needs DlssAvailable); cached per device
 	virtual bool	RayReconstructionAvailable() { return false; }
+	// DLSS Super Resolution is missing only for want of NVIDIA's model library: the driver's NGX runtime is up on this
+	// device, so placing libnvidia-ngx-dlss.so.<version> next to the executable would enable it (docs/dlss.md,
+	// "Downloading the library"). False on GL3, without an NVIDIA driver, or when DLSS already runs
+	virtual bool	DlssLibraryMissing() { return false; }
+	// restart NGX so it looks for the model library again (after DUDE installed it). Between frames only: false
+	// (nothing changed) while a frame is recording; the caller retries next frame. GL3: true, nothing to do
+	virtual bool	DlssRescan() { return true; }
 	// the render size DLSS uses for a display size + r_dlssMode value (0 = DLAA = the display size; 5 = Custom = r_renderScale)
 	virtual bool	DlssRenderSize( int displayW, int displayH, int mode, int &w, int &h ) { return false; }
 	// texture LOD bias for the material textures of the draws that follow (r_upscaleMipBias,

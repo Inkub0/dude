@@ -31,7 +31,7 @@ static bool Win_Widen( const char *utf8, wchar_t *out, int outCount ) {
 	return MultiByteToWideChar( CP_UTF8, 0, utf8, -1, out, outCount ) > 0;
 }
 
-bool Sys_DownloadURL( const char *url, const char *destPath ) {
+bool Sys_DownloadURL( const char *url, const char *destPath, int /*maxSeconds*/ ) {
 	if ( url == NULL || destPath == NULL ) {
 		return false;
 	}

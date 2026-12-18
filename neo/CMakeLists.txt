@@ -984,6 +984,7 @@ set(src_framework
 	framework/ModCvarTranslation.cpp
 	framework/ModRegistry.cpp
 	framework/ModDownload.cpp
+	framework/DlssDownload.cpp
 	framework/KeyInput.cpp
 	framework/UsercmdGen.cpp
 	framework/Session_menu.cpp

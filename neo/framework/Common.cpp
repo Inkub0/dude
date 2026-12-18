@@ -51,6 +51,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "framework/EventLoop.h"
 #include "framework/ModCvarTranslation.h"
 #include "framework/ModDownload.h"
+#include "framework/DlssDownload.h"
 #include "framework/GameTitle.h"
 #include "renderer/Image.h"
 #include "renderer/Model.h"
@@ -3418,6 +3419,8 @@ void idCommonLocal::InitCommands( void ) {
 
 	cmdSystem->AddCommand( "dudeAA", Com_DudeAA_f, CMD_FL_SYSTEM, "applies the dude_aa menu antialiasing selection to r_rhiAA / r_fsr / r_dlss; drives the in-game AA selector on the opengl3/Vulkan backends" );
 
+	DlssDownload_RegisterCommands();	// dlssDownload (docs/dlss.md, "Downloading the library")
+
 #if	!defined( ID_DEDICATED )
 	// compilers
 	cmdSystem->AddCommand( "dmap", Dmap_f, CMD_FL_TOOL, "compiles a map", idCmdSystem::ArgCompletion_MapName );
@@ -3598,6 +3601,9 @@ void idCommonLocal::Frame( void ) {
 
 		// DUDE: Quake 4's menu settings that mirror DUDE's own (master volume, sound device)
 		Q4Settings_Frame();
+
+		// DUDE: a finished DLSS library download - report it and restart NGX, between frames
+		DlssDownload_Frame();
 
 		// DG: prepare new ImGui frame - I guess this is a good place, as all new events should be available?
 		D3::ImGuiHooks::NewFrame();

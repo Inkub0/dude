@@ -112,6 +112,10 @@ static bool MD_HashFile( const char *path, idStr &hexOut ) {
 	return true;
 }
 
+bool ModDownload_HashFile( const char *path, idStr &hexOut ) {
+	return MD_HashFile( path, hexOut );
+}
+
 static bool MD_ReadTextFile( const char *path, idStr &out ) {
 	FILE *f = fopen( path, "rb" );
 	if ( f == NULL ) {

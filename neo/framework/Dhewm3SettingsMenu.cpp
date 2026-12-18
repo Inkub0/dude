@@ -21,6 +21,7 @@
 
 #include "renderer/tr_local.h" // render cvars
 #include "renderer/rhi/RHI.h" // DLSS availability (the AA list)
+#include "framework/DlssDownload.h" // DLSS: fetch NVIDIA's library on consent
 #include "renderer/Material.h" // idMaterial + pbrCategory_t (PBR material editor)
 #include "sound/snd_local.h" // sound cvars
 
@@ -4229,6 +4230,10 @@ static void Com_ApplyDudeAA( int v )
 	r_rhiAA.SetInteger( idMath::ClampInt( 0, 2, v ) );
 }
 
+// DLSS: true once the AA list asked NVIDIA's runtime this session (opening the list, or DLSS chosen). The DLSS
+// section offers the library download only then, so opening the menu alone never starts NVIDIA's runtime.
+static bool s_dlssAskedInMenu = false;
+
 static void DrawGroup_Antialiasing()
 {
 	if ( BeginSettingsGroup( "Antialiasing & Upscaling" ) ) {
@@ -4275,10 +4280,13 @@ static void DrawGroup_Antialiasing()
 			// library) has its own switch below and needs no entry here
 			rhi::RHI *rhiBackend = isVulkan ? rhi::GetRHI() : NULL;
 			const bool dlssOk = rhiBackend != NULL && rhiBackend->DlssAvailable();
+			s_dlssAskedInMenu = isVulkan;		// NVIDIA's runtime has been asked: the DLSS section may offer the download
+			const bool dlssFetchable = !dlssOk && DlssDownload_CanOffer();
 			const int count = isVulkan ? 5 : 3;
 			for ( int i = 0; i < count; i++ ) {
 				const bool unavailable = ( i == 4 && !dlssOk );
-				const char *label = unavailable ? "DLSS (not available on this system)" : aaNames[i];
+				const char *label = unavailable ? ( dlssFetchable ? "DLSS (needs NVIDIA's library - Download button below)"
+					: "DLSS (not available on this system)" ) : aaNames[i];
 				if ( ImGui::Selectable( label, aa == i, unavailable ? ImGuiSelectableFlags_Disabled : 0 ) ) {
 					aa = i;
 					Com_ApplyDudeAA( aa );
@@ -4444,6 +4452,25 @@ static void DrawGroup_Antialiasing()
 				ImGui::TextColored( ImVec4( 1.0f, 0.6f, 0.3f, 1.0f ), r_fsr.GetBool()
 					? "DLSS is not available on this system - FSR2 runs instead (see the console)."
 					: "DLSS is not available on this system - pick another option above (see the console)." );
+			}
+			// NVIDIA's model library, fetched on the player's click (docs/dlss.md, "Downloading the library"); offered only
+			// once the runtime was asked (the AA list opened or DLSS chosen) and it reports the library as the only gap
+			const dlssDownloadState_t dlState = DlssDownload_State();
+			if ( dlState != DLSSDL_IDLE ) {
+				const bool bad = ( dlState == DLSSDL_FAILED );
+				ImGui::TextColored( bad ? ImVec4( 1.0f, 0.6f, 0.3f, 1.0f ) : ImVec4( 0.6f, 0.9f, 0.6f, 1.0f ), "%s", DlssDownload_StatusText() );
+			}
+			if ( ( s_dlssAskedInMenu || aa == 4 ) && !srOk && dlState != DLSSDL_RUNNING && DlssDownload_CanOffer() ) {
+				ImGui::TextWrapped( "DLSS needs NVIDIA's DLSS library (%s), which DUDE cannot include.", DlssDownload_FileName() );
+				if ( ImGui::Button( "Download NVIDIA's DLSS library (59 MB)" ) ) {
+					DlssDownload_Start();
+				}
+				AddTooltip( va( "Downloads %s from NVIDIA's official DLSS repository (github.com/NVIDIA/DLSS, release "
+					"v310.9.16 = DLSS 4.5), checks it against a known SHA-256 checksum and places it next to the executable "
+					"(%s). DLSS then becomes available without restarting. The file is NVIDIA's, under the NVIDIA RTX SDKs "
+					"licence (LICENSE.txt in that repository). Clicking is your consent to the download. "
+					"(dlssDownload in the console does the same; com_allowModDownload 0 turns downloads off)",
+					DlssDownload_FileName(), DlssDownload_TargetDir() ) );
 			}
 			ImGui::BeginDisabled( aa != 4 || !srOk );
 			int mode = idMath::ClampInt( 0, 5, r_dlssMode.GetInteger() );
@@ -8229,6 +8256,9 @@ void Com_DudeAA_f( const idCmdArgs &args )
 			v = ( Com_DetectDudeAA() == 3 ) ? 0 : 3;
 			common->Printf( "dudeAA: DLSS skipped - not available on this system (Vulkan + NVIDIA's DLSS library next to the executable, docs/dlss.md)\n" );
 			dude_aa.SetInteger( v );
+			// the library is the only gap: ask once per session whether to fetch it (a dialog; on yes it downloads in the
+			// background and DLSS joins the row once it is in place). The row still skips DLSS this time
+			DlssDownload_Offer( true );
 		}
 	}
 	Com_ApplyDudeAA( v );
