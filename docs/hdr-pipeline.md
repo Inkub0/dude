@@ -170,8 +170,14 @@ Gives adaptation something to work with, and adds the classic bright-light bleed
 - **Bloom:** ✅ **BUILT** (`r_hdrBloom`, default off). Threshold the bright HDR scene at half res
   (`bloomthreshold.frag`, soft-knee, hue-preserving) → downsample chain (`bloomdown.frag`, 5-tap
   dual-filter) → tent-upsample-and-combine chain (`bloomup.frag`, 3×3 tent + in-shader add of each
-  level's downsample) → the resolve bilinear-upsamples the half-res glow and adds it into the linear
-  scene *before* the tonemap (so it exposes/rolls off like real light). `RB_RHI_Bloom` runs at the
+  level's downsample) → `RB_RHI_BloomComposite` (`bloomadd.frag`, ONE/ONE) bilinear-upsamples the
+  half-res glow and adds it into the linear scene buffer *before* the tonemap (so it exposes/rolls
+  off like real light) **and before the HUD**: it used to be added by the swap-time resolve, on top
+  of everything 2D, so the game's fades to black and letterbox bars still showed every bright
+  light's glow (#41, Prey's black intro showed the sink). Now any 2D draw over the scene covers it,
+  the HUD no longer gets glow added under it, and the scene's own pixels get the same sum as
+  before (the composite runs after chromatic aberration, whose input stays bloom-free; the VK CRT
+  beam bleed in the resolve now also smears the glow). `RB_RHI_Bloom` runs at the
   end of the primary 3D view (scene-only, like eye adaptation), on two single-level target chains
   (`rhiBloomD`/`rhiBloomU`) — deliberately NOT the mip-render path, and it combines in-shader because
   VK `BeginTargetPass` always clears (no additive load-preserve). `r_hdrBloomThreshold` sets the
@@ -353,7 +359,8 @@ it never had the gap.)
   full view measures: before the 2D composite and the HUD), `RB_RHI_HdrMeterCropView` passes the
   crop's rows of the frame target to `hdrluma` / `bloomthreshold` (`u_localParam1` = offset.xy,
   scale.zw, clamped half a texel inside; GL rows bottom-up, Vulkan's upright rows `[H-y-h, H-y)`).
-  The bloom therefore comes out stretched over the screen as the game stretches the crop. A crop
+  The bloom is added into the crop itself, before the game copies it out, so it is stretched over
+  the screen with the crop (and covered by any fade or HUD drawn after). A crop
   that could not be metered holds the adapted exposure (`RB_RHI_EyeAdaptHeld`, clock moved on so
   the next measurement eases instead of snapping) and has no bloom.
 - **FSR2** never runs on a crop view (it is gated on the full-window view). See
