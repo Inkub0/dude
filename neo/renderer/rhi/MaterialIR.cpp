@@ -320,8 +320,10 @@ static MaterialIR *IR_Build( const idMaterial *material ) {
 			switch ( stage->texture.texgen ) {
 			case TG_SCREEN:
 			case TG_SCREEN2:
-				if ( stage->texture.dynamic == DI_MIRROR_RENDER || stage->texture.dynamic == DI_XRAY_RENDER ) {
-					// mirrorRenderMap / xrayRenderMap: project the stage's own subview capture
+				if ( stage->texture.dynamic == DI_MIRROR_RENDER || stage->texture.dynamic == DI_XRAY_RENDER
+				     || stage->texture.image == globalImages->scratchImage2 ) {
+					// mirrorRenderMap / xrayRenderMap, or a "screen" stage mapping _scratch2 (the xray
+					// capture: RoE's x-ray screen, #45): project the stage's own subview capture
 					// through the stage texture matrix, blended at the surface's depth (#34)
 					prog = "mirrorrender";
 					break;

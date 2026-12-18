@@ -2939,8 +2939,13 @@ static void RB_RHI_RenderTexgenStage( rhi::RHI *r, const viewDef_t *viewDef, con
 	// so the picture no longer depends on the crop size or the render resolution (FSR), and the
 	// stage colour/alpha and blend apply as on ARB2. CropRenderSize makes the crop a power of two,
 	// so the capture fills its image and needs no NPOT correction.
+	// A plain "screen" + "map _scratch2" stage samples the same kind of capture: R_XrayRender always
+	// captures into _scratch2 and nothing else writes it, and RoE's x-ray screen (erebus3,
+	// textures/smf/window_scratch) reads the skeleton view that way (#45; it fell to the portal-sky
+	// blit below, which samples _currentRender with full-screen coordinates).
 	const bool subviewStage = ( si.texgen == TG_SCREEN || si.texgen == TG_SCREEN2 )
-		&& ( pStage->texture.dynamic == DI_MIRROR_RENDER || pStage->texture.dynamic == DI_XRAY_RENDER );
+		&& ( pStage->texture.dynamic == DI_MIRROR_RENDER || pStage->texture.dynamic == DI_XRAY_RENDER
+		     || pStage->texture.image == globalImages->scratchImage2 );
 
 	switch ( si.texgen ) {
 	case TG_SCREEN:
@@ -3955,6 +3960,13 @@ static void RB_RHI_RenderShaderPasses( rhi::RHI *r, const viewDef_t *viewDef, co
 	const idMaterial *shader = surf->material;
 
 	if ( !shader->HasAmbient() || shader->IsPortalSky() ) {
+		return;
+	}
+
+	// an xray subview draws ambient passes for its x-ray entities only (xrayIndex 2, the skeletons), as
+	// RB_STD_DrawShaderPasses does: the world, and the x-ray screen's own black stage in front of them,
+	// stay out of the capture (#45)
+	if ( viewDef->isXraySubview && surf->space->entityDef && surf->space->entityDef->parms.xrayIndex != 2 ) {
 		return;
 	}
 
