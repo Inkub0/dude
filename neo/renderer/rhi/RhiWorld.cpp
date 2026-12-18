@@ -2810,6 +2810,11 @@ static void RB_RHI_FillSsaoParms( rhi::RenderParams &parms, const drawInteractio
 }
 
 static bool RB_RHI_FillContactShadowParms( rhi::RenderParams &parms, const drawInteraction_t *din, bool &rtSun ) {
+	// no contact term in an xray subview (#45): the classic path has none, and the RT variant traces the full scene,
+	// whose hidden bodies enclose the skeletons the x-ray view shows
+	if ( ictx.viewDef != NULL && ictx.viewDef->isXraySubview ) {
+		return false;
+	}
 	// r_rtShadowNearStart 2: a draw that reads a mask made THIS frame (mode 5) gets no contact term. That mask's ray
 	// started 0.05 units off the surface - where the contact ray starts - and already holds every close occluder a
 	// contact ray toward this light would find. No screen-space march either: it would be the same repeat. A stale
@@ -9307,27 +9312,27 @@ view. Visibility needs the RT scene (a TLAS - r_rtSunShadows / r_rtAllLights / r
 one the march still runs, unshadowed. Opt-in, no preset enables it (fidelity: adds light stock never had).
 ===================
 */
-void RB_RHI_VolumetricLighting( rhi::RHI *r, const viewDef_t *viewDef ) {
+bool RB_RHI_VolumetricLighting( rhi::RHI *r, const viewDef_t *viewDef ) {
 	if ( !r_volumetrics.GetBool() || rhi::GetActiveBackendType() != rhi::BT_VULKAN || !r->SupportsRayQuery() ) {
-		return;
+		return false;
 	}
 	const bool fullscreenView = viewDef->isWindowView;	// the primary scene view (set by RenderScene)
 	if ( !viewDef->viewEntitys || viewDef->isSubview || !fullscreenView || !RB_RHI_HdrCaptureActive() ) {
-		return;
+		return false;
 	}
 	if ( !globalImages->currentDepthImage->rhiCaptured ) {
-		return;
+		return false;
 	}
 	unsigned long long lightAddr = 0;
 	const int numLights = RB_RHI_GatherSceneLights( r, viewDef, &lightAddr );
 	if ( numLights <= 0 || lightAddr == 0 ) {
-		return;
+		return false;
 	}
 	rhi::ShaderHandle marchProg = r->LoadShader( "vol_march" );
 	rhi::ShaderHandle compProg  = r->LoadShader( "vol_composite" );
 	float invView[16];
 	if ( !marchProg || !compProg || !RB_RHI_InvertMatrix( viewDef->worldSpace.modelViewMatrix, invView ) ) {
-		return;
+		return false;
 	}
 
 	const int fullW = viewDef->viewport.x2 - viewDef->viewport.x1 + 1;
@@ -9348,7 +9353,7 @@ void RB_RHI_VolumetricLighting( rhi::RHI *r, const viewDef_t *viewDef ) {
 		rhiVolRT = r->CreateRenderTarget( rhi::IF_RGBA16F, volW, volH );
 		if ( !rhiVolRT ) {
 			rhiVolW = rhiVolH = 0;
-			return;
+			return false;
 		}
 		rhiVolW = volW;	rhiVolH = volH;
 	}
@@ -9381,7 +9386,7 @@ void RB_RHI_VolumetricLighting( rhi::RHI *r, const viewDef_t *viewDef ) {
 		rhiVolHistValid = false;
 		if ( !rhiVolUpRT ) {
 			rhiVolFullW = rhiVolFullH = 0;
-			return;
+			return false;
 		}
 	}
 	if ( wantTemporal && ( !rhiVolHistRT[0] || !rhiVolHistRT[1] ) ) {
@@ -9393,7 +9398,7 @@ void RB_RHI_VolumetricLighting( rhi::RHI *r, const viewDef_t *viewDef ) {
 	rhi::ShaderHandle upProg   = r->LoadShader( "vol_upsample" );
 	rhi::ShaderHandle tempProg = wantTemporal ? r->LoadShader( "ssr_temporal" ) : 0;
 	if ( !upProg ) {
-		return;
+		return false;
 	}
 	const bool doTemporal = wantTemporal && tempProg && rhiVolHistRT[0] && rhiVolHistRT[1];
 	if ( doTemporal ) {
@@ -9590,6 +9595,7 @@ void RB_RHI_VolumetricLighting( rhi::RHI *r, const viewDef_t *viewDef ) {
 	}
 	r->GpuScopeEnd();	// vol.composite
 	RB_RHI_ForgetTexBinds();
+	return true;
 }
 
 /*
@@ -15776,7 +15782,12 @@ void RB_RHI_DrawWorld( rhi::RHI *r, viewDef_s *viewDef ) {
 			// ray mask) - only the view weapon + translucents still draw forward for it, and those take the
 			// inline ray (mode 4) when the RT scene is live, else unshadowed. Lights outside the buffer (ambient,
 			// no lightDef, beyond its capacity) take the normal path, so nothing is lit twice or by nobody.
-			const bool diCovered = rhiReStirDIApplyThisView && vLight->lightDef != NULL
+			// an xray subview (RoE's x-ray screen, #45) shadows its lights the way the classic path does: only the
+			// stencil volumes of the view's own interactions (the x-ray entities). Shadow maps, RT rays and the DI
+			// apply see every caster of the light - the hidden bodies around the skeletons included - so the bones
+			// came out shaded although texture/smf/skeleton is noShadows + noSelfShadow.
+			const bool xrayView = viewDef->isXraySubview;
+			const bool diCovered = !xrayView && rhiReStirDIApplyThisView && vLight->lightDef != NULL
 				&& !vLight->lightShader->IsAmbientLight()
 				&& RB_RHI_SceneLightCovered( viewDef, vLight->lightDef->index );
 			ictx.lightDiCovered = diCovered;	// purely DI: skip all forward work (no handover crossfade since R6)
@@ -15789,6 +15800,8 @@ void RB_RHI_DrawWorld( rhi::RHI *r, viewDef_s *viewDef ) {
 				ictx.lightRtPoint = ( cls.lightMayShadow && ictx.interactionRtProg != 0 && r->GetTlasAddress() != 0 );
 				ictx.lightRange = cls.isPoint ? RB_RHI_PointLightRange( vLight ) : 0.0f;
 				dbgDiCovered++;
+			} else if ( xrayView ) {
+				RB_RHI_ResetLightShadowState();		// stencil volumes only (useStencil below)
 			} else {
 				if ( rhiReStirDIApplyThisView ) {		// R1b diagnostics: why is this lit light still forward?
 					if ( vLight->lightDef == NULL )								{ dbgUncNoDef++; }
@@ -15821,7 +15834,7 @@ void RB_RHI_DrawWorld( rhi::RHI *r, viewDef_s *viewDef ) {
 			// That per-light mix is the free selection the interaction loop allows.
 			// Everything else with a map draws unshadowed off the map; a light with
 			// neither (out-of-budget point, parallel) still renders unshadowed.
-			const bool useStencil = castsShadows && !shadowMapped && ( !smEnabled || oversize ) && !ictx.lightDiCovered;
+			const bool useStencil = castsShadows && !shadowMapped && ( xrayView || !smEnabled || oversize ) && !ictx.lightDiCovered;
 			if ( oversize && useStencil ) {
 				dbgStencilBig++;
 			}

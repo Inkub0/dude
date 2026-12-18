@@ -2939,8 +2939,13 @@ static void RB_RHI_RenderTexgenStage( rhi::RHI *r, const viewDef_t *viewDef, con
 	// so the picture no longer depends on the crop size or the render resolution (FSR), and the
 	// stage colour/alpha and blend apply as on ARB2. CropRenderSize makes the crop a power of two,
 	// so the capture fills its image and needs no NPOT correction.
+	// A plain "screen" + "map _scratch2" stage samples the same kind of capture: R_XrayRender always
+	// captures into _scratch2 and nothing else writes it, and RoE's x-ray screen (erebus3,
+	// textures/smf/window_scratch) reads the skeleton view that way (#45; it fell to the portal-sky
+	// blit below, which samples _currentRender with full-screen coordinates).
 	const bool subviewStage = ( si.texgen == TG_SCREEN || si.texgen == TG_SCREEN2 )
-		&& ( pStage->texture.dynamic == DI_MIRROR_RENDER || pStage->texture.dynamic == DI_XRAY_RENDER );
+		&& ( pStage->texture.dynamic == DI_MIRROR_RENDER || pStage->texture.dynamic == DI_XRAY_RENDER
+		     || pStage->texture.image == globalImages->scratchImage2 );
 
 	switch ( si.texgen ) {
 	case TG_SCREEN:
@@ -3958,6 +3963,13 @@ static void RB_RHI_RenderShaderPasses( rhi::RHI *r, const viewDef_t *viewDef, co
 		return;
 	}
 
+	// an xray subview draws ambient passes for its x-ray entities only (xrayIndex 2, the skeletons), as
+	// RB_STD_DrawShaderPasses does: the world, and the x-ray screen's own black stage in front of them,
+	// stay out of the capture (#45)
+	if ( viewDef->isXraySubview && surf->space->entityDef && surf->space->entityDef->parms.xrayIndex != 2 ) {
+		return;
+	}
+
 	if ( surf->space != currentSpace ) {
 		currentSpace = surf->space;
 		RB_RHI_SpaceMvp( viewDef, surf->space, mvp );
@@ -4543,6 +4555,18 @@ static void RB_RHI_PreyGlowOverlay( rhi::RHI *r, viewDef_t *viewDef ) {
 	r->GpuScopeEnd();
 }
 
+// RoE's x-ray screen (#45): a material showing the x-ray capture, through an xrayRenderMap stage or a stage
+// mapping _scratch2, the image R_XrayRender captures into
+static bool RB_RHI_IsXrayScreenMaterial( const idMaterial *material ) {
+	for ( int s = 0; s < material->GetNumStages(); s++ ) {
+		const shaderStage_t *stage = material->GetStage( s );
+		if ( stage->texture.dynamic == DI_XRAY_RENDER || stage->texture.image == globalImages->scratchImage2 ) {
+			return true;
+		}
+	}
+	return false;
+}
+
 // the forward stage: ambient/emissive/decal passes, the opaque split, fog + volumetrics, the post-process-sort
 // surfaces. For a 2D view (no world) this is the GUI/HUD/menu draw.
 static void RB_RHI_DrawViewForward( rhi::RHI *r, viewDef_t *viewDef ) {
@@ -4601,8 +4625,19 @@ static void RB_RHI_DrawViewForward( rhi::RHI *r, viewDef_t *viewDef ) {
 		// surfaces so heat haze distorts the shafts with the scene and no 2D/HUD is ever touched; FSR2,
 		// eye adaptation and bloom downstream all see the shafts as part of the scene.
 		r->GpuScopeBegin( "volumetrics" );
-		RB_RHI_VolumetricLighting( r, viewDef );
+		const bool volComposited = RB_RHI_VolumetricLighting( r, viewDef );
 		r->GpuScopeEnd();
+		// RoE's x-ray screen (#45) is translucent, so it writes no depth: the march ran through it into the room
+		// behind and the shafts landed on the screen. Draw the x-ray screen surfaces once more over the in-scatter;
+		// their opaque black base stage covers it as a wall would. Nothing changes in a view without volumetrics.
+		if ( volComposited ) {
+			currentSpace = NULL;
+			for ( int x = 0; x < i; x++ ) {
+				if ( !drawSurfs[x]->material->SuppressInSubview() && RB_RHI_IsXrayScreenMaterial( drawSurfs[x]->material ) ) {
+					RB_RHI_RenderShaderPasses( r, viewDef, drawSurfs[x], currentSpace, mvp );
+				}
+			}
+		}
 	}
 
 	// post-process-sort surfaces, now that fog is down; copy _currentRender
