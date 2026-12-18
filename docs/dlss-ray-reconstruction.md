@@ -190,6 +190,12 @@ About 2.9 ms removed. RR costs about 4 ms at 1440p output on a 3080 Ti (NVIDIA's
     Tracing tier (before, RR needed DLSS selected). `r_dlssRR` defaults to 0 and the presets never set it.
   - **Test:** remove the `build/` symlink to the SR library; DLSS is greyed in the list; tick Ray Reconstruction on the
     Path Tracing tier: "Now running: DLSS Ray Reconstruction"; switch tier: the selection takes over.
+- **Classic System menu (user-checked 2026-12-18, committed):** the Ray Tracing row (`dude_rtx`) gains a
+  4th entry, **"PT + Ray Reconstruction"** (`dude_rtx 3`). `dudePreset` applies it as Path Tracing plus `r_dlssRR 1`;
+  the row owns `r_dlssRR`, so Off / On / Path Tracing turn it off. Without RR on this device it applies plain Path
+  Tracing, sets `dude_rtx 2` and prints why. `Com_DetectDudeRtx` returns 3 while `R_DlssRRFrame()` is true. The
+  device-loss step-down (`dudeRtStepDown`) goes 3 -> 2 first. The ImGui menu is unchanged: there RR stays the
+  checkbox, and its preset combo shows Path Tracing for `dude_rtx 3`. The AA row's DLSS entry is in docs/dlss.md.
 
 ## Limits
 

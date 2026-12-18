@@ -174,11 +174,11 @@ A standalone probe (never the game; `~/dude-ngx/probe/`) gave:
       both off.
     - Preset detection counts either upscaler.
   - The RT AO/GI "needs motion vectors" hint asks `R_TemporalUpscaler()`.
-  - **Not changed: the classic System menu's AA row** (`mainmenu.gui`, in the assets repo) still lists Off /
-    FXAA / SMAA / FSR2.
-    - With DLSS on it shows the fallback post AA.
-    - Picking any entry there turns DLSS off.
-    - Adding a DLSS entry there is an assets-repo change.
+  - **The classic System menu's AA row** (`base/guis/mainmenu.gui`, `d3xp/guis/mainmenu.gui`, tracked here; user-checked
+    2026-12-18): None / FXAA / SMAA / FSR2 / DLSS on Vulkan (`dude_aa` 4). A choiceDef cannot grey one entry, so
+    `dudeAA` skips DLSS without its library in the direction the row cycles (from FSR2 to None, from None back to
+    FSR2) and prints why. A first build snapped it to FSR2 every time, which trapped the row on FSR2. `Com_DetectDudeAA`
+    shows DLSS while DLSS Super Resolution is on and available.
   - Still open: a particle ghosting check (DLSS has no reactive mask like FSR2's), and the negative mip bias (now `r_upscaleMipBias`, docs/upscale-mip-bias.md, on `feat/upscale-mip-bias`).
     at sub-native sizes.
 - **Windows:** later. The same loader against the driver's `nvngx.dll`, the player's `nvngx_dlss.dll` next to

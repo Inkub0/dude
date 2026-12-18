@@ -8068,12 +8068,25 @@ void Com_DudePreset_f( const idCmdArgs &args )
 			return;
 		}
 	}
-	// Ray-tracing axis: dude_rtx, clamped off on a non-RT-capable device (Apply re-checks too).
+	// Ray-tracing axis: dude_rtx, clamped off on a non-RT-capable device (Apply re-checks too). dude_rtx 3 (the classic
+	// menu's "PT + Ray Reconstruction") is Path Tracing with DLSS Ray Reconstruction (r_dlssRR); the row owns r_dlssRR, so
+	// every other value turns it off. Without RR here (not NVIDIA / no driver support) 3 becomes plain Path Tracing.
 	int rtMode = dude_rtx.GetInteger();
 	if ( rtMode != RTX_OFF && !R_SupportsRayTracing() ) {
 		rtMode = RTX_OFF;
 	}
+	bool wantRR = false;
+	if ( rtMode >= RTX_COUNT ) {
+		rhi::RHI *rrBackend = rhi::GetRHI();
+		wantRR = rrBackend != NULL && rhi::GetActiveBackendType() == rhi::BT_VULKAN && rrBackend->RayReconstructionAvailable();
+		if ( !wantRR ) {
+			common->Printf( "dudePreset: DLSS Ray Reconstruction is not available here - Path Tracing without it\n" );
+			dude_rtx.SetInteger( RTX_PATHTRACED );
+		}
+		rtMode = RTX_PATHTRACED;
+	}
 	ApplyEnhancementPreset( idx, rtMode );
+	r_dlssRR.SetBool( wantRR );
 	// decision A: keep the base image-quality classification pinned at Ultra.
 	com_machineSpec.SetInteger( 3 );
 }
@@ -8119,6 +8132,10 @@ int Com_DetectDudeRtx( void )
 {
 	int rtMode = RTX_OFF;
 	DetectEnhancementPreset( &rtMode );
+	// 3 = Path Tracing + DLSS Ray Reconstruction (the classic menu's own entry; ImGui has RR as a checkbox)
+	if ( rtMode == RTX_PATHTRACED && R_DlssRRFrame() ) {
+		return RTX_COUNT;
+	}
 	return rtMode;
 }
 
@@ -8142,12 +8159,16 @@ int Com_DudeAABackend( void )
 	return glConfig.coreProfile ? 1 : 2;	// GL core context = opengl3; RHI without one = Vulkan
 }
 
-// What the AA selector should currently show: FSR2 wins on Vulkan (it bypasses the
-// post AA), otherwise the r_rhiAA mode. The classic menu lists no DLSS entry (its .gui lives in
-// the assets repo): with DLSS on, r_fsr is off, so it shows the fallback post AA, and picking any
-// entry there turns DLSS off (Com_ApplyDudeAA).
+// What the AA selector should currently show: on Vulkan DLSS (Super Resolution, when its library is
+// here) then FSR2 (both bypass the post AA), otherwise the r_rhiAA mode.
 int Com_DetectDudeAA( void )
 {
+	if ( Com_DudeAABackend() == 2 && r_dlss.GetBool() ) {
+		rhi::RHI *srBackend = rhi::GetRHI();
+		if ( srBackend != NULL && srBackend->DlssAvailable() ) {
+			return 4;
+		}
+	}
 	if ( Com_DudeAABackend() == 2 && r_fsr.GetBool() ) {
 		return 3;
 	}
@@ -8162,6 +8183,19 @@ void Com_DudeAA_f( const idCmdArgs &args )
 		dude_aa.SetInteger( v );
 	} else {
 		v = dude_aa.GetInteger();		// written live by the menu choiceDef
+	}
+	// DLSS (Super Resolution) needs Vulkan and NVIDIA's library next to the executable. The classic row cannot grey an
+	// entry, so without them it is SKIPPED in the direction the player cycles: the live cvars still hold the previous
+	// selection, so coming from FSR2 (forward) wraps to None and anything else (backward from None) lands on FSR2.
+	// Snapping always to FSR2 trapped the row there (FSR2 -> DLSS -> FSR2). Ray Reconstruction needs no library and
+	// sits on the Ray Tracing row.
+	if ( v >= 4 ) {
+		rhi::RHI *srBackend = ( Com_DudeAABackend() == 2 ) ? rhi::GetRHI() : NULL;
+		if ( srBackend == NULL || !srBackend->DlssAvailable() ) {
+			v = ( Com_DetectDudeAA() == 3 ) ? 0 : 3;
+			common->Printf( "dudeAA: DLSS skipped - not available on this system (Vulkan + NVIDIA's DLSS library next to the executable, docs/dlss.md)\n" );
+			dude_aa.SetInteger( v );
+		}
 	}
 	Com_ApplyDudeAA( v );
 }

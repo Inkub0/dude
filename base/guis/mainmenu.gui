@@ -4646,6 +4646,10 @@ windowDef OptionsMenuParent {
 	//VIDEO panel — inline, toggled by the VIDEO button in the left column. Panel
 	// origin x=130 puts every row's left edge at the content column (clear of the
 	// buttons at x=0..122); rows keep their own y so the title area above stays free.
+	// Every row of the four System panels splits 60/40: label x 1..184, control x 192..312 (choices 120 wide,
+	// sliders a 92 track); widened from 205 / 99 for long choice labels. A slider's background is 166 wide: its
+	// image (slider_bg.tga, 128 px) draws the tick wedge in its left 71 columns only, so 166 puts the wedge's end
+	// on the track's end (92 * 128 / 71); the rest of the image is transparent.
 		windowDef SystemVideo {
 			rect		130, 48, 320, 268
 			visible		1
@@ -4672,7 +4676,7 @@ windowDef OptionsMenuParent {
 				noevents	1
 			}
 			windowDef OSRendererTitle {
-				rect		1, 1, 205, 14
+				rect		1, 1, 184, 14
 				text		"Renderer"
 				font		"fonts/bank"
 				textscale	0.25
@@ -4681,7 +4685,7 @@ windowDef OptionsMenuParent {
 				forecolor	1, 1, 1, 1
 			}
 			choiceDef OSRendererPrimary {
-				rect		213, 1, 99, 14
+				rect		192, 1, 120, 14
 				choices		"Legacy;OpenGL 3;Vulkan"
 				values		"opengl;opengl3;vulkan"
 				cvar		"r_graphicsAPI"
@@ -4722,7 +4726,7 @@ windowDef OptionsMenuParent {
 				noevents	1
 			}
 			windowDef OS1Title {
-				rect		1, 1, 205, 14
+				rect		1, 1, 184, 14
 				text		"Quality"
 				font		"fonts/bank"
 				textscale	0.25
@@ -4735,7 +4739,7 @@ windowDef OptionsMenuParent {
 			// the choiceDef during HandleEvent) and applies the tier. Ray tracing is the separate
 			// dude_rtx axis - the Ray Tracing row right below.
 			choiceDef OS1Primary {
-				rect		213, 1, 99, 14
+				rect		192, 1, 120, 14
 				choices		"Potato;Low;Medium;High;Ultra;Nightmare"
 				values		"0;1;2;3;4;5"
 				cvar		"dude_preset"
@@ -4781,7 +4785,7 @@ windowDef OptionsMenuParent {
 				noevents	1
 			}
 			windowDef OSRtxTitle {
-				rect		1, 1, 205, 14
+				rect		1, 1, 184, 14
 				text		"Ray Tracing"
 				font		"fonts/bank"
 				textscale	0.25
@@ -4790,9 +4794,9 @@ windowDef OptionsMenuParent {
 				forecolor	1, 1, 1, 1
 			}
 			choiceDef OSRtxPrimary {
-				rect		213, 1, 99, 14
-				choices		"Off;On;Path Tracing"
-				values		"0;1;2"
+				rect		192, 1, 120, 14
+				choices		"Off;On;Path Tracing;PT + Ray Reconstruction"
+				values		"0;1;2;3"
 				cvar		"dude_rtx"
 				updateGroup	render
 				choiceType	1
@@ -4830,7 +4834,7 @@ windowDef OptionsMenuParent {
 				noevents	1
 			}
 			windowDef OSMaxFpsTitle {
-				rect		1, 1, 205, 14
+				rect		1, 1, 184, 14
 				text		"FPS Limit"
 				font		"fonts/bank"
 				textscale	0.25
@@ -4839,7 +4843,7 @@ windowDef OptionsMenuParent {
 				forecolor	1, 1, 1, 1
 			}
 			choiceDef OSMaxFpsPrimary {
-				rect		213, 1, 99, 14
+				rect		192, 1, 120, 14
 				choices		"Uncapped;50;60;72;120;144;165;240"
 				values		"0;50;60;72;120;144;165;240"
 				cvar		"com_maxFPS"
@@ -4874,7 +4878,7 @@ windowDef OptionsMenuParent {
 				noevents	1
 			}
 			windowDef OSVsyncTitle {
-				rect		1, 1, 205, 14
+				rect		1, 1, 184, 14
 				text		"VSync"
 				font		"fonts/bank"
 				textscale	0.25
@@ -4883,7 +4887,7 @@ windowDef OptionsMenuParent {
 				forecolor	1, 1, 1, 1
 			}
 			choiceDef OSVsyncPrimary {
-				rect		213, 1, 99, 14
+				rect		192, 1, 120, 14
 				choices		"Disabled;Enabled;Adaptive;VRR"
 				values		"0;1;2;3"
 				cvar		"dude_vsync"
@@ -4919,7 +4923,7 @@ windowDef OptionsMenuParent {
 				noevents	1
 			}
 			windowDef OS2Title {
-				rect		1, 1, 205, 14
+				rect		1, 1, 184, 14
 				text		"#str_02153"
 				font		"fonts/bank"
 				textscale	0.25
@@ -4928,7 +4932,7 @@ windowDef OptionsMenuParent {
 				forecolor	1, 1, 1, 1
 			}
 			choiceDef OS2Primary {
-				rect		213, 1, 99, 14
+				rect		192, 1, 120, 14
 				choices		"#str_04222"//320x240;400x300;512x384;
 				values		"3;4;5;6;7;8"//0;1;2;
 				cvar		"r_mode"
@@ -4969,7 +4973,7 @@ windowDef OptionsMenuParent {
 				noevents	1
 			}
 			windowDef OS3Title {
-				rect		1, 1, 205, 14
+				rect		1, 1, 184, 14
 				text		"#str_02154"
 				font		"fonts/bank"
 				textscale	0.25
@@ -4978,7 +4982,7 @@ windowDef OptionsMenuParent {
 				forecolor	1, 1, 1, 1
 			}
 			choiceDef OS3Primary {
-				rect		213, 1, 99, 14
+				rect		192, 1, 120, 14
 				choices		"#str_04221"
 				cvar		"r_fullscreen"
 				updateGroup	render
@@ -5024,7 +5028,7 @@ windowDef OptionsMenuParent {
 				noevents	1
 			}
 			windowDef OSAntialiasTitle {
-				rect		1, 1, 205, 14
+				rect		1, 1, 184, 14
 				text		"#str_04128"
 				font		"fonts/bank"
 				textscale	0.25
@@ -5033,7 +5037,7 @@ windowDef OptionsMenuParent {
 				forecolor	1, 1, 1, 1
 			}
 			choiceDef OSAntialiasPrimary {
-				rect		213, 1, 99, 14
+				rect		192, 1, 120, 14
 				choices		"#str_04231"
 				values		"0;2;4;8;16"
 				cvar		"r_multisamples"
@@ -5074,7 +5078,7 @@ windowDef OptionsMenuParent {
 				noevents	1
 			}
 			windowDef OSAntialiasGl3Title {
-				rect		1, 1, 205, 14
+				rect		1, 1, 184, 14
 				text		"#str_04128"
 				font		"fonts/bank"
 				textscale	0.25
@@ -5083,7 +5087,7 @@ windowDef OptionsMenuParent {
 				forecolor	1, 1, 1, 1
 			}
 			choiceDef OSAntialiasGl3Primary {
-				rect		213, 1, 99, 14
+				rect		192, 1, 120, 14
 				choices		"None;FXAA;SMAA"
 				values		"0;1;2"
 				cvar		"dude_aa"
@@ -5123,7 +5127,7 @@ windowDef OptionsMenuParent {
 				noevents	1
 			}
 			windowDef OSAntialiasVkTitle {
-				rect		1, 1, 205, 14
+				rect		1, 1, 184, 14
 				text		"#str_04128"
 				font		"fonts/bank"
 				textscale	0.25
@@ -5132,9 +5136,9 @@ windowDef OptionsMenuParent {
 				forecolor	1, 1, 1, 1
 			}
 			choiceDef OSAntialiasVkPrimary {
-				rect		213, 1, 99, 14
-				choices		"None;FXAA;SMAA;FSR2"
-				values		"0;1;2;3"
+				rect		192, 1, 120, 14
+				choices		"None;FXAA;SMAA;FSR2;DLSS"
+				values		"0;1;2;3;4"
 				cvar		"dude_aa"
 				updateGroup	render
 				choiceType	1
@@ -5171,7 +5175,7 @@ windowDef OptionsMenuParent {
 				noevents	1
 			}
 			windowDef OS4Title {
-				rect		1, 1, 205, 14
+				rect		1, 1, 184, 14
 				text		"#str_02155"
 				font		"fonts/bank"
 				textscale	0.25
@@ -5180,13 +5184,13 @@ windowDef OptionsMenuParent {
 				forecolor	1, 1, 1, 1
 			}
 			windowDef OS4SliderBG {
-				rect		213, 4, 95, 16
+				rect		192, 4, 166, 16
 				background	"guis/assets/mainmenu/slider_bg"
 				matcolor	0.6, 0.8, 0.8, 0.5
 				noevents	1
 			}
 			sliderDef OS4Primary {
-				rect		213, 5, 71, 8
+				rect		192, 5, 92, 8
 				forecolor	0.8, 1, 1, 1
 				matcolor	1, 1, 1, 1
 				low		0.5
@@ -5219,7 +5223,7 @@ windowDef OptionsMenuParent {
 				noevents	1
 			}
 			windowDef OSGammaTitle {
-				rect		1, 1, 205, 14
+				rect		1, 1, 184, 14
 				text		"Gamma"
 				font		"fonts/bank"
 				textscale	0.25
@@ -5228,13 +5232,13 @@ windowDef OptionsMenuParent {
 				forecolor	1, 1, 1, 1
 			}
 			windowDef OSGammaSliderBG {
-				rect		213, 4, 95, 16
+				rect		192, 4, 166, 16
 				background	"guis/assets/mainmenu/slider_bg"
 				matcolor	0.6, 0.8, 0.8, 0.5
 				noevents	1
 			}
 			sliderDef OSGammaPrimary {
-				rect		213, 5, 71, 8
+				rect		192, 5, 92, 8
 				forecolor	0.8, 1, 1, 1
 				matcolor	1, 1, 1, 1
 				low		0.5
@@ -5284,7 +5288,7 @@ windowDef OptionsMenuParent {
 					noevents	1
 				}
 				windowDef SND1Title {
-					rect		1, 1, 205, 14
+					rect		1, 1, 184, 14
 					text		"#str_04085"
 					font		"fonts/bank"
 					textscale	0.25
@@ -5293,7 +5297,7 @@ windowDef OptionsMenuParent {
 					forecolor	1, 1, 1, 1
 				}
 				choiceDef SND1Primary {
-					rect		213, 1, 99, 14
+					rect		192, 1, 120, 14
 					choices		"#str_04221"
 					values		"2;6"
 					cvar		"s_numberOfSpeakers"
@@ -5332,7 +5336,7 @@ windowDef OptionsMenuParent {
 					noevents	1
 				}
 				windowDef SND2Title {
-					rect		1, 1, 205, 14
+					rect		1, 1, 184, 14
 					text		"#str_02161"
 					font		"fonts/bank"
 					textscale	0.25
@@ -5341,7 +5345,7 @@ windowDef OptionsMenuParent {
 					forecolor	1, 1, 1, 1
 				}
 				choiceDef SND2Primary {
-					rect		213, 1, 99, 14
+					rect		192, 1, 120, 14
 					choices		"#str_04221"
 					cvar		"s_reverse"
 					updateGroup	sound
@@ -5375,7 +5379,7 @@ windowDef OptionsMenuParent {
 					noevents	1
 				}
 				windowDef SND3Title {
-					rect		1, 1, 205, 14
+					rect		1, 1, 184, 14
 					text		"#str_02163"
 					font		"fonts/bank"
 					textscale	0.25
@@ -5384,13 +5388,13 @@ windowDef OptionsMenuParent {
 					forecolor	1, 1, 1, 1
 				}
 				windowDef SND3SliderBG {
-					rect		213, 4, 95, 16
+					rect		192, 4, 166, 16
 					background	"guis/assets/mainmenu/slider_bg"
 					matcolor	0.6, 0.8, 0.8, 0.5
 					noevents	1
 				}
 				sliderDef SND3Primary {
-					rect		213, 5, 71, 8
+					rect		192, 5, 92, 8
 					forecolor	0.8, 1, 1, 1
 					matcolor	1, 1, 1, 1
 					low			-40
@@ -5422,7 +5426,7 @@ windowDef OptionsMenuParent {
 					noevents	1
 				}
 				windowDef SND4Title {
-					rect		1, 1, 205, 14
+					rect		1, 1, 184, 14
 					text		"Sound diversity"
 					font		"fonts/bank"
 					textscale	0.25
@@ -5431,13 +5435,13 @@ windowDef OptionsMenuParent {
 					forecolor	1, 1, 1, 1
 				}
 				windowDef SND4SliderBG {
-					rect		213, 4, 95, 16
+					rect		192, 4, 166, 16
 					background	"guis/assets/mainmenu/slider_bg"
 					matcolor	0.6, 0.8, 0.8, 0.5
 					noevents	1
 				}
 				sliderDef SND4Primary {
-					rect		213, 5, 71, 8
+					rect		192, 5, 92, 8
 					forecolor	0.8, 1, 1, 1
 					matcolor	1, 1, 1, 1
 					low		1
@@ -5477,7 +5481,7 @@ windowDef OptionsMenuParent {
 					noevents	1
 				}
 				windowDef ADV1Title {
-					rect		1, 1, 205, 14
+					rect		1, 1, 184, 14
 					text		"Ambient Occlusion"
 					font		"fonts/bank"
 					textscale	0.25
@@ -5486,7 +5490,7 @@ windowDef OptionsMenuParent {
 					forecolor	1, 1, 1, 1
 				}
 				choiceDef ADV1Primary {
-					rect		213, 1, 99, 14
+					rect		192, 1, 120, 14
 					choices		"Off;On"
 					values		"0;1"
 					cvar		"r_ssao"
@@ -5519,7 +5523,7 @@ windowDef OptionsMenuParent {
 					noevents	1
 				}
 				windowDef ADV2Title {
-					rect		1, 1, 205, 14
+					rect		1, 1, 184, 14
 					text		"AO Baked Maps"
 					font		"fonts/bank"
 					textscale	0.25
@@ -5528,7 +5532,7 @@ windowDef OptionsMenuParent {
 					forecolor	1, 1, 1, 1
 				}
 				choiceDef ADV2Primary {
-					rect		213, 1, 99, 14
+					rect		192, 1, 120, 14
 					choices		"Off;On"
 					values		"0;1"
 					cvar		"r_occlusionMaps"
@@ -5561,7 +5565,7 @@ windowDef OptionsMenuParent {
 					noevents	1
 				}
 				windowDef ADV3Title {
-					rect		1, 1, 205, 14
+					rect		1, 1, 184, 14
 					text		"Tessellation"
 					font		"fonts/bank"
 					textscale	0.25
@@ -5570,7 +5574,7 @@ windowDef OptionsMenuParent {
 					forecolor	1, 1, 1, 1
 				}
 				choiceDef ADV3Primary {
-					rect		213, 1, 99, 14
+					rect		192, 1, 120, 14
 					choices		"Off;On"
 					values		"0;1"
 					cvar		"r_tessellation"
@@ -5603,7 +5607,7 @@ windowDef OptionsMenuParent {
 					noevents	1
 				}
 				windowDef ADV4Title {
-					rect		1, 1, 205, 14
+					rect		1, 1, 184, 14
 					text		"PBR Materials"
 					font		"fonts/bank"
 					textscale	0.25
@@ -5612,7 +5616,7 @@ windowDef OptionsMenuParent {
 					forecolor	1, 1, 1, 1
 				}
 				choiceDef ADV4Primary {
-					rect		213, 1, 99, 14
+					rect		192, 1, 120, 14
 					choices		"Off;On"
 					values		"0;1"
 					cvar		"r_pbr"
@@ -5645,7 +5649,7 @@ windowDef OptionsMenuParent {
 					noevents	1
 				}
 				windowDef ADV5Title {
-					rect		1, 1, 205, 14
+					rect		1, 1, 184, 14
 					text		"Screen Reflections"
 					font		"fonts/bank"
 					textscale	0.25
@@ -5654,7 +5658,7 @@ windowDef OptionsMenuParent {
 					forecolor	1, 1, 1, 1
 				}
 				choiceDef ADV5Primary {
-					rect		213, 1, 99, 14
+					rect		192, 1, 120, 14
 					choices		"Off;On"
 					values		"0;1"
 					cvar		"r_ssr"
@@ -5687,7 +5691,7 @@ windowDef OptionsMenuParent {
 					noevents	1
 				}
 				windowDef ADV6Title {
-					rect		1, 1, 205, 14
+					rect		1, 1, 184, 14
 					text		"Emissive Surfaces"
 					font		"fonts/bank"
 					textscale	0.25
@@ -5696,7 +5700,7 @@ windowDef OptionsMenuParent {
 					forecolor	1, 1, 1, 1
 				}
 				choiceDef ADV6Primary {
-					rect		213, 1, 99, 14
+					rect		192, 1, 120, 14
 					choices		"Off;On"
 					values		"0;1"
 					cvar		"r_emissiveSurfaces"
@@ -5729,7 +5733,7 @@ windowDef OptionsMenuParent {
 					noevents	1
 				}
 				windowDef ADV7Title {
-					rect		1, 1, 205, 14
+					rect		1, 1, 184, 14
 					text		"Soft Particles"
 					font		"fonts/bank"
 					textscale	0.25
@@ -5738,7 +5742,7 @@ windowDef OptionsMenuParent {
 					forecolor	1, 1, 1, 1
 				}
 				choiceDef ADV7Primary {
-					rect		213, 1, 99, 14
+					rect		192, 1, 120, 14
 					choices		"Off;On"
 					values		"0;1"
 					cvar		"r_useSoftParticles"
@@ -5771,7 +5775,7 @@ windowDef OptionsMenuParent {
 					noevents	1
 				}
 				windowDef ADV10Title {
-					rect		1, 1, 205, 14
+					rect		1, 1, 184, 14
 					text		"Volumetrics"
 					font		"fonts/bank"
 					textscale	0.25
@@ -5780,7 +5784,7 @@ windowDef OptionsMenuParent {
 					forecolor	1, 1, 1, 1
 				}
 				choiceDef ADV10Primary {
-					rect		213, 1, 99, 14
+					rect		192, 1, 120, 14
 					choices		"Off;On"
 					values		"0;1"
 					cvar		"r_volumetrics"
@@ -5813,7 +5817,7 @@ windowDef OptionsMenuParent {
 					noevents	1
 				}
 				windowDef ADV11Title {
-					rect		1, 1, 205, 14
+					rect		1, 1, 184, 14
 					text		"Parallax Mapping"
 					font		"fonts/bank"
 					textscale	0.25
@@ -5822,7 +5826,7 @@ windowDef OptionsMenuParent {
 					forecolor	1, 1, 1, 1
 				}
 				choiceDef ADV11Primary {
-					rect		213, 1, 99, 14
+					rect		192, 1, 120, 14
 					choices		"Off;On"
 					values		"0;1"
 					cvar		"r_parallax"
@@ -5855,7 +5859,7 @@ windowDef OptionsMenuParent {
 					noevents	1
 				}
 				windowDef ADV12Title {
-					rect		1, 1, 205, 14
+					rect		1, 1, 184, 14
 					text		"Contact Shadows"
 					font		"fonts/bank"
 					textscale	0.25
@@ -5864,7 +5868,7 @@ windowDef OptionsMenuParent {
 					forecolor	1, 1, 1, 1
 				}
 				choiceDef ADV12Primary {
-					rect		213, 1, 99, 14
+					rect		192, 1, 120, 14
 					choices		"Off;On"
 					values		"0;1"
 					cvar		"r_contactShadows"
@@ -5900,7 +5904,7 @@ windowDef OptionsMenuParent {
 					noevents	1
 				}
 				windowDef ADV13Title {
-					rect		1, 1, 205, 14
+					rect		1, 1, 184, 14
 					text		"Adaptive Shadow Res"
 					font		"fonts/bank"
 					textscale	0.25
@@ -5909,7 +5913,7 @@ windowDef OptionsMenuParent {
 					forecolor	1, 1, 1, 1
 				}
 				choiceDef ADV13Primary {
-					rect		213, 1, 99, 14
+					rect		192, 1, 120, 14
 					choices		"Off;On"
 					values		"0;1"
 					cvar		"r_shadowMapBudgetDownscale"
@@ -5924,14 +5928,17 @@ windowDef OptionsMenuParent {
 		}
 		// --- end SystemAdvanced panel ---
 
-	//POST-PROCESS panel — tonemap/post effects. Eye Adaptation is a toggle;
+	//POST-PROCESS panel — tonemap/post effects. HDR (PP4) sits at the top (y 0), then Eye Adaptation, Film Grain,
+	// Chromatic Aberration (PP1-PP3, one slot down); the rows stay in file order PP1..PP7. Eye Adaptation is a toggle;
 	// Film Grain and Chromatic Aberration are intensity sliders (float cvars).
+	// Motion Blur, CRT Monitor and VHS Tape (rows 5-7) are toggles / a CRT mask choice; they show only on the
+	// backends that run them (gui::dudeBackend, set in SetMainMenuGuiVars).
 		windowDef SystemPostProcess {
 			rect		130, 48, 320, 268
 			visible		0
 
 			windowDef PP1 {
-				rect		0, 0, 320, 16
+				rect		0, 23, 320, 16
 				windowDef PP1L {
 					rect		0, 0, 8, 16
 					background	"gui/mainmenu/select_edge"
@@ -5951,7 +5958,7 @@ windowDef OptionsMenuParent {
 					noevents	1
 				}
 				windowDef PP1Title {
-					rect		1, 1, 205, 14
+					rect		1, 1, 184, 14
 					text		"Eye Adaptation"
 					font		"fonts/bank"
 					textscale	0.25
@@ -5960,7 +5967,7 @@ windowDef OptionsMenuParent {
 					forecolor	1, 1, 1, 1
 				}
 				choiceDef PP1Primary {
-					rect		213, 1, 99, 14
+					rect		192, 1, 120, 14
 					choices		"Off;On"
 					values		"0;1"
 					cvar		"r_hdrEyeAdaptation"
@@ -5973,7 +5980,7 @@ windowDef OptionsMenuParent {
 				}
 			}
 			windowDef PP2 {
-				rect		0, 23, 320, 16
+				rect		0, 46, 320, 16
 				windowDef PP2L {
 					rect		0, 0, 8, 16
 					background	"gui/mainmenu/select_edge"
@@ -5993,7 +6000,7 @@ windowDef OptionsMenuParent {
 					noevents	1
 				}
 				windowDef PP2Title {
-					rect		1, 1, 205, 14
+					rect		1, 1, 184, 14
 					text		"Film Grain"
 					font		"fonts/bank"
 					textscale	0.25
@@ -6002,13 +6009,13 @@ windowDef OptionsMenuParent {
 					forecolor	1, 1, 1, 1
 				}
 				windowDef PP2SliderBG {
-					rect		213, 4, 95, 16
+					rect		192, 4, 166, 16
 					background	"guis/assets/mainmenu/slider_bg"
 					matcolor	0.6, 0.8, 0.8, 0.5
 					noevents	1
 				}
 				sliderDef PP2Primary {
-					rect		213, 5, 71, 8
+					rect		192, 5, 92, 8
 					forecolor	0.8, 1, 1, 1
 					matcolor	1, 1, 1, 1
 					low		0
@@ -6019,7 +6026,7 @@ windowDef OptionsMenuParent {
 				}
 			}
 			windowDef PP3 {
-				rect		0, 46, 320, 16
+				rect		0, 69, 320, 16
 				windowDef PP3L {
 					rect		0, 0, 8, 16
 					background	"gui/mainmenu/select_edge"
@@ -6039,7 +6046,7 @@ windowDef OptionsMenuParent {
 					noevents	1
 				}
 				windowDef PP3Title {
-					rect		1, 1, 205, 14
+					rect		1, 1, 184, 14
 					text		"Chromatic Aberration"
 					font		"fonts/bank"
 					textscale	0.25
@@ -6048,13 +6055,13 @@ windowDef OptionsMenuParent {
 					forecolor	1, 1, 1, 1
 				}
 				windowDef PP3SliderBG {
-					rect		213, 4, 95, 16
+					rect		192, 4, 166, 16
 					background	"guis/assets/mainmenu/slider_bg"
 					matcolor	0.6, 0.8, 0.8, 0.5
 					noevents	1
 				}
 				sliderDef PP3Primary {
-					rect		213, 5, 71, 8
+					rect		192, 5, 92, 8
 					forecolor	0.8, 1, 1, 1
 					matcolor	1, 1, 1, 1
 					low		0
@@ -6065,7 +6072,7 @@ windowDef OptionsMenuParent {
 				}
 			}
 			windowDef PP4 {
-				rect		0, 69, 320, 16
+				rect		0, 0, 320, 16
 				windowDef PP4L {
 					rect		0, 0, 8, 16
 					background	"gui/mainmenu/select_edge"
@@ -6085,7 +6092,7 @@ windowDef OptionsMenuParent {
 					noevents	1
 				}
 				windowDef PP4Title {
-					rect		1, 1, 205, 14
+					rect		1, 1, 184, 14
 					text		"HDR"
 					font		"fonts/bank"
 					textscale	0.25
@@ -6094,10 +6101,142 @@ windowDef OptionsMenuParent {
 					forecolor	1, 1, 1, 1
 				}
 				choiceDef PP4Primary {
-					rect		213, 1, 99, 14
+					rect		192, 1, 120, 14
 					choices		"Off;On"
 					values		"0;1"
 					cvar		"r_hdr"
+					choiceType	1
+					font		"fonts/bank"
+					textscale	0.25
+					textalign	0
+					textaligny	-6
+					forecolor	0.6, 0.8, 0.8, 1
+				}
+			}
+			// DUDE: motion blur (r_motionBlur, docs/motion-blur.md) - Vulkan only (gui::dudeBackend 2), hidden elsewhere
+			windowDef PP5 {
+				rect		0, 92, 320, 16
+				visible		("gui::dudeBackend" == 2)
+				windowDef PP5L {
+					rect		0, 0, 8, 16
+					background	"gui/mainmenu/select_edge"
+					matcolor	0, 0, 0, 1
+					noevents	1
+				}
+				windowDef PP5M {
+					rect		8, 0, 304, 16
+					background	"gui/mainmenu/select_border"
+					matcolor	0, 0, 0, 1
+					noevents	1
+				}
+				windowDef PP5R {
+					rect		312, 0, 8, 16
+					background	"gui/mainmenu/select_angle"
+					matcolor	0, 0, 0, 1
+					noevents	1
+				}
+				windowDef PP5Title {
+					rect		1, 1, 184, 14
+					text		"Motion Blur"
+					font		"fonts/bank"
+					textscale	0.25
+					textalign	0
+					textaligny	-6
+					forecolor	1, 1, 1, 1
+				}
+				choiceDef PP5Primary {
+					rect		192, 1, 120, 14
+					choices		"Off;On"
+					values		"0;1"
+					cvar		"r_motionBlur"
+					choiceType	1
+					font		"fonts/bank"
+					textscale	0.25
+					textalign	0
+					textaligny	-6
+					forecolor	0.6, 0.8, 0.8, 1
+				}
+			}
+			// DUDE: CRT monitor (r_postCrt) - the RHI backends (GL3 + Vulkan); moves up a slot where Motion Blur is hidden
+			windowDef PP6 {
+				rect		0, 92 + 23 * ("gui::dudeBackend" == 2), 320, 16
+				visible		("gui::dudeBackend" != 0)
+				windowDef PP6L {
+					rect		0, 0, 8, 16
+					background	"gui/mainmenu/select_edge"
+					matcolor	0, 0, 0, 1
+					noevents	1
+				}
+				windowDef PP6M {
+					rect		8, 0, 304, 16
+					background	"gui/mainmenu/select_border"
+					matcolor	0, 0, 0, 1
+					noevents	1
+				}
+				windowDef PP6R {
+					rect		312, 0, 8, 16
+					background	"gui/mainmenu/select_angle"
+					matcolor	0, 0, 0, 1
+					noevents	1
+				}
+				windowDef PP6Title {
+					rect		1, 1, 184, 14
+					text		"CRT Monitor"
+					font		"fonts/bank"
+					textscale	0.25
+					textalign	0
+					textaligny	-6
+					forecolor	1, 1, 1, 1
+				}
+				choiceDef PP6Primary {
+					rect		192, 1, 120, 14
+					choices		"Off;Aperture Grille;Shadow Mask;Slot Mask"
+					values		"0;1;2;3"
+					cvar		"r_postCrt"
+					choiceType	1
+					font		"fonts/bank"
+					textscale	0.25
+					textalign	0
+					textaligny	-6
+					forecolor	0.6, 0.8, 0.8, 1
+				}
+			}
+			// DUDE: VHS tape (r_postVhs, runs before the CRT) - the RHI backends (GL3 + Vulkan)
+			windowDef PP7 {
+				rect		0, 115 + 23 * ("gui::dudeBackend" == 2), 320, 16
+				visible		("gui::dudeBackend" != 0)
+				windowDef PP7L {
+					rect		0, 0, 8, 16
+					background	"gui/mainmenu/select_edge"
+					matcolor	0, 0, 0, 1
+					noevents	1
+				}
+				windowDef PP7M {
+					rect		8, 0, 304, 16
+					background	"gui/mainmenu/select_border"
+					matcolor	0, 0, 0, 1
+					noevents	1
+				}
+				windowDef PP7R {
+					rect		312, 0, 8, 16
+					background	"gui/mainmenu/select_angle"
+					matcolor	0, 0, 0, 1
+					noevents	1
+				}
+				windowDef PP7Title {
+					rect		1, 1, 184, 14
+					text		"VHS Tape"
+					font		"fonts/bank"
+					textscale	0.25
+					textalign	0
+					textaligny	-6
+					forecolor	1, 1, 1, 1
+				}
+				choiceDef PP7Primary {
+					rect		192, 1, 120, 14
+					choices		"Off;On"
+					values		"0;1"
+					cvar		"r_postVhs"
 					choiceType	1
 					font		"fonts/bank"
 					textscale	0.25
