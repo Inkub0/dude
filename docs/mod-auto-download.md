@@ -212,6 +212,41 @@ game data from Team Future. This requires adding bare-library assets
 (`tfphobos-win64.dll`, `tfphobos-linux-x86_64.so`) to the tfphobos release and recording
 their SHA-256 in the registry.
 
+## Title game libraries
+
+The Quake 4 and Prey game libraries (built from their SDKs, under the SDK licences, in the `dude-q4` /
+`dude-prey` repositories) use the same transport and checksum, but not the mod flow:
+
+- **Registry:** `game-library-registry.cfg` (repo root, served at
+  `raw.githubusercontent.com/Inkub0/dude/master/game-library-registry.cfg`, cvar
+  `com_gameLibraryRegistryUrl`), merged with the engine's baked list. A file of its own because 0.9.11
+  engines read `mod-registry.cfg` and reject unknown blocks. Grammar: `gameLibrary "dude-q4" { version
+  "0.9.11" name ... repo ... release ... license ... licenseUrl ... asset "<platform>" { url sha256 } }`;
+  one block per library and DUDE version, since a library only loads in the engine version it was built
+  for. Game libraries never answer `FindMod`.
+- **Asset:** the release archive itself (`.tar.gz` on Linux, `.zip` on Windows, one top folder), not a
+  bare library: the SDK licence, README and Quake 4's DUDE data files must come with it.
+- **Flow:** `GameTitle::GameLibraryMissing` (missing or wrong-version library) shows the licence notice
+  and link, the target folder and Download / Open download page / Quit. Download (offered once per run,
+  only when a pin exists for this version and platform, `com_allowModDownload` is on and the executable's
+  folder is writable): `ModDownload_InstallGameLibrary` fetches `.dude-game-library.<ext>` next to the
+  executable (600 s limit), checks the SHA-256, unpacks into `.dude-game-library/` (system `tar
+  --strip-components=1 --no-same-owner` on POSIX, the engine's minizip on Windows, entries with `..` or
+  absolute paths refused), renames each file into place and removes the staging folder and the archive.
+  `LoadGameDLL` then loads the library again, no relaunch. On failure a second dialog says why and
+  points at the release page, then the usual fatal error.
+- **Library from another release:** each library exports `DUDE_GameLibraryVersion()` (since 0.9.12;
+  `DUDE_DEFINE_GAME_LIBRARY_VERSION()` from `framework/DudeVersion.h`, in the library's `Game_local.cpp`),
+  the `DUDE_VERSION` of the checkout it was built against. `LoadGameDLL` reads it right after `GetGameAPI`;
+  a different number, or no symbol (a library from 0.9.11 or older, `DUDE_LAST_UNVERSIONED_LIBRARY`), calls
+  `GameTitle::GameLibraryOutdated`: with a pin for this release it asks Download / Open download page /
+  Keep this one, and Download unloads the library, installs (`GameTitle::InstallGameLibrary`) and loads
+  again; without a pin it warns in the console and keeps the library, so a release whose dude-q4 / dude-prey
+  archives are not up yet still plays. The game interface itself is unchanged (version 1), so older
+  libraries keep loading.
+- **Blocking:** unlike the DLSS download this runs on the main thread: the game cannot start without the
+  library, and the window is hidden while the dialog is up.
+
 ## Open items / future
 
 - macOS and other arches: add assets and platform keys as the DUDE Mod SDK branches build them.

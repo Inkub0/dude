@@ -302,6 +302,10 @@ bool			Sys_GetPath(sysPath_t type, idStr &path);
 // the result against a pinned hash. Returns false on any failure (non-https
 // URL, network/HTTP error, write error). Used by the mod-library auto-download.
 bool			Sys_DownloadURL( const char *url, const char *destPath, int maxSeconds = 120 );	// maxSeconds: the whole transfer (POSIX curl); Windows keeps its per-step timeouts
+// Run a system tool (argv[0] looked up on PATH, NULL-terminated argv) with the dynamic-loader injection variables
+// removed, and wait for it. True only if it ran and exited with status 0. POSIX only (the game-library download
+// unpacks .tar.gz with the system tar); Windows returns false.
+bool			Sys_RunTool( const char *const argv[] );
 
 // use fs_debug to verbose Sys_ListFiles
 // returns -1 if directory was not found (the list is cleared)

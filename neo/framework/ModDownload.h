@@ -51,6 +51,17 @@ bool ModDownload_RegistryLibrary( const char *fsGame, idStr &pathOut );
 // (DlssDownload.cpp). Safe off the main thread (no engine calls).
 bool ModDownload_HashFile( const char *path, idStr &hexOut );
 
+// Title game libraries (Quake 4, Prey; docs/mod-auto-download.md "Title game libraries"): the pinned release
+// archive of library ("dude-q4", "dude-prey") for this DUDE version and platform. False when downloads are off
+// (com_allowModDownload 0) or nothing is pinned for this version / platform.
+bool ModDownload_FindGameLibrary( const char *library, const char *version, const modRegistryMod_t **lib,
+		const modRegistryAsset_t **asset );
+// Download that archive, check its SHA-256, unpack it below its single top folder into destDir (the executable's
+// folder) and remove the download. On failure err says why (for the dialog / fatal error); nothing half-placed
+// is left in staging. Blocking (the game cannot start without the library anyway).
+bool ModDownload_InstallGameLibrary( const modRegistryMod_t &lib, const modRegistryAsset_t &asset, const char *destDir,
+		idStr &err );
+
 // True when downloads are enabled and the registry lists fsGame.
 bool ModDownload_IsRegistryMod( const char *fsGame );
 

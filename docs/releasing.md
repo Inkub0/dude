@@ -6,8 +6,11 @@ for every release.
 
 ## 1. Version
 
-- Bump `ENGINE_VERSION` in `neo/framework/Licensee.h` ("DUDE X.Y" — window title +
-  console). Leave `BUILD_NUMBER` (id's 1305) alone: it's compatibility-relevant.
+- Bump `DUDE_VERSION` in `neo/framework/DudeVersion.h` ("X.Y"; `ENGINE_VERSION` in `Licensee.h` is
+  "DUDE " DUDE_VERSION — window title + console). Leave `BUILD_NUMBER` (id's 1305) alone: it's
+  compatibility-relevant. The Quake 4 / Prey libraries record the same number when built against the
+  bumped checkout (`DUDE_GameLibraryVersion`), so rebuild them after the bump: a library reporting another
+  number makes the engine offer the matching release's download.
 - Commit, merge, push before tagging so the release tag points at the bump.
 
 ## 2. Build both platforms
@@ -304,3 +307,10 @@ Quake 4 (since 0.9.8): tag `vX.Y` in the dude-q4 repository too, push it, and at
 Prey (since 0.9.11): tag `vX.Y` in the dude-prey repository too, push it, and attach the
 `dude-prey-X.Y-*` archives to the DUDE release (or a dude-prey release) — the same user action.
 Prey ships as an **early build** (see the Prey game-library section in step 3).
+
+Game-library download (since 0.9.12): the missing-library dialog downloads the archives from the
+**dude-q4 / dude-prey releases** (not the DUDE release), so each must have a `vX.Y` release carrying
+its two archives. Then add a `gameLibrary` block per library for `X.Y` (URLs + `sha256sum
+dist/release-X.Y/dude-{q4,prey}-X.Y-*`) to `game-library-registry.cfg` **and** the baked copy in
+`neo/framework/ModRegistry.cpp`; the hosted file reaches engines already out, the baked copy works
+offline. Verify the hashes against the uploaded assets, not only the local copies.

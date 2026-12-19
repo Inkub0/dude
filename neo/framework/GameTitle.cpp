@@ -17,6 +17,8 @@ Doom 3 GPL Source Code (see ArbProgram.h for license header)
 #include "framework/GameTitle.h"
 #include "framework/FileSystem.h"
 #include "framework/Licensee.h"
+#include "framework/ModDownload.h"	// the game-library download
+#include "framework/DudeVersion.h"
 #include "sys/sys_public.h"
 #ifndef ID_DEDICATED
 void *GLimp_GetSDLWindow( void );	// renderer/tr_local.h
@@ -27,6 +29,20 @@ void *GLimp_GetSDLWindow( void );	// renderer/tr_local.h
 #ifndef _WIN32
 #include <unistd.h>
 #endif
+
+// The game-library download writes next to the executable: only offered where that works. Tried with a real
+// file, because on Windows a folder's access flags say nothing about UAC (a game under Program Files passes
+// _access( dir, 2 ) but refuses the write).
+static bool GameTitle_DirWritable( const char *dir ) {
+	const idStr probe = idStr( dir ) + "/.dude-write-test";
+	FILE *f = fopen( probe.c_str(), "wb" );
+	if ( f == NULL ) {
+		return false;
+	}
+	fclose( f );
+	remove( probe.c_str() );
+	return true;
+}
 
 idCVar com_title( "com_title", "", CVAR_SYSTEM | CVAR_INIT,
 	"game title to run, chosen at startup: doom3, quake4, prey (empty = detect from fs_basepath)" );
@@ -131,10 +147,15 @@ static const gameTitleProfile_t titleProfiles[GAME_TITLE_COUNT] = {
 		"guis/assets/loading/loading",
 		// fullGameFiles: the last level and its boss map, from pak000 - the 2006 demo stops long before
 		"maps/game/spherebrain.proc maps/game/keeperfortress.proc",
-		// gameLibrary*: none published yet. The game library is built from the Prey SDK under its EULA, in
-		// its own repository (dude-prey, P5: tools/prey/build-preygame.sh); without it run-prey.sh starts
-		// the null game
-		NULL, NULL, NULL,
+		// gameLibrary*: the dude-prey release archive (since 0.9.11, an early build), built from the Prey SDK
+		// under its EULA in its own repository (tools/prey/package-prey.sh); run-prey.sh still starts the
+		// null game when it is missing
+		"https://github.com/Inkub0/dude-prey",
+		"dude-prey",
+		"It is built from Human Head Studios' Prey SDK and is NOT under DUDE's licence (the GPL): "
+		"it is under the Prey SDK licence, included in the archive and binding on you - "
+		"non-commercial use only, copies only free of charge and with that licence attached, "
+		"and only with Prey. Prey support is an early build.",
 		false,							// runByDefault: P5 checks retail (default.cfg binds no run key)
 		1.0f,							// defaultBrightness: retail preyconfig.cfg r_brightness "1"
 		"prey.exe",						// iconExe
@@ -472,82 +493,87 @@ static idStr GameTitle_Wrap( const char *text, int width ) {
 }
 
 #if !defined( ID_DEDICATED ) && SDL_VERSION_ATLEAST( 2, 0, 0 )
+enum gameLibraryChoice_t { GLC_NONE, GLC_QUIT, GLC_OPEN, GLC_DOWNLOAD };
+
 /*
 ================
 GameTitle_DownloadDialog
 
-A message box with the text and two buttons, "Open download page" (opens url in the
-browser) and "Quit". False when no dialog could be shown (no display).
+A message box with the text and up to three buttons: "Download" (offerDownload: DUDE fetches the pinned release
+archive itself, ModDownload_InstallGameLibrary), "Open download page" (opens url in the browser) and quitLabel
+("Quit", or "Keep this one" for an outdated library that still loads).
+GLC_NONE when no dialog could be shown (no display). The game window is hidden while it is up.
 ================
 */
-static bool GameTitle_DownloadDialog( const char *caption, const char *text, const char *url ) {
+static gameLibraryChoice_t GameTitle_DownloadDialog( const char *caption, const char *text, const char *url, bool offerDownload,
+		const char *quitLabel = "Quit", bool isError = true ) {
 	if ( !SDL_WasInit( SDL_INIT_VIDEO ) ) {
-		return false;
+		return GLC_NONE;
 	}
-	// the game window is up by now: a fullscreen one would cover the dialog, and the game
-	// quits after it anyway
+	// the game window is up by now: a fullscreen one would cover the dialog
 	SDL_Window *window = (SDL_Window *)GLimp_GetSDLWindow();
 	if ( window != NULL ) {
 		SDL_HideWindow( window );
 	}
 
-	enum { CHOICE_QUIT, CHOICE_OPEN };
-	SDL_MessageBoxButtonData buttons[2];
+	SDL_MessageBoxButtonData buttons[3];
 	int numButtons = 0;
+	if ( offerDownload ) {
+		const SDL_MessageBoxButtonData dl = { SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, GLC_DOWNLOAD, "Download" };
+		buttons[numButtons++] = dl;
+	}
 #if SDL_VERSION_ATLEAST( 2, 0, 14 )	// SDL_OpenURL
-	const SDL_MessageBoxButtonData open = { SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, CHOICE_OPEN, "Open download page" };
+	const SDL_MessageBoxButtonData open = { offerDownload ? 0u : (unsigned)SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, GLC_OPEN, "Open download page" };
 	buttons[numButtons++] = open;
-	const SDL_MessageBoxButtonData quit = { SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, CHOICE_QUIT, "Quit" };
-#else
-	const SDL_MessageBoxButtonData quit = { SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT | SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, CHOICE_QUIT, "Quit" };
 #endif
+	const SDL_MessageBoxButtonData quit = { SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, GLC_QUIT, quitLabel };
 	buttons[numButtons++] = quit;
 
-	const SDL_MessageBoxData box = { SDL_MESSAGEBOX_ERROR, NULL, caption, text, numButtons, buttons, NULL };
-	int choice = CHOICE_QUIT;
+	const SDL_MessageBoxData box = { ( offerDownload || !isError ) ? SDL_MESSAGEBOX_INFORMATION : SDL_MESSAGEBOX_ERROR, NULL, caption, text,
+		numButtons, buttons, NULL };
+	int choice = GLC_QUIT;
 #if SDL_VERSION_ATLEAST( 3, 0, 0 )
 	if ( !SDL_ShowMessageBox( &box, &choice ) ) {
-		return false;
+		return GLC_NONE;
 	}
 #else
 	if ( SDL_ShowMessageBox( &box, &choice ) != 0 ) {
-		return false;
+		return GLC_NONE;
 	}
 #endif
 #if SDL_VERSION_ATLEAST( 2, 0, 14 )
-	if ( choice == CHOICE_OPEN ) {
+	if ( choice == GLC_OPEN ) {
 		SDL_OpenURL( url );
 	}
 #endif
-	return true;
+	return (gameLibraryChoice_t)choice;
+}
+
+static void GameTitle_ShowGameWindow( void ) {
+	SDL_Window *window = (SDL_Window *)GLimp_GetSDLWindow();
+	if ( window != NULL ) {
+		SDL_ShowWindow( window );
+	}
 }
 #endif
 
-/*
-================
-GameTitle::GameLibraryMissing
-================
-*/
-void GameTitle::GameLibraryMissing( const char *libraryName, bool incompatible ) {
-	const gameTitleProfile_t &title = Get();
-	if ( title.gameLibraryProject == NULL ) {
-		if ( incompatible ) {
-			common->FatalError( "'%s' is not a %s game library for this engine", libraryName, title.displayName );
-		}
-		if ( title.title != GAME_TITLE_DOOM3 ) {
-			// Prey while its game library is not published (docs/prey-port.md P5): built from the dude-prey
-			// repository, or the null game
-			common->FatalError( "couldn't load game dynamic library '%s': build %s's game library (tools/prey/build-preygame.sh), "
-				"or start with +set fs_game %s (run-prey.sh does without the library) to look around %s's maps without gameplay",
-				libraryName, title.displayName, GAME_NULL_LIBRARY, title.displayName );
-		}
-		common->FatalError( "couldn't load game dynamic library '%s'", libraryName );
-		return;
-	}
+// What the missing / outdated library dialogs and the download share: the release for this DUDE version, the archive
+// for this platform, where it goes, and its registry pin (when there is one and downloading can work)
+struct gameLibraryRelease_t {
+	idStr						releasePage;
+	idStr						archive;			// empty: no ready-made archive for this platform
+	idStr						exeDir;
+	const modRegistryMod_t *	pinned;
+	const modRegistryAsset_t *	pinnedAsset;
+	bool						canDownload;
+};
 
-	// the release this build belongs to: ENGINE_VERSION is "DUDE <version>"
-	const char *version = strrchr( ENGINE_VERSION, ' ' );
-	version = ( version != NULL ) ? version + 1 : ENGINE_VERSION;
+// the download is offered once per run, whichever dialog offers it; the one chosen waits here for InstallGameLibrary
+static bool							gameLibraryDownloadOffered = false;
+static const modRegistryMod_t *		gameLibraryPendingLib = NULL;
+static const modRegistryAsset_t *	gameLibraryPendingAsset = NULL;
+
+static void GameTitle_ReleaseFor( const gameTitleProfile_t &title, gameLibraryRelease_t &r ) {
 #if defined( _WIN64 )
 	const char *platform = "win64", *archiveType = ".zip";
 #elif defined( __linux__ ) && defined( __x86_64__ )
@@ -555,31 +581,67 @@ void GameTitle::GameLibraryMissing( const char *libraryName, bool incompatible )
 #else
 	const char *platform = NULL, *archiveType = "";
 #endif
-	const idStr releasePage = va( "%s/releases/tag/v%s", title.gameLibraryProject, version );
-	const idStr archive = ( platform != NULL ) ? va( "%s-%s-%s%s", title.gameLibraryArchive, version, platform, archiveType ) : "";
-	idStr exeDir;
-	if ( Sys_GetPath( PATH_EXE, exeDir ) ) {
-		exeDir.StripFilename();
+	r.releasePage = va( "%s/releases/tag/v%s", title.gameLibraryProject, DUDE_VERSION );
+	r.archive = ( platform != NULL ) ? va( "%s-%s-%s%s", title.gameLibraryArchive, DUDE_VERSION, platform, archiveType ) : "";
+	r.exeDir.Clear();
+	if ( Sys_GetPath( PATH_EXE, r.exeDir ) ) {
+		r.exeDir.StripFilename();
 	}
+	// DUDE can fetch the archive itself (docs/mod-auto-download.md, "Title game libraries"): pinned per DUDE version
+	// in the game-library registry, checked by SHA-256, unpacked next to the executable. Offered on a platform with a
+	// pin, when downloads are allowed (com_allowModDownload) and the folder can be written to
+	r.pinned = NULL;
+	r.pinnedAsset = NULL;
+	r.canDownload = !gameLibraryDownloadOffered && r.exeDir.Length() > 0 && title.gameLibraryArchive != NULL
+		&& ModDownload_FindGameLibrary( title.gameLibraryArchive, DUDE_VERSION, &r.pinned, &r.pinnedAsset )
+		&& GameTitle_DirWritable( r.exeDir.c_str() );
+}
+
+static idStr GameTitle_DownloadOfferText( const gameTitleProfile_t &title, const gameLibraryRelease_t &r ) {
+	return va( "DUDE can download it for you from that release, check it against a known checksum and unpack it "
+		"next to the DUDE executable, in\n    %s\nThe licence above applies to the downloaded library; read it at\n    %s\n"
+		"(its file, EULA.Development Kit.rtf, is placed next to the library).",
+		r.exeDir.c_str(), r.pinned->licenseUrl.IsEmpty() ? title.gameLibraryProject : r.pinned->licenseUrl.c_str() );
+}
+
+/*
+================
+GameTitle::GameLibraryMissing
+================
+*/
+bool GameTitle::GameLibraryMissing( const char *libraryName, bool incompatible ) {
+	const gameTitleProfile_t &title = Get();
+	if ( title.gameLibraryProject == NULL ) {
+		if ( incompatible ) {
+			common->FatalError( "'%s' is not a %s game library for this engine", libraryName, title.displayName );
+		}
+		common->FatalError( "couldn't load game dynamic library '%s'", libraryName );
+		return false;
+	}
+
+	gameLibraryRelease_t r;
+	GameTitle_ReleaseFor( title, r );
 
 	idStr text;
 	if ( incompatible ) {
 		text = va( "The %s game library, %s, is not the one for this version of DUDE (%s).\n\n",
-			title.displayName, libraryName, version );
+			title.displayName, libraryName, DUDE_VERSION );
 	} else {
 		text = va( "DUDE found %s, but not its game library, %s.\n\n", title.displayName, libraryName );
 	}
-	if ( platform != NULL ) {
+	if ( r.archive.Length() > 0 ) {
 		text += va( "The game library is a separate download, from a separate project. For this version of DUDE it is\n"
-			"    %s\nfrom the release page\n    %s\n\n", archive.c_str(), releasePage.c_str() );
+			"    %s\nfrom the release page\n    %s\n\n", r.archive.c_str(), r.releasePage.c_str() );
 	} else {
 		text += va( "The game library is a separate project, with no ready-made download for this platform: "
 			"build it from its source,\n    %s\n\n", title.gameLibraryProject );
 	}
 	text += title.gameLibraryTerms;
 	text += "\n\n";
-	if ( exeDir.Length() > 0 ) {
-		text += va( "Extract the archive next to the DUDE executable, in\n    %s\nand start DUDE again.", exeDir.c_str() );
+	if ( r.canDownload ) {
+		text += GameTitle_DownloadOfferText( title, r );
+	} else if ( r.exeDir.Length() > 0 ) {
+		text += va( "Extract the archive next to the DUDE executable, in\n    %s\nand start DUDE again.", r.exeDir.c_str() );
 	} else {
 		text += "Extract the archive next to the DUDE executable and start DUDE again.";
 	}
@@ -588,13 +650,107 @@ void GameTitle::GameLibraryMissing( const char *libraryName, bool incompatible )
 
 #if !defined( ID_DEDICATED ) && SDL_VERSION_ATLEAST( 2, 0, 0 )
 	const idStr caption = va( incompatible ? "%s game library: wrong version" : "%s game library missing", title.displayName );
-	GameTitle_DownloadDialog( caption.c_str(), text.c_str(), releasePage.c_str() );
+	if ( GameTitle_DownloadDialog( caption.c_str(), text.c_str(), r.releasePage.c_str(), r.canDownload ) == GLC_DOWNLOAD ) {
+		gameLibraryDownloadOffered = true;
+		gameLibraryPendingLib = r.pinned;
+		gameLibraryPendingAsset = r.pinnedAsset;
+		if ( InstallGameLibrary() ) {
+			return true;		// the caller loads it again
+		}
+	}
 #endif
 
-	if ( platform != NULL ) {
+	if ( r.archive.Length() > 0 ) {
 		common->FatalError( "%s game library %s %s - download %s from %s", title.displayName, libraryName,
-			incompatible ? "is for another DUDE version" : "is missing", archive.c_str(), releasePage.c_str() );
+			incompatible ? "is for another DUDE version" : "is missing", r.archive.c_str(), r.releasePage.c_str() );
 	}
 	common->FatalError( "%s game library %s %s - build it from %s", title.displayName, libraryName,
 		incompatible ? "is for another DUDE version" : "is missing", title.gameLibraryProject );
+	return false;
+}
+
+/*
+================
+GameTitle::GameLibraryOutdated
+================
+*/
+bool GameTitle::GameLibraryOutdated( const char *libraryPath, const char *builtFor ) {
+	const gameTitleProfile_t &title = Get();
+	if ( title.gameLibraryProject == NULL || title.gameLibraryArchive == NULL || gameLibraryDownloadOffered ) {
+		return false;
+	}
+	const idStr from = ( builtFor != NULL && builtFor[0] != '\0' ) ? idStr( va( "DUDE %s", builtFor ) )
+		: idStr( "an older DUDE release (before 0.9.12)" );
+	gameLibraryRelease_t r;
+	GameTitle_ReleaseFor( title, r );
+	if ( !r.canDownload ) {
+		common->Warning( "%s game library %s is from %s, not DUDE %s; using it anyway (%s: %s)", title.displayName,
+			libraryPath, from.c_str(), DUDE_VERSION, r.archive.Length() > 0 ? "get the matching one" : "build the matching one",
+			r.archive.Length() > 0 ? va( "%s from %s", r.archive.c_str(), r.releasePage.c_str() ) : title.gameLibraryProject );
+		return false;
+	}
+
+	idStr text = va( "The %s game library next to DUDE,\n    %s\nis from %s; this is DUDE %s.\n\n"
+		"It still loads, but the library made for this release may fix bugs and match changes in the engine. It is\n"
+		"    %s\nfrom the release page\n    %s\n\n", title.displayName, libraryPath, from.c_str(), DUDE_VERSION,
+		r.archive.c_str(), r.releasePage.c_str() );
+	text += title.gameLibraryTerms;
+	text += "\n\n";
+	text += GameTitle_DownloadOfferText( title, r );
+	text += "\n\n\"Keep this one\" starts the game with the library you have.";
+	text = GameTitle_Wrap( text.c_str(), 72 );
+	common->Printf( "\n%s\n\n", text.c_str() );
+
+	gameLibraryDownloadOffered = true;
+#if !defined( ID_DEDICATED ) && SDL_VERSION_ATLEAST( 2, 0, 0 )
+	const idStr caption = va( "%s game library: update available", title.displayName );
+	const gameLibraryChoice_t choice = GameTitle_DownloadDialog( caption.c_str(), text.c_str(), r.releasePage.c_str(), true,
+		"Keep this one", false );
+	if ( choice == GLC_DOWNLOAD ) {
+		gameLibraryPendingLib = r.pinned;
+		gameLibraryPendingAsset = r.pinnedAsset;
+		return true;
+	}
+	if ( choice != GLC_NONE ) {
+		GameTitle_ShowGameWindow();
+	}
+#endif
+	return false;
+}
+
+/*
+================
+GameTitle::InstallGameLibrary
+================
+*/
+bool GameTitle::InstallGameLibrary( void ) {
+	if ( gameLibraryPendingLib == NULL || gameLibraryPendingAsset == NULL ) {
+		return false;
+	}
+	const modRegistryMod_t *lib = gameLibraryPendingLib;
+	const modRegistryAsset_t *asset = gameLibraryPendingAsset;
+	gameLibraryPendingLib = NULL;
+	gameLibraryPendingAsset = NULL;
+
+	const gameTitleProfile_t &title = Get();
+	gameLibraryRelease_t r;
+	GameTitle_ReleaseFor( title, r );
+	idStr err;
+	const bool ok = ModDownload_InstallGameLibrary( *lib, *asset, r.exeDir.c_str(), err );
+#if !defined( ID_DEDICATED ) && SDL_VERSION_ATLEAST( 2, 0, 0 )
+	if ( !ok ) {
+		const idStr failed = GameTitle_Wrap( va( "The download did not work: %s.\n\nThe archive is %s on the release page\n    %s\n"
+			"Extract it next to the DUDE executable, in\n    %s\nand start DUDE again.", err.c_str(), r.archive.c_str(),
+			r.releasePage.c_str(), r.exeDir.c_str() ), 72 );
+		common->Printf( "\n%s\n\n", failed.c_str() );
+		GameTitle_DownloadDialog( va( "%s game library", title.displayName ), failed.c_str(), r.releasePage.c_str(), false,
+			"Continue" );
+	}
+	GameTitle_ShowGameWindow();
+#else
+	if ( !ok ) {
+		common->Warning( "game library download failed: %s", err.c_str() );
+	}
+#endif
+	return ok;
 }

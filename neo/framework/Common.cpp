@@ -4013,9 +4013,11 @@ void idCommonLocal::LoadGameDLL( void ) {
 	}
 
 	if ( !gameDLL ) {
-		// DUDE: a title whose library is a separate download (Quake 4) says which archive
-		// to get and where it goes; otherwise the usual fatal error
-		GameTitle::GameLibraryMissing( dll, false );
+		// DUDE: a title whose library is a separate download (Quake 4, Prey) says which archive
+		// to get and where it goes, and can fetch it (then load again); otherwise the usual fatal error
+		if ( GameTitle::GameLibraryMissing( dll, false ) ) {
+			LoadGameDLL();
+		}
 		return;
 	}
 
@@ -4029,13 +4031,35 @@ void idCommonLocal::LoadGameDLL( void ) {
 		return;
 	}
 
+	// DUDE: a title game library (Quake 4, Prey) from another DUDE release - or from before 0.9.12, when the
+	// libraries started recording theirs (framework/DudeVersion.h) - may still load, but the matching release
+	// is offered on consent; it is unloaded before the download replaces it (Windows cannot replace a loaded DLL)
+	if ( ( title.title == GAME_TITLE_QUAKE4 || title.title == GAME_TITLE_PREY ) && !nullGame ) {
+		dudeGameLibraryVersion_t libVersion = (dudeGameLibraryVersion_t)Sys_DLL_GetProcAddress( gameDLL, DUDE_GAME_LIBRARY_VERSION_SYMBOL );
+		const char *built = ( libVersion != NULL ) ? libVersion() : NULL;
+		if ( idStr::Cmp( ( built != NULL ) ? built : DUDE_LAST_UNVERSIONED_LIBRARY, DUDE_VERSION ) != 0 ) {
+			const idStr builtFor = ( built != NULL ) ? built : "";		// copied: the library goes away below
+			if ( GameTitle::GameLibraryOutdated( s.c_str(), builtFor.c_str() ) ) {
+				Sys_DLL_Unload( gameDLL );
+				gameDLL = 0;
+				if ( GameTitle::InstallGameLibrary() ) {
+					common->Printf( "game library replaced with DUDE %s's; loading it\n", DUDE_VERSION );
+				}
+				LoadGameDLL();		// the new library, or the old one again when the download failed
+				return;
+			}
+		}
+	}
+
 	if ( title.title == GAME_TITLE_PREY && !nullGame ) {
 		// DUDE: Prey's library speaks Prey's interface (prey/GameLoaderPrey.h, docs/prey-port.md 3.10)
 		if ( !GamePrey_Load( (void *)GetGameAPI, &game, &gameEdit ) ) {
 			Sys_DLL_Unload( gameDLL );
 			gameDLL = 0;
 			common->Printf( "'%s' is not a Prey game library for this engine\n", s.c_str() );
-			GameTitle::GameLibraryMissing( dll, true );
+			if ( GameTitle::GameLibraryMissing( dll, true ) ) {
+				LoadGameDLL();		// the release's library was just installed
+			}
 			return;
 		}
 		gameIsPrey = true;
@@ -4044,7 +4068,9 @@ void idCommonLocal::LoadGameDLL( void ) {
 			Sys_DLL_Unload( gameDLL );
 			gameDLL = 0;
 			common->Printf( "'%s' is not a Quake 4 game library for this engine\n", s.c_str() );
-			GameTitle::GameLibraryMissing( dll, true );
+			if ( GameTitle::GameLibraryMissing( dll, true ) ) {
+				LoadGameDLL();		// the release's library was just installed
+			}
 			return;
 		}
 		gameIsQuake4 = true;

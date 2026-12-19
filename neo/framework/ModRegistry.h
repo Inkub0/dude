@@ -31,6 +31,8 @@ struct modRegistryMod_t {
 	idStr						release;	// pinned release tag, e.g. "v1.0.0"
 	idStr						license;	// e.g. "GPLv3"
 	idStr						needsData;	// note about the game data the user must supply
+	idStr						licenseUrl;	// gameLibrary only: where the licence can be read (shown in the dialog)
+	idStr						version;	// gameLibrary only: the DUDE version the library belongs to ("0.9.11")
 	idList<modRegistryAsset_t>	assets;
 
 	const modRegistryAsset_t *	FindAsset( const char *platform ) const;
@@ -52,9 +54,15 @@ public:
 	int							NumMods( void ) const { return mods.Num(); }
 
 	const modRegistryMod_t *	FindMod( const char *fsGame ) const;
+	// A title's game library for one DUDE version (`gameLibrary "<library>" { version "<DUDE version>" ... }`): library is the
+	// title profile's gameLibraryArchive ("dude-q4", "dude-prey"). Its assets are ARCHIVES (.tar.gz / .zip, one top
+	// folder) unpacked next to the executable, unlike a mod's bare library (docs/mod-auto-download.md)
+	const modRegistryMod_t *	FindGameLibrary( const char *library, const char *version ) const;
+	int							NumGameLibraries( void ) const { return gameLibs.Num(); }
 
-	// Adds every mod of other that this registry does not list (by fs_game);
-	// mods this registry already has are kept as they are. Returns how many
+	// Adds every mod of other that this registry does not list (by fs_game),
+	// and every game library it does not list (by library + version);
+	// entries this registry already has are kept as they are. Returns how many
 	// were added. Lets a hosted registry win per mod while the baked-in one
 	// fills the gaps, so an older hosted copy cannot hide a mod this build
 	// knows.
@@ -70,6 +78,7 @@ public:
 private:
 	int							version;
 	idList<modRegistryMod_t>	mods;
+	idList<modRegistryMod_t>	gameLibs;	// key = library name, version = DUDE version
 };
 
 #endif /* !__MODREGISTRY_H__ */

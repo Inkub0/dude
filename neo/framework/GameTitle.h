@@ -133,9 +133,23 @@ void						RequireFullGame( void );
 // The active title's game library is missing (incompatible = it is there but built for
 // another DUDE version). For a title whose library is a separate download
 // (gameLibraryProject), shows a dialog naming the archive for this DUDE version and
-// platform, its terms and where to put it, with a button that opens the release page in
-// the browser; then, for every title, a fatal error. Never returns.
-void						GameLibraryMissing( const char *libraryName, bool incompatible );
+// platform, its terms and where to put it, with buttons that download it (when the
+// game-library registry pins this version: fetched, checked and unpacked next to the
+// executable, docs/mod-auto-download.md) or open the release page in the browser.
+// Returns true only when the library was just installed: the caller loads it again
+// (offered once per run). Otherwise a fatal error, for every title: it never returns.
+bool						GameLibraryMissing( const char *libraryName, bool incompatible );
+
+// The active title's game library loaded but was built for another DUDE release (builtFor, its DUDE_VERSION), or
+// before 0.9.12 when the libraries started recording one (builtFor empty). When this release's archive is pinned
+// and downloading can work, asks the player (Download / Open download page / Keep this one; once per run) and
+// returns true for Download: the caller unloads the library, calls InstallGameLibrary and loads again. Otherwise
+// prints a warning and returns false: the library is used as it is.
+bool						GameLibraryOutdated( const char *libraryPath, const char *builtFor );
+
+// Install the archive GameLibraryOutdated's Download chose (ModDownload_InstallGameLibrary); a failure is shown in a
+// dialog and leaves the old library in place. True when the new library is in place.
+bool						InstallGameLibrary( void );
 
 // The active profile. Doom 3 until Select() has run.
 const gameTitleProfile_t &	Get( void );

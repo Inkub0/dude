@@ -11,7 +11,7 @@
 # when their repositories are there, so a clean build never leaves them behind:
 #   q4base.so  from $Q4GAME_DIR   (default ~/dude-quake4-game, tools/quake4/build-q4game.sh)
 #   prey.so    from $PREYGAME_DIR (default ~/dude-prey-game,   tools/prey/build-preygame.sh)
-# Without prey.so, run-prey.sh falls back to the null game; without q4base.so, run-q4.sh quits.
+# Without prey.so or q4base.so, DUDE offers to download the released library (or quits).
 # DUDE_SKIP_GAMES=1 skips them. A game library that fails to build is a warning, not an error:
 # dude itself is built, and the previous library (if any) stays in place.
 
