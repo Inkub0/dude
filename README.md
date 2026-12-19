@@ -22,7 +22,8 @@ repository, including every file under `neo/shaders/` and files without an expli
 license header, is licensed under the GNU GPLv3 (see COPYING.txt), with an additional
 permission for linking with the Quake 4 SDK game code (COPYING-QUAKE4-EXCEPTION.txt). Third-party
 components (Dear ImGui, VMA, FSR2, NRD, SMAA, stb) keep their original licenses, stated in
-their files. **No game assets are included or redistributable here**: the game data is
+their files; NRD is under NVIDIA's RTX SDKs licence (`neo/libs/nrd/LICENSE.txt`), not an open-source licence, and is
+to be replaced by a DUDE-authored denoiser. **No game assets are included or redistributable here**: the game data is
 proprietary id/Bethesda content; bring your own copy of the game.
 
 ## Features
