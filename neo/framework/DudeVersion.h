@@ -35,7 +35,7 @@ General Public License version 3 or later; see COPYING.txt.
 ===============================================================================
 */
 
-#define DUDE_VERSION						"0.9.11"
+#define DUDE_VERSION						"0.9.12"
 
 #define DUDE_GAME_LIBRARY_VERSION_SYMBOL	"DUDE_GameLibraryVersion"
 // a library without the symbol is from this release or an older one: for a 0.9.11 engine (whose published libraries
