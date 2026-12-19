@@ -1333,6 +1333,7 @@ static void R_CoronaDeform( drawSurf_t *surf ) {
 	static const float cornerLeft[4] = { +1.0f, -1.0f, -1.0f, +1.0f };
 	static const float cornerUp[4]   = { +1.0f, +1.0f, -1.0f, -1.0f };
 	static const idVec2 cornerSt[4]  = { idVec2( 0.0f, 0.0f ), idVec2( 1.0f, 0.0f ), idVec2( 1.0f, 1.0f ), idVec2( 0.0f, 1.0f ) };
+	static const int quadCorner[6]   = { 0, 1, 2, 0, 2, 3 };
 
 	for ( int q = 0; q < quads; q++ ) {
 		const int base = q * 4;
@@ -1354,9 +1355,10 @@ static void R_CoronaDeform( drawSurf_t *surf ) {
 			ac[base + c].st = cornerSt[c];
 		}
 
-		glIndex_t *idx = &newTri->indexes[6 * q];
-		idx[0] = base;		idx[1] = base + 1;	idx[2] = base + 2;
-		idx[3] = base;		idx[4] = base + 2;	idx[5] = base + 3;
+		// two triangles per quad, from the corner table above
+		for ( int k = 0; k < 6; k++ ) {
+			newTri->indexes[6 * q + k] = base + quadCorner[k];
+		}
 	}
 
 	R_FinishDeform( surf, newTri, ac );
