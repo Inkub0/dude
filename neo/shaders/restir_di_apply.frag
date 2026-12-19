@@ -34,8 +34,12 @@
 //   u_aoParms.z           = r_rtReStirDIGiSeparate: the GI bounce was denoised APART (units 9 / 10, same res as u_src) and is added
 //                           back here, before the SH resolve and the spec re-shade - the sum the combined buffer carried.
 //                           0 = none (combined / no GI), 1 = its ReLAX SH output (SH0 YCoCg), 2 = the raw copy (linear)
-//   u_aoParms.w           = r_rtFlashBounce: the weapon lights' bounce (restir_di_flashbounce.frag, units 13 / 14, same res as
-//                           u_src, linear SH0 + SH1, never denoised) is added here too, beside the GI: 1 = on, 0 = none
+//   u_aoParms.w           = r_rtFlashBounce: the weapon lights' bounce (restir_di_flashbounce.frag, unit 13, same res as u_src,
+//                           linear SH0, never denoised) is added as DIFFUSE only, AFTER the SH resolve and the spec re-shade:
+//                           1 = on, 0 = none. Fed into di / sh1 (as it first was), the spec re-shade built a full-res GGX
+//                           highlight from the bounce's direction (the lit spot) on the 8-bit bump normals, which flickered on
+//                           shiny metal as the beam swayed (2026-12-14) - and the RT reflections already show the lit spot on
+//                           shiny surfaces. The RT tier adds it diffuse-only too (rtgi_apply.frag: albedo * gi).
 
 #include "renderparms.glsl"
 #include "restir_di_common.glsl"
@@ -65,8 +69,8 @@ vec3 nrdYCoCgToLinear( vec3 c ) {
 	return max( vec3( t + c.y, c.x + c.z, t - c.y ), vec3( 0.0 ) );
 }
 
-// the DI buffer's radiance / SH1 at t, plus the separately denoised bounce when there is one (u_aoParms.z) and the weapon lights'
-// bounce (u_aoParms.w)
+// the DI buffer's radiance / SH1 at t, plus the separately denoised bounce when there is one (u_aoParms.z). The weapon lights'
+// bounce (u_aoParms.w) is NOT here: flashAt, added diffuse-only after the resolve (header)
 vec3 diSrcAt( vec2 t ) {
 	vec3 v = nrdYCoCgToLinear( texture( u_src, t ).rgb );
 	if ( u_aoParms.z > 0.5 ) {
@@ -74,15 +78,15 @@ vec3 diSrcAt( vec2 t ) {
 		if ( u_aoParms.z < 1.5 ) { float q = g.x - g.z; g = vec3( q + g.y, g.x + g.z, q - g.y ); }	// ReLAX SH0: YCoCg
 		v += max( g, vec3( 0.0 ) );
 	}
-	if ( u_aoParms.w > 0.5 ) { v += max( texture( u_flashSrc, t ).rgb, vec3( 0.0 ) ); }	// the weapon lights' bounce (linear)
 	return v;
 }
 vec3 diSh1At( vec2 t ) {
 	vec3 v = texture( u_sh1, t ).xyz;
 	if ( u_aoParms.z > 0.5 ) { v += texture( u_giSh1, t ).xyz; }
-	if ( u_aoParms.w > 0.5 ) { v += texture( u_flashSh1, t ).xyz; }
 	return v;
 }
+
+vec3 flashAt( vec2 t ) { return max( texture( u_flashSrc, t ).rgb, vec3( 0.0 ) ); }
 
 float linDepth( float raw ) { return -1.0 / ( min( raw, 0.9994 ) * depth_consts.x + depth_consts.y ); }	// positive linear view depth
 
@@ -95,6 +99,8 @@ void main() {
 	vec4 alb = texture( u_albedoBuffer, uv );					// .rgb receiver albedo, .a = skin/flesh SSS flag (gbuffer.frag)
 
 	bool shMode = u_localParam1.w > 0.5;
+	const bool flashOn = u_aoParms.w > 0.5;
+	vec3 flash = vec3( 0.0 );		// the weapon lights' bounce, upscaled like di (diffuse only, below)
 	vec3 di;
 	vec3 sh1 = vec3( 0.0 );
 	float shCosGath = 1.0;	// the reduced-res cosine baked into di, upscaled with the SAME blend as di so it cancels at ANY scale
@@ -122,9 +128,11 @@ void main() {
 			wkArr[k]  = wk;
 			sum  += diSrcAt( gUV ) * wk;
 			if ( shMode ) { sh1 += diSh1At( gUV ) * wk; }
+			if ( flashOn ) { flash += flashAt( gUV ) * wk; }
 			wsum += wk;
 		}
 		di = ( wsum > 1.0e-4 ) ? sum / wsum : diSrcAt( uv );
+		if ( flashOn ) { flash = ( wsum > 1.0e-4 ) ? flash / wsum : flashAt( uv ); }
 		if ( shMode ) {
 			sh1 = ( wsum > 1.0e-4 ) ? sh1 / wsum : diSh1At( uv );
 			// cosGath = the reduced-res cosine baked into di, blended with the EXACT SAME 4-tap weights as di. The gather
@@ -146,6 +154,7 @@ void main() {
 		}
 	} else {
 		di = diSrcAt( uv );
+		if ( flashOn ) { flash = flashAt( uv ); }
 		if ( shMode ) {
 			sh1 = diSh1At( uv );
 			// non-bilateral: di is hardware-bilinear of the reduced buffer, so match it with a pure bilinear 4-tap cosine
@@ -272,6 +281,15 @@ void main() {
 	} else {
 		vec3 B = diDemodFactor( albedo, mt.g, mt.b, u_diffuseModifier.x, u_diffuseModifier.y );
 		lit = di * B * u_localParam0.w;
+	}
+
+	// the weapon lights' bounce, DIFFUSE only (header): its demodulation (restir_di_flashbounce.frag) undone by the same factor -
+	// the diffuse share D under the spec re-shade, else B - so it reads albedo * irradiance, as on the RT tier
+	if ( flashOn ) {
+		const vec3 Bf = ( u_localParam1.w > 1.5 )
+			? albedo * ( 1.0 - mt.g * u_diffuseModifier.x )
+			: diDemodFactor( albedo, mt.g, mt.b, u_diffuseModifier.x, u_diffuseModifier.y );
+		lit += flash * Bf * u_localParam0.w;
 	}
 
 	// AO on direct light, as interaction.frag: ao floored, blended in by r_ssaoDirectLight (diffuse AND the

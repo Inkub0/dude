@@ -46,6 +46,13 @@ layout(location = 2) out vec4 outSh1;
 // FlashVplIn + the gather (the sum over every VPL)
 #include "flash_gather.glsl"
 
+// the world point under screen pixel sf, exactly as diSurfaceAt places one (its nearest depth texel, diSurfacePw)
+vec3 flashPwAt( vec2 sf ) {
+	const ivec2 dsz = textureSize( u_currentDepth, 0 );
+	const float r = texelFetch( u_currentDepth, clamp( ivec2( floor( sf * u_depthTexRecip.xy * vec2( dsz ) ) ), ivec2( 0 ), dsz - 1 ), 0 ).x;
+	return diSurfacePw( sf, -1.0 / ( min( r, 0.9994 ) * depth_consts.x + depth_consts.y ) );
+}
+
 void main() {
 	outSh0 = vec4( 0.0 );	outUnused = vec4( 0.0 );	outSh1 = vec4( 0.0 );
 	const uvec2 ba = floatBitsToUint( u_clipPlane.xy );
@@ -71,11 +78,18 @@ void main() {
 	gscale *= 0.31830988618;							// 1 / pi: the cosine-weighted mean (see the header)
 	if ( !( gscale.r + gscale.g + gscale.b > 0.0 ) ) { return; }
 
+	// the geometric facing (flash_gather.glsl): the four neighbouring depth texels' world points; u_parallaxParms2.x = 0 = off
+	vec3 Ng = vec3( 0.0 );
+	if ( u_parallaxParms2.x > 0.5 ) {
+		Ng = flashGeomNormal( S.Pw, flashPwAt( sfrag - vec2( 1.0, 0.0 ) ), flashPwAt( sfrag + vec2( 1.0, 0.0 ) ),
+			flashPwAt( sfrag - vec2( 0.0, 1.0 ) ), flashPwAt( sfrag + vec2( 0.0, 1.0 ) ), u_modelViewMatrix[3].xyz );
+	}
+
 	FlashVplIn b = FlashVplIn( ba );
 	vec3 rad = vec3( 0.0 );
 	vec3 sh  = vec3( 0.0 );
 	// unscaled sum; SH1 weighs each contribution's luminance AFTER the per-pixel scale (dot( c * gscale, DI_LUM ))
-	flashGather( b, N, nSlot, u_parallaxParms2.w > 0.0, S.Pw, S.Nw, gscale * DI_LUM, rad, sh );
+	flashGather( b, N, nSlot, u_parallaxParms2.w > 0.0, S.Pw, S.Nw, Ng, gscale * DI_LUM, rad, sh );
 	rad *= gscale;
 	if ( any( isnan( rad ) ) || any( isnan( sh ) ) ) { return; }
 	outSh0 = vec4( min( rad, vec3( 65000.0 ) ), 0.0 );

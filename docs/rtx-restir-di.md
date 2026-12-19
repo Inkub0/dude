@@ -1402,6 +1402,15 @@ on screen: the receivers ARE the lit spot (near every surface node), and a haze 
 half the beam), so haze nodes never aggregate. And divergent per-pixel tree walks lose the brute loop's uniform (broadcast)
 buffer reads.
 
+**Diffuse only (2026-12-14, with `feat/restir-flashlight-direct`):** on Path Tracing the bounce used to ride the apply's SH
+resolve + spec re-shade, which gave it a flickering GGX highlight on shiny metal; it is now added diffuse-only, as on the RT
+tier (see "Weapon-light direct term" below).
+
+**Geometric facing (kept):** each VPL is faded by the receiver's geometric facing (`flash_gather.glsl` `flashGeomNormal`,
+saturate( 4 Ng.L )): a face cannot be lit from behind its own plane by its bump normal alone. Tried for the shiny door-frame
+pattern, which it did not remove (that hunt is still open: next step a bounce-only debug view); kept because it is correct on
+its own.
+
 ### Low-res gather + bilateral upsample (2026-12-14, `r_rtFlashBounceRes` default 4)
 
 The bounce is very low-frequency, so the gather now runs at 1/F of the gather grid per axis (F = `r_rtFlashBounceRes`, 1..4;
@@ -1416,3 +1425,50 @@ joins `ComputeGfxCfgSignature`.
 +14.3 ms at full res. **The tree is removed:** at full res it was no faster than the plain sum (13.2 ms vs ~12 ms) and its
 build cost ~0.6 ms (one fragment per node, the root reading all 1024 leaves twice), so the gather is the plain sum over every
 VPL (`flash_gather.glsl`, uniform broadcast reads) and the buffer is back to 4 x 1024 records.
+
+## Weapon-light direct term (`r_rtReStirDIFlashDirect`, 2026-12-14, `feat/restir-flashlight-direct`, default 0)
+
+**What it fixes:** on Path Tracing the first-person weapon lights (flashlight, muzzle flash) were the last lights still lit by
+the forward interaction path, because DI keeps them out of its reservoirs (`r_rtReStirDIDynamicForward`, DIFORWARD): a light
+that sweeps with the camera trails through the denoiser history. So they did not show in the DI debug views and were shaded
+by a different model (raster interaction + the hybrid RT shadow mask) than every other light on the tier.
+
+**How:** `restir_di_flashdirect.frag` shades each weapon light (`s_sceneFastRows`, max 2) at EVERY pixel, at full resolution,
+with the DI's own functions: `diSurfaceAt` (surface), `diShadePlaced` (cookie + falloff textures, colour, N.L),
+`diMaterialResponse` (GGX + Fresnel + metal floor + diffuse share) and `traceVisibility` (one shadow ray, grates included).
+No random light pick, so no noise, so no denoiser and no lag: the light moves in the same frame as the camera. Additive into
+the HDR scene right after the DI apply, with the apply's AO terms (SSAO on direct light, light-aware share and micro-shadows
+with the exact light direction, occlusion maps). The forward loop skips these lights' opaque world draws exactly as for
+DI-covered lights (`RB_RHI_LightDeferred`, the `s_sceneFastDefs` lightDef indices); the view weapon and translucents keep
+their forward draws (weapon: the inline ray, body excluded). Decided in the DI pass, before the light loop
+(`RB_RHI_ReStirDIFlashDirectPrep`), so the skip and the draw cannot disagree within a view. DI debug views 1 / 2 add the term
+as irradiance (the overlay's units).
+
+**Gates:** `r_rtReStirDIDynamicForward` 1 (else the weapon lights ride DI's reservoirs), `r_pbr` 1 (the DI material is
+Lambert-only without it), an RT scene (TLAS). Otherwise the forward draw stays. The RT tier is unchanged: it has no
+ray-traced direct shading for any light.
+
+**Fidelity:** shadows are HARD (one ray, as Doom 3's stencil shadows) instead of the hybrid tier's blurred mask; grates keep
+their soft coverage (`r_rtShadowBlur` parity in `traceVisibility`). Specular uses the G-buffer's spec-map luminance (the DI
+material) rather than the forward draw's spec colour. No skin wrap (the apply's SSS warms the SH path only). Scope:
+`restir.di.flash.direct`.
+
+**First test (12-14):** works, but (1) dimmer than the forward flashlight, (2) a repeating pattern on shiny surfaces, (3) ~20%
+fps. Changes: (2) the G-buffer normal is normalized, so the forward draw's Toksvig widening is lost and the full-res GGX lobe
+aliased with the normal map's tiling: specular AA from the neighbouring normal texels (Tokuyoshi & Kaplanyan 2019). (3) The
+pass is scissored to the union of the weapon lights' scissor rects, and the material is read only where a light's cookie
+reaches (the irradiance test first). (1) Unresolved at first: a temporary bisect cvar (no shadow ray / no AO / no specular / no specular AA, removed
+since). Second test: the bisect changed nothing, because the term itself was ~black: `depthTexRecip` carried the
+apply's uv -> tc scale (w / uploadW) where `diSurfaceAt` takes the gather's pixel -> tc (1 / uploadW at full res), so every
+surface was rebuilt from the edge depth texel; what lit shiny surfaces was the reflections. Fixed. Third test: an upside-down copy of the
+scene inside the beam - the pass addressed the surface by `var_TexCoord`, which runs bottom-up in that pass, so every pixel
+shaded its vertically mirrored pixel's surface. It now uses `gl_FragCoord`, as the gather does. Fourth test: brightness right, cost
+0.18 ms with the light on (0.065 ms off), frame time unchanged; the shiny-surface pattern stayed. Cause: the normal buffer is
+RGBA8 (a step of 2/255 per component), and a mirror-smooth GGX lobe only a step or two wide breaks into contours that repeat
+with the normal map; neighbouring texels quantize alike, so the variance AA cannot see it. (That diagnosis was WRONG, and
+the lobe floor tried for it was removed again.) Fifth test: the pattern stayed with `r_rtReStirDIFlashDirect 0` and went only
+with `r_rtFlashBounce 0` (not with its res or grid): the cause was the WEAPON-LIGHT BOUNCE, which `restir_di_apply.frag`
+added into di / sh1 BEFORE the SH resolve and the spec re-shade - so it got a full-res GGX highlight from the bounce's
+direction (the lit spot) on the 8-bit bump normals, flickering on shiny metal as the beam swayed, and doubling what the RT
+reflections already show. The apply now adds the bounce DIFFUSE only (albedo x irradiance) after the resolve, as the RT tier
+does (`rtgi_apply.frag`). Not visible in the DI debug views, which never draw the bounce.

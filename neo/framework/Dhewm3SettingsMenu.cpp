@@ -6050,6 +6050,12 @@ static void DrawDbgGroup_ReStirDI()
 		"anyway. Every other light (including moving, flickering and (re)appearing lights) rides DI + the gradient "
 		"confidence, which resets NRD history exactly where the lighting changes. 0 = every light through DI "
 		"(laggy flashlight; A/B only). (r_rtReStirDIDynamicForward)" );
+	if ( r_rtReStirDI.GetBool() && r_rtReStirDIDynamicForward.GetBool() ) {
+		CvarCheckbox( "Weapon Lights Shaded by DI", r_rtReStirDIFlashDirect, "Shade the flashlight and muzzle flashes per pixel "
+			"with the same material and ray-traced shadow as every other light, instead of the forward draw. Every pixel traces "
+			"them (no random light pick), so there is no noise, no denoiser and no lag, and they show in the DI debug views. "
+			"Their shadows are hard (one ray), like Doom 3's. Needs PBR. (r_rtReStirDIFlashDirect)" );
+	}
 	if ( r_rtReStirDI.GetBool() ) {
 		DrawFlashBounceControls();					// Path Tracing: the bounce rides the DI apply (the RT GI group shows it otherwise)
 	}
