@@ -69,6 +69,7 @@ Design decisions taken:
 | RT shadow blur staggered refresh (r_rtShadowBlurStagger) | — | — | — | — | — | on (RTX) |
 | RT reflection trace resolution (r_rtReflResScale) | — | — | — | — | — | 1/2 (RTX) |
 | volumetric lighting (r_volumetrics) | — | — | — | — | — | on (RTX) |
+| weapon-light bounce (r_rtFlashBounce) | — | — | — | — | — | on (Path Tracing, ± Ray Reconstruction) |
 | reflection scale | 1.0 | 1.0 | 0.7 | 0.7 | 0.7 | 0.7 |
 | texture compression (GL only; VK always uncompressed) | DXT | DXT | DXT | off | off | off |
 | texture size (downsize / ignoreHighQuality reset) | full | full | full | full | full | full |

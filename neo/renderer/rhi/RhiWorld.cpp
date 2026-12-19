@@ -525,6 +525,13 @@ static int						rhiFlashLowW = 0, rhiFlashLowH = 0;
 static int						rhiFlashBounceF = 1;						// this frame's F (RB_RHI_FlashBounceEnsure)
 static bool						rhiFlashBounceThisView = false;				// the apply adds rhiFlashBounceRT this view
 static bool						rhiRtgiFlashThisView = false;				// RT tier: rtgi_apply adds rhiFlashBounceRT this view
+// r_rtReStirDIFlashDirect (docs/rtx-restir-di.md "Weapon-light direct term"): the weapon lights' direct light, shaded per pixel
+// by restir_di_flashdirect.frag. Ready = its uniforms (the gather's, re-targeted to the full view) are packed this view; Lit =
+// the DI apply draws it and the forward loop skips these lights' opaque world draws (RB_RHI_LightDeferred). Debug views draw
+// it as irradiance (ready, not lit).
+static bool						rhiFlashDirectReadyThisView = false;
+static bool						rhiFlashDirectLitThisView = false;
+static rhi::RenderParams		rhiFlashDirectParms;
 static void RB_RHI_RtgiFogCoefs( const viewDef_t *viewDef, float &strength, float &coef );	// defined with RB_RHI_RtgiApply below
 // ReSTIR DI world-only G-buffer: when DI lights the scene, the normal + depth prepasses run in two phases - the
 // WORLD first, the DI chain on that (depth / normals / albedo / velocity without the weapon), then the view weapon
@@ -5796,6 +5803,7 @@ void RB_RHI_ResetWorldTargets( void ) {
 	rhiReStirDIGiRT = 0;	rhiReStirDIGiW = rhiReStirDIGiH = 0;	rhiReStirDIGiPrevValid = false;	// the separate bounce's NRD input
 	rhiFlashVplBuf = 0;	rhiFlashVplAddr = 0;	rhiFlashVplRT = 0;	rhiFlashVplW = rhiFlashVplH = 0;	// r_rtFlashBounce
 	rhiFlashBounceRT = 0;	rhiFlashBounceW = rhiFlashBounceH = 0;	rhiFlashBounceThisView = false;	rhiRtgiFlashThisView = false;
+	rhiFlashDirectReadyThisView = false;	rhiFlashDirectLitThisView = false;
 	rhiFlashLowRT = 0;	rhiFlashLowW = rhiFlashLowH = 0;
 	s_sceneLightSlotFrame[0] = s_sceneLightSlotFrame[1] = s_sceneLightSlotFrame[2] = -1;
 	rhiRtaoVelRT = 0;			rhiRtaoVelW = rhiRtaoVelH = 0;
@@ -7807,7 +7815,29 @@ static bool RB_RHI_SceneLightCovered( const viewDef_t *viewDef, int lightDefInde
 // first-person weapon lights), recorded by RB_RHI_GatherSceneLightsFill after its sort; valid with the cached fill of the view
 static const int RT_FAST_ROWS_MAX = 2;
 static int s_sceneFastRows[ RT_FAST_ROWS_MAX ] = { 0, 0 };
+static int s_sceneFastDefs[ RT_FAST_ROWS_MAX ] = { -1, -1 };		// r_rtReStirDIFlashDirect: those rows' lightDef indices
 static int s_sceneFastRowCount = 0;
+// The forward loop's "the deferred path lights this light's opaque world surfaces" test: the lights ReSTIR DI covers (Stage D),
+// plus, under r_rtReStirDIFlashDirect, the weapon lights restir_di_flashdirect.frag shades this view (s_sceneFastDefs, valid with
+// the cached fill of the view). Both keep their view-weapon and translucent draws forward.
+static bool RB_RHI_LightDeferred( const viewDef_t *viewDef, const viewLight_t *vl ) {
+	if ( !rhiReStirDIApplyThisView || vl == NULL || vl->lightDef == NULL || vl->lightShader->IsAmbientLight() ) {
+		return false;
+	}
+	const int idx = vl->lightDef->index;
+	if ( RB_RHI_SceneLightCovered( viewDef, idx ) ) {
+		return true;
+	}
+	if ( !rhiFlashDirectLitThisView || s_sceneLightCacheView != viewDef || s_sceneLightCacheFrame != tr.frameCount ) {
+		return false;
+	}
+	for ( int k = 0; k < s_sceneFastRowCount && k < RT_FAST_ROWS_MAX; k++ ) {
+		if ( s_sceneFastDefs[ k ] == idx ) {
+			return true;
+		}
+	}
+	return false;
+}
 static int s_diSkipDark = 0, s_diSkipSuppressed = 0, s_diSkipCapacity = 0, s_diSkipNoShader = 0, s_diSkipFogBlendAmb = 0;
 
 // The hybrid RT shadow blur's per-light blur scale (docs/rtx-shadow-blur.md): a length in world units - the radius a
@@ -8380,6 +8410,7 @@ static int RB_RHI_GatherSceneLightsFill( rhi::RHI *r, const viewDef_t *viewDef, 
 	static RtReflLightGPU lights[ RT_REFL_MAX_LIGHTS ];
 	static RtReflLightGPU sorted[ RT_SCENE_MAX_ROWS ];
 	static float          sortKey[ RT_REFL_MAX_LIGHTS ];
+	static int            rowDef[ RT_REFL_MAX_LIGHTS ];		// lights[ k ]'s lightDef index (s_sceneFastDefs)
 	int n = 0;
 	// Lights that are ALSO in this view carry evaluated shader registers: use them so a flickering /
 	// strobing / fading light does the same in the reflection and in its volumetric shaft. Off-view lights
@@ -8435,7 +8466,7 @@ static int RB_RHI_GatherSceneLightsFill( rhi::RHI *r, const viewDef_t *viewDef, 
 		RtReflLightGPU row;
 		float key = 0.0f;
 		switch ( RB_RHI_SceneLightRow( ctx, i, ld, viewLightOf[ i ], nAmb >= RT_AMB_MAX_ROWS, row, key ) ) {
-		case SCENE_ROW_LIGHT:	lights[ n ] = row; sortKey[ n ] = key; n++; break;
+		case SCENE_ROW_LIGHT:	lights[ n ] = row; sortKey[ n ] = key; rowDef[ n ] = i; n++; break;
 		case SCENE_ROW_AMBIENT:	ambRows[ nAmb++ ] = row; break;
 		default:				break;
 		}
@@ -8451,7 +8482,10 @@ static int RB_RHI_GatherSceneLightsFill( rhi::RHI *r, const viewDef_t *viewDef, 
 	for ( int i = 0; i < nFog; i++ ) { sorted[ n + i ] = fogs[ i ]; }		// fog volumes ride behind the lights
 	// r_rtFlashBounce: the first DIFORWARD rows (the flashlight, a muzzle flash) in buffer order, so the VPL pass reads them directly
 	for ( int i = 0; i < n && s_sceneFastRowCount < RT_FAST_ROWS_MAX; i++ ) {
-		if ( ( sorted[ i ].flags & 32u ) != 0u ) { s_sceneFastRows[ s_sceneFastRowCount++ ] = i; }
+		if ( ( sorted[ i ].flags & 32u ) != 0u ) {
+			s_sceneFastDefs[ s_sceneFastRowCount ] = rowDef[ order[ i ] ];
+			s_sceneFastRows[ s_sceneFastRowCount++ ] = i;
+		}
 	}
 	s_sceneFogCount = nFog;
 	// E2 v3: the EMITTER rows, behind the fog rows (the fog consumers index [n, n + nFog) and never see them; DI, the
@@ -11337,7 +11371,8 @@ static void RB_RHI_FlashBounceVpls( rhi::RHI *r, rhi::RenderParams &fp, rhi::Sha
 	fp.clipPlane[3] = (float)nSlot;
 	const unsigned int rows[2] = { (unsigned int)s_sceneFastRows[0], (unsigned int)( nSlot > 1 ? s_sceneFastRows[1] : 0 ) };
 	// only the VPL pass reads the rows (its copy below); the gathers read .y = r_rtFlashBounceRes (RB_RHI_FlashBounceGather)
-	fp.parallaxParms2[0] = 0.0f;
+	// .x = 1: the gathers fade each VPL by the receiver's GEOMETRIC facing (flash_gather.glsl flashGeomNormal)
+	fp.parallaxParms2[0] = 1.0f;
 	fp.parallaxParms2[1] = 0.0f;
 	fp.parallaxParms2[2] = Max( 0.0f, r_rtFlashBounceScale.GetFloat() );
 	// r_rtFlashBounceHaze: the beam's glow through the haze - sigma_s exactly as vol_march (0.001 per unit at
@@ -11420,6 +11455,100 @@ static void RB_RHI_ReStirDIFlashBounce( rhi::RHI *r, const diPassCtx_t &c, const
 	// 2. the gather on the DI grid, unpacked, on the gather's units 0-3 (+ 3. the upsample)
 	RB_RHI_FlashBounceGather( r, fp, bounceProg, upProg, c.diDepthImg, c.diAlbedoImg, c.diMatImg, "restir.di.flash.gather", "restir.di.flash.up" );
 	rhiFlashBounceThisView = true;
+}
+
+// r_rtReStirDIFlashDirect (docs/rtx-restir-di.md "Weapon-light direct term"): pack restir_di_flashdirect.frag's uniforms from the
+// gather's (gp: the same lights, TLAS, cookies, grates and material inputs) for the FULL view, and decide whether it lights the
+// weapon lights this view. Runs in the DI pass, BEFORE the light loop, so the forward skip (RB_RHI_LightDeferred) and the apply's
+// draw can never disagree within a view. Debug views (no apply) get the uniforms too and draw the term as irradiance.
+static void RB_RHI_ReStirDIFlashDirectPrep( rhi::RHI *r, const diPassCtx_t &c, const rhi::RenderParams &gp ) {
+	rhiFlashDirectReadyThisView = false;
+	rhiFlashDirectLitThisView = false;
+	// needs the weapon lights out of DI (DIFORWARD rows to shade), an RT scene for the shadow ray, and the PBR material model
+	// (r_pbr 0's Lambert-only DI material would drop the specular the forward path draws)
+	if ( !r_rtReStirDIFlashDirect.GetBool() || !r_rtReStirDIDynamicForward.GetBool() || !r_pbr.GetBool()
+			|| c.tlas == 0 || c.lightAddr == 0 || s_sceneFastRowCount <= 0
+			|| c.w <= 0 || c.h <= 0 || c.uploadW <= 0 || c.uploadH <= 0
+			|| r->LoadShader( "restir_di_flashdirect" ) == 0 ) {
+		return;
+	}
+	rhi::RenderParams &fp = rhiFlashDirectParms;
+	fp = gp;
+	fp.screenCorrection[0] = 1.0f / c.w;							// one fragment = one view pixel
+	fp.screenCorrection[1] = 1.0f / c.h;
+	// the gather's convention (diSurfaceAt): SCREEN PIXEL -> depth tc, i.e. ( w / rw ) / uploadW with rw = w. NOT the apply's
+	// uv -> tc ( w / uploadW ): with that every depth read landed w times too far out, clamped to the edge texel, and the
+	// rebuilt surfaces sat nowhere near the light (2026-12-14: the term was ~black, only reflections lit shiny surfaces)
+	fp.depthTexRecip[0] = 1.0f / c.uploadW;
+	fp.depthTexRecip[1] = 1.0f / c.uploadH;
+	fp.localParam1[2] = 0.0f;										// no checkerboard
+	fp.shadowFalloffS[2] = 0.0f;									// the FULL material response (not the spec re-shade's irradiance)
+	const int nSlot = Min( s_sceneFastRowCount, RT_FAST_ROWS_MAX );
+	const unsigned int rows[2] = { (unsigned int)s_sceneFastRows[0], (unsigned int)( nSlot > 1 ? s_sceneFastRows[1] : 0 ) };
+	memcpy( &fp.clipPlane[0], rows, sizeof( rows ) );				// bit-cast row indices
+	fp.clipPlane[2] = (float)nSlot;
+	fp.clipPlane[3] = 0.0f;
+	memset( fp.parallaxParms2, 0, sizeof( fp.parallaxParms2 ) );
+	memset( fp.aoParms, 0, sizeof( fp.aoParms ) );
+	memset( fp.occlusionParms, 0, sizeof( fp.occlusionParms ) );
+	rhiFlashDirectReadyThisView = true;
+	rhiFlashDirectLitThisView = c.diApply;
+}
+
+// draws the weapon-light direct term into the open HDR scene pass (additive), lit = the apply's units (albedo / material / AO),
+// else the debug views' irradiance. The caller has set the full-view viewport + scissor.
+static void RB_RHI_ReStirDIFlashDirectDraw( rhi::RHI *r, const viewDef_t *viewDef, bool lit, rhi::ImageHandle albedoImg, rhi::ImageHandle matImg ) {
+	rhi::ShaderHandle prog = r->LoadShader( "restir_di_flashdirect" );
+	if ( !prog || !rhiFlashDirectReadyThisView || viewDef == NULL ) {
+		return;
+	}
+	// only the screen the weapon lights reach: the union of their scissor rects (the frontend's, the very rect their forward
+	// draws were clipped to). A light this view has no viewLight for lights nothing on screen.
+	idScreenRect sc;
+	sc.Clear();
+	for ( const viewLight_t *vl = viewDef->viewLights; vl != NULL; vl = vl->next ) {
+		if ( vl->lightDef == NULL ) {
+			continue;
+		}
+		for ( int k = 0; k < s_sceneFastRowCount && k < RT_FAST_ROWS_MAX; k++ ) {
+			if ( s_sceneFastDefs[ k ] == vl->lightDef->index ) {
+				sc.Union( vl->scissorRect );
+			}
+		}
+	}
+	if ( sc.IsEmpty() ) {
+		return;
+	}
+	rhi::RenderParams fp = rhiFlashDirectParms;
+	fp.parallaxParms2[0] = lit ? 0.0f : 1.0f;
+	fp.parallaxParms2[1] = 0.0f;
+	bool aoOn = false;
+	if ( lit ) {
+		// AO on direct light, as RB_RHI_ReStirDIApply / RB_RHI_FillSsaoParms
+		const float aoDirect = idMath::ClampFloat( 0.0f, 1.0f, r_ssaoDirectLight.GetFloat() );
+		aoOn = rhiSsaoAppliedThisView && rhiSsaoResultRT != 0 && aoDirect > 0.0f;
+		fp.occlusionParms[0] = aoOn ? 1.0f : 0.0f;
+		fp.aoParms[0] = idMath::ClampFloat( 0.0f, 1.0f, r_aoLightAware.GetFloat() );
+		fp.aoParms[1] = r_aoMicroShadows.GetBool() ? 1.0f : 0.0f;
+		fp.aoParms[2] = aoDirect;
+		fp.aoParms[3] = idMath::ClampFloat( 0.0f, 1.0f, r_ssaoFloor.GetFloat() );
+		fp.occlusionParms[2] = ( r_occlusionMaps.GetBool() && R_BackendSupportsEnhancements() )
+			? Max( RB_RHI_OcclusionSourceScale( true ), RB_RHI_OcclusionSourceScale( false ) )
+			  * idMath::ClampFloat( 0.0f, 1.0f, r_occlusionMapDirect.GetFloat() )
+			: 0.0f;
+	}
+	r->GpuScopeBegin( "restir.di.flash.direct" );
+	RB_RHI_BindUnit( 0, globalImages->currentDepthImage );
+	RB_RHI_BindRTUnit( r, 1, rhiNormalResultRT );
+	if ( lit && albedoImg != 0 ) { RB_RHI_BindRTImage( r, 2, albedoImg ); } else { RB_RHI_BindUnit( 2, globalImages->whiteImage ); }
+	if ( lit && matImg != 0 )    { RB_RHI_BindRTImage( r, 3, matImg ); }    else { RB_RHI_BindUnit( 3, globalImages->blackImage ); }
+	if ( aoOn ) { RB_RHI_BindRTUnit( r, 5, rhiSsaoResultRT ); } else { RB_RHI_BindUnit( 5, globalImages->whiteImage ); }
+	backEnd.currentScissor = sc;
+	r->SetScissor( viewDef->viewport.x1 + sc.x1, viewDef->viewport.y1 + sc.y1, sc.x2 + 1 - sc.x1, sc.y2 + 1 - sc.y1 );
+	RB_RHI_DrawFullscreen( r, prog, fp, 0, GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE );
+	// back to the full view (RB_RHI_ReStirDIApply's rule: the next surface draw re-applies its own rect from there)
+	RB_RHI_SetViewViewportScissor( r, viewDef, viewDef->viewport.x2 - viewDef->viewport.x1 + 1, viewDef->viewport.y2 - viewDef->viewport.y1 + 1 );
+	r->GpuScopeEnd();
 }
 
 static void RB_RHI_ReStirDIDenoise( rhi::RHI *r, const diPassCtx_t &c, rhi::ImageHandle diConfImg, rhi::RenderTargetHandle diGuideRT, rhi::ImageHandle nrdVel, int diMainF, bool diCut, bool giSep ) {
@@ -11530,6 +11659,8 @@ static void RB_RHI_ReStirDIPass( rhi::RHI *r, const viewDef_t *viewDef ) {
 	rhiReStirDIDenoisedThisView = false;	// reset on every early-out (the debug overlay gates on it)
 	rhiReStirDIGiSepThisView = false;		// (the separate bounce: decided at the gather, below)
 	rhiFlashBounceThisView = false;			// r_rtFlashBounce: decided after the gather, below
+	rhiFlashDirectReadyThisView = false;	// r_rtReStirDIFlashDirect: decided after the gather, below
+	rhiFlashDirectLitThisView = false;
 	rhiReStirDIGiDenoisedThisView = false;
 	rhiReStirDIApplyThisView = false;		// Stage D: set below only when DI will light this view (the forward loop + apply key off it)
 	rhiReStirDIAppliedThisView = false;
@@ -11690,6 +11821,7 @@ static void RB_RHI_ReStirDIPass( rhi::RHI *r, const viewDef_t *viewDef ) {
 		rhiReStirDIGiSepThisView = false;		// no NRD input: the bounce of this view is lost (one frame), never mis-added
 	}
 	RB_RHI_ReStirDIFlashBounce( r, c, parms );		// r_rtFlashBounce: the weapon lights' bounce, every frame (default off: no-op)
+	RB_RHI_ReStirDIFlashDirectPrep( r, c, parms );	// r_rtReStirDIFlashDirect: the weapon lights' direct term (default off: no-op)
 
 	const rhi::ImageHandle diGradConfImg = rhiDlssRRNoisyThisView ? 0	// RR2: no NRD to feed
 		: RB_RHI_ReStirDIGradient( r, c, parms, diPrevSideValid, diPrevSide, diPrevCb, nrdVel, diMainF );
@@ -13186,6 +13318,11 @@ void RB_RHI_ReStirDIApply( rhi::RHI *r, const viewDef_t *viewDef ) {
 	RB_RHI_DrawFullscreen( r, prog, parms, srcImg, GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE,
 		flashAdd ? flashSrcImg : 0, flashAdd ? flashSh1Img : 0 );
 	RB_RHI_ForgetTexBinds();
+	// r_rtReStirDIFlashDirect: the weapon lights' direct light, which the forward loop skipped for the opaque world this view
+	if ( rhiFlashDirectLitThisView ) {
+		RB_RHI_ReStirDIFlashDirectDraw( r, viewDef, true, albedoImg, matImg );
+		RB_RHI_ForgetTexBinds();
+	}
 	rhiReStirDIAppliedThisView = true;
 }
 
@@ -13285,6 +13422,12 @@ void RB_RHI_ReStirDIDebugOverlay( rhi::RHI *r, const viewDef_t *viewDef ) {
 	if ( giDbg != 0 ) { RB_RHI_BindRTImage( r, 9, giDbg ); } else { RB_RHI_BindUnit( 9, globalImages->blackImage ); }
 	RB_RHI_DrawFullscreen( r, prog, parms, srcImg );	// u_src = DI radiance (weapon reads as no-DI, like rtgi_debug)
 	RB_RHI_ForgetTexBinds();
+	// r_rtReStirDIFlashDirect: the weapon lights' direct term as irradiance (the overlay's units) over views 1 / 2, so the
+	// flashlight shows in the DI views as it lights the scene under the apply
+	if ( viewMode == 0 && rhiFlashDirectReadyThisView ) {
+		RB_RHI_ReStirDIFlashDirectDraw( r, viewDef, false, 0, 0 );
+		RB_RHI_ForgetTexBinds();
+	}
 }
 
 /*
@@ -15424,8 +15567,7 @@ static void RB_RHI_PlanCubeDownscale( rhi::RHI *r, const viewDef_t *viewDef ) {
 		if ( vl->lightDef == NULL ) {
 			continue;
 		}
-		if ( rhiReStirDIApplyThisView && !vl->lightShader->IsAmbientLight()
-		     && RB_RHI_SceneLightCovered( viewDef, vl->lightDef->index ) ) {
+		if ( RB_RHI_LightDeferred( viewDef, vl ) ) {
 			continue;
 		}
 		// RB_RHI_SelectLightShadowTechnique's routing up to the cube pass
@@ -15813,14 +15955,13 @@ void RB_RHI_DrawWorld( rhi::RHI *r, viewDef_s *viewDef ) {
 			// ray mask) - only the view weapon + translucents still draw forward for it, and those take the
 			// inline ray (mode 4) when the RT scene is live, else unshadowed. Lights outside the buffer (ambient,
 			// no lightDef, beyond its capacity) take the normal path, so nothing is lit twice or by nobody.
+			// r_rtReStirDIFlashDirect: the weapon lights too, when restir_di_flashdirect.frag shades them this view
 			// an xray subview (RoE's x-ray screen, #45) shadows its lights the way the classic path does: only the
 			// stencil volumes of the view's own interactions (the x-ray entities). Shadow maps, RT rays and the DI
 			// apply see every caster of the light - the hidden bodies around the skeletons included - so the bones
 			// came out shaded although texture/smf/skeleton is noShadows + noSelfShadow.
 			const bool xrayView = viewDef->isXraySubview;
-			const bool diCovered = !xrayView && rhiReStirDIApplyThisView && vLight->lightDef != NULL
-				&& !vLight->lightShader->IsAmbientLight()
-				&& RB_RHI_SceneLightCovered( viewDef, vLight->lightDef->index );
+			const bool diCovered = !xrayView && RB_RHI_LightDeferred( viewDef, vLight );
 			ictx.lightDiCovered = diCovered;	// purely DI: skip all forward work (no handover crossfade since R6)
 			if ( ictx.lightDiCovered ) {
 				RB_RHI_ResetLightShadowState();

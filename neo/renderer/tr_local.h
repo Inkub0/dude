@@ -1179,6 +1179,7 @@ extern idCVar r_rtReStirDIDynamicForward;	// ReSTIR DI: keep first-person weapon
 extern idCVar r_rtFlashBounce;			// ReSTIR DI + RT GI: the weapon lights' bounce from virtual point lights, every frame (zero lag)
 extern idCVar r_rtFlashBounceGrid;		// its VPL grid side per light (N x N)
 extern idCVar r_rtFlashBounceScale;
+extern idCVar r_rtReStirDIFlashDirect;			// Path Tracing: the weapon lights' direct light shaded per pixel by DI (restir_di_flashdirect.frag)
 extern idCVar r_rtFlashBounceRes;				// r_rtFlashBounce: the gather at 1/N per axis + bilateral upsample (reconfiguring: joins ComputeGfxCfgSignature)
 extern idCVar r_rtFlashBounceHaze;			// r_rtFlashBounce: the beam's haze glow (0 = off)		// its strength
 extern idCVar r_rtReStirDISH;				// ReSTIR DI: SH denoise (direction + full-res cosine resolve) so bump detail survives

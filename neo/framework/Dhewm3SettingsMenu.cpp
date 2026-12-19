@@ -43,6 +43,9 @@ extern const char *Com_BuiltInGamepadBindings( void );	// DUDE: Common.cpp, Prey
 extern idCVar r_dlssRR;
 extern idCVar r_dlssRRPreset;
 
+// below, outside the anonymous namespace (Common.cpp's config-schema step calls it too)
+int Com_DudePresetFlashBounce( int tier, int rtx );
+
 namespace {
 
 const char* GetLocalizedString( const char* id, const char* fallback )
@@ -3772,6 +3775,7 @@ static void ApplyEnhancementPreset( int idx, int rtMode )
 	r_rtgiCache.SetBool( false );			// irradiance cache: off at the raster/RTX-off baseline; follows RTGI in the RT overlay below
 	r_rtgiCacheTail.SetBool( false );		// cache path-tail mode: off except Path Tracing (dude_rtx 2), set in the RT overlay below
 	r_rtLightGrid.SetBool( false );			// RT light grid: Path Tracing (dude_rtx 2) only, set in the RT overlay below
+	r_rtFlashBounce.SetBool( false );		// weapon-light bounce: Nightmare + Path Tracing only, set in the RT overlay below
 	r_rtShadowBlurStagger.SetBool( p.rtBlurStagger );
 	r_volumetrics.SetBool( p.volumetrics );
 
@@ -3882,6 +3886,10 @@ static void ApplyEnhancementPreset( int idx, int rtMode )
 		// exhaustive per-pixel RIS over every light - a measured perf win (gather -29% at 40 lights, more with more
 		// lights) with no visible cost. Needs DI, so it rides the Path Tracing tier; on there, off below.
 		r_rtLightGrid.SetBool( fullRt );
+		// Weapon-light bounce (r_rtFlashBounce, docs/rtx-restir-di.md "Weapon-light bounce"): the top Path Tracing tier only,
+		// with or without Ray Reconstruction (both are this mode) - Com_DudePresetFlashBounce. A free knob: not matched in
+		// Detect, so the Weapon Light Bounce tickbox stays tunable without the preset reading "Custom".
+		r_rtFlashBounce.SetBool( Com_DudePresetFlashBounce( idx, rtMode ) != 0 );
 
 		// Path Tracing quality tiers: the DI gather (and the folded-in GI) resolution + checkerboard scale with
 		// the raster tier - Medium cheapest, Nightmare the quality cap (3/4 res, full-rate, no checkerboard). Only
@@ -6050,6 +6058,12 @@ static void DrawDbgGroup_ReStirDI()
 		"anyway. Every other light (including moving, flickering and (re)appearing lights) rides DI + the gradient "
 		"confidence, which resets NRD history exactly where the lighting changes. 0 = every light through DI "
 		"(laggy flashlight; A/B only). (r_rtReStirDIDynamicForward)" );
+	if ( r_rtReStirDI.GetBool() && r_rtReStirDIDynamicForward.GetBool() ) {
+		CvarCheckbox( "Weapon Lights Shaded by DI", r_rtReStirDIFlashDirect, "Shade the flashlight and muzzle flashes per pixel "
+			"with the same material and ray-traced shadow as every other light, instead of the forward draw. Every pixel traces "
+			"them (no random light pick), so there is no noise, no denoiser and no lag, and they show in the DI debug views. "
+			"Their shadows are hard (one ray), like Doom 3's. Needs PBR. (r_rtReStirDIFlashDirect)" );
+	}
 	if ( r_rtReStirDI.GetBool() ) {
 		DrawFlashBounceControls();					// Path Tracing: the bounce rides the DI apply (the RT GI group shows it otherwise)
 	}
@@ -8177,6 +8191,17 @@ float Com_DudePresetBlurMinPenumbra( int tier )
 	return ( tier >= 0 && tier < PRESET_COUNT && rtAugment[tier].rtShadowBlur ) ? rtAugment[tier].blurMinPenumbra : -1.0f;
 }
 
+// DUDE: whether a raster tier + ray-tracing axis (dude_rtx: 2 = Path Tracing, 3 = Path Tracing + Ray Reconstruction) gets the
+// weapon-light bounce (r_rtFlashBounce): 1 on Nightmare with Path Tracing, 0 elsewhere, -1 for no such tier. The preset apply
+// and the config-schema step (Common.cpp) share it.
+int Com_DudePresetFlashBounce( int tier, int rtx )
+{
+	if ( tier < 0 || tier >= PRESET_COUNT ) {
+		return -1;
+	}
+	return ( tier >= PRESET_NIGHTMARE && rtx >= RTX_PATHTRACED ) ? 1 : 0;
+}
+
 int Com_DudePresetContactShadows( int tier, int *steps )
 {
 	if ( tier < 0 || tier >= PRESET_COUNT ) {
@@ -9162,6 +9187,11 @@ int Com_DudePresetContactShadows( int tier, int *steps )
 }
 
 int Com_DudePresetRtContactShadows( int tier )
+{
+	return -1;
+}
+
+int Com_DudePresetFlashBounce( int tier, int rtx )
 {
 	return -1;
 }

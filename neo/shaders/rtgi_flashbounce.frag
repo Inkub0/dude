@@ -40,6 +40,14 @@ layout(location = 2) out vec4 outUnused2;
 // FlashVplIn + the gather (the sum over every VPL)
 #include "flash_gather.glsl"
 
+// the world point under screen pixel sf, as main reconstructs its own
+vec3 flashPwAt( vec2 sf ) {
+	const float r  = texture( u_currentDepth, sf * u_depthTexRecip.xy ).x;
+	const float vz = 1.0 / ( min( r, 0.9994 ) * depth_consts.x + depth_consts.y );
+	const vec2  nd = sf * ( u_screenCorrection.xy * 2.0 ) - 1.0;
+	return ( u_modelViewMatrix * vec4( nd.x * -vz * u_localParam0.x, nd.y * u_windowCoord.z * -vz * u_localParam0.y, vz, 1.0 ) ).xyz;
+}
+
 void main() {
 	outBounce = vec4( 0.0 );	outUnused1 = vec4( 0.0 );	outUnused2 = vec4( 0.0 );
 	const uvec2 ba = floatBitsToUint( u_clipPlane.xy );
@@ -66,10 +74,16 @@ void main() {
 	const vec3 Pw = ( u_modelViewMatrix * vec4( P, 1.0 ) ).xyz;
 	const vec3 Nw = normalize( mat3( u_modelViewMatrix ) * ( Nraw * inversesqrt( nl2 ) ) );
 
+	// the geometric facing (flash_gather.glsl): the four neighbouring pixels' world points; u_parallaxParms2.x = 0 = off
+	vec3 Ng = vec3( 0.0 );
+	if ( u_parallaxParms2.x > 0.5 ) {
+		Ng = flashGeomNormal( Pw, flashPwAt( sfrag - vec2( 1.0, 0.0 ) ), flashPwAt( sfrag + vec2( 1.0, 0.0 ) ),
+			flashPwAt( sfrag - vec2( 0.0, 1.0 ) ), flashPwAt( sfrag + vec2( 0.0, 1.0 ) ), u_modelViewMatrix[3].xyz );
+	}
 	FlashVplIn b = FlashVplIn( ba );
 	vec3 rad = vec3( 0.0 );
 	vec3 shUnused = vec3( 0.0 );
-	flashGather( b, N, nSlot, u_parallaxParms2.w > 0.0, Pw, Nw, vec3( 0.0 ), rad, shUnused );
+	flashGather( b, N, nSlot, u_parallaxParms2.w > 0.0, Pw, Nw, Ng, vec3( 0.0 ), rad, shUnused );
 	rad *= max( u_parallaxParms2.z, 0.0 ) * 0.31830988618;	// r_rtFlashBounceScale, 1 / pi (the cosine-weighted mean)
 	if ( any( isnan( rad ) ) ) { return; }
 	outBounce = vec4( min( rad, vec3( 65000.0 ) ), 0.0 );
