@@ -52,6 +52,10 @@ static bool Sys_RunDownloader( const char *const argv[] ) {
 	return WIFEXITED( status ) && WEXITSTATUS( status ) == 0;
 }
 
+bool Sys_RunTool( const char *const argv[] ) {
+	return argv != NULL && argv[0] != NULL && Sys_RunDownloader( argv );
+}
+
 bool Sys_DownloadURL( const char *url, const char *destPath, int maxSeconds ) {
 	if ( url == NULL || destPath == NULL ) {
 		return false;

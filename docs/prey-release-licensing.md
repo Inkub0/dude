@@ -104,10 +104,12 @@ and one-correct-form fixes, with the substance DUDE's own. No rewrite required f
 6. **Your own copy of Prey only**: the engine runs on the player's installed Prey; nothing bundled.
 7. **SDK notices kept**: `package-prey.sh` fails if a copyright line was removed from `src/` since
    the SDK import, and if the EULA file differs from the import.
-8. **The player fetches the library, DUDE never does**: with Prey found and no `prey.so`/`.dll`,
-   the engine stops with a dialog that names the archive for its version and platform, states the
-   SDK licence terms and where to extract it. No download or install code — same posture as
-   Quake 4 (see the Quake 4 page, rule 8).
+8. **The player chooses to get the library; DUDE only makes fetching it simpler** (revised 12-19):
+   with Prey found and no `prey.so`/`.dll`, the engine stops with a dialog that names the archive
+   for its version and platform, states the SDK licence terms with a link to the licence text and
+   offers Download / Open download page / Quit. Download fetches the unmodified `dude-prey`
+   release archive (pinned, SHA-256 checked) and unpacks it, licence included, next to the
+   executable. Same posture as Quake 4 (see the Quake 4 page, rule 8).
 9. **Early-build labelling (0.9.11-specific).** The Prey README, the dude-prey release page and the
    Prey part of the DUDE release notes must say plainly that Prey is an early build, that the
    roadhouse is the validated slice, and that bug reports are wanted. This is a feedback release,

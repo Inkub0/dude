@@ -4,10 +4,34 @@ How a DUDE binary release is built and what it MUST contain. First done for 0.9,
 overhauled for 0.9.1 (2026-08-19: portable Linux build + embedded shaders); repeat
 for every release.
 
+> **STRICT RULE (since 0.9.12): every DUDE release builds, tags and publishes the game library of
+> every game, for every platform, in its own repository: `dude-q4` and `dude-prey`, tag `vX.Y`, a
+> GitHub release `vX.Y` with both archives (`linux-x86_64.tar.gz`, `win64.zip`).** No release goes
+> out with a library skipped, reused from the previous release or attached only to the DUDE release:
+> the engine downloads the library of its own version from that repository's release (pinned in
+> `game-library-registry.cfg`), and offers it to every player whose library reports another
+> version (`DUDE_GameLibraryVersion`). A missing library release means a failed download for every
+> player who updates. Order, because the pins need the archives' hashes:
+>
+> 1. Bump `DUDE_VERSION` (step 1), commit.
+> 2. Build both libraries against that commit, both platforms; package the four archives (step 3);
+>    check each library reports `X.Y` (`nm -D --defined-only q4base.so | grep DUDE_GameLibraryVersion`
+>    is there, and the archive's library is the one just built).
+> 3. Add the `gameLibrary` pins for `X.Y` (`sha256sum dist/release-X.Y/dude-{q4,prey}-X.Y-*`) to
+>    `game-library-registry.cfg` and the baked copy in `neo/framework/ModRegistry.cpp`; commit; build
+>    the release binaries from that commit (the libraries need no rebuild: they use DUDE's headers only).
+> 4. Tag `vX.Y` in all three repositories (user action).
+> 5. Publish the `dude-q4` and `dude-prey` releases first, then DUDE's, then push master (the hosted
+>    registry goes live with the push). User actions.
+> 6. Verify: download each of the four assets from its release and compare its SHA-256 with the pin.
+
 ## 1. Version
 
-- Bump `ENGINE_VERSION` in `neo/framework/Licensee.h` ("DUDE X.Y" — window title +
-  console). Leave `BUILD_NUMBER` (id's 1305) alone: it's compatibility-relevant.
+- Bump `DUDE_VERSION` in `neo/framework/DudeVersion.h` ("X.Y"; `ENGINE_VERSION` in `Licensee.h` is
+  "DUDE " DUDE_VERSION — window title + console). Leave `BUILD_NUMBER` (id's 1305) alone: it's
+  compatibility-relevant. The Quake 4 / Prey libraries record the same number when built against the
+  bumped checkout (`DUDE_GameLibraryVersion`), so rebuild them after the bump: a library reporting another
+  number makes the engine offer the matching release's download.
 - Commit, merge, push before tagging so the release tag points at the bump.
 
 ## 2. Build both platforms
@@ -298,9 +322,15 @@ names, `data-latest` version and date, the MB figures) when a release goes out, 
 
 (`gh repo set-default Inkub0/dude` once per clone — two remotes exist.)
 
-Quake 4 (since 0.9.8): tag `vX.Y` in the dude-q4 repository too, push it, and attach the
-`dude-q4-X.Y-*` archives to the DUDE release (or a dude-q4 release) — the same user action.
+Quake 4 (since 0.9.8) and Prey (since 0.9.11): tag `vX.Y` in the dude-q4 / dude-prey repository,
+push it, and publish a **dude-q4 / dude-prey release `vX.Y`** with that game's two archives (the
+strict rule at the top; attaching them to the DUDE release as well is fine, but never instead). The
+release pages carry no donation link. Prey ships as an **early build** (see the Prey game-library
+section in step 3).
 
-Prey (since 0.9.11): tag `vX.Y` in the dude-prey repository too, push it, and attach the
-`dude-prey-X.Y-*` archives to the DUDE release (or a dude-prey release) — the same user action.
-Prey ships as an **early build** (see the Prey game-library section in step 3).
+Game-library download (since 0.9.12): the missing-library dialog downloads the archives from the
+**dude-q4 / dude-prey releases** (not the DUDE release), so each must have a `vX.Y` release carrying
+its two archives. Then add a `gameLibrary` block per library for `X.Y` (URLs + `sha256sum
+dist/release-X.Y/dude-{q4,prey}-X.Y-*`) to `game-library-registry.cfg` **and** the baked copy in
+`neo/framework/ModRegistry.cpp`; the hosted file reaches engines already out, the baked copy works
+offline. Verify the hashes against the uploaded assets, not only the local copies.

@@ -1493,8 +1493,9 @@ DUDE: `tools/prey/build-preygame.sh [--inventory]`, Quake 4's script for Prey (`
      (RegisterLocation), the local reference sound.
    - User commands: `_attackalt` (Prey's MOUSE2 binding) is a button; under the Prey title the generator sets Prey's
      bit layout (alt attack bit 3, scores 4, mouse look 5).
-   - `run-prey.sh` starts `prey.so` when it is next to the binary (`PREY_NULLGAME=1` or no library: the null game;
-     the capture and smoke scripts ask for it); the missing-library message names the build script.
+   - `run-prey.sh` starts `prey.so` (`PREY_NULLGAME=1`: the null game, which the capture and smoke scripts ask
+     for). Since 12-19 a missing library no longer falls back to the null game (players took the spectator for a
+     broken Prey): the engine's missing-library dialog offers the dude-prey download instead.
    - openPR06's first check: `tools/prey/check_event_callbacks.py` reads the game sources and compares each event
      handler's C++ parameters with its event's format (a float travels in another register than an int on x86-64).
      1,621 handlers; the three it found are the three openPR06 reported, none used by retail data, fixed in the game

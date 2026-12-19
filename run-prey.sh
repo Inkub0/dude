@@ -16,8 +16,9 @@
 # Extra args are forwarded, e.g.:  ./run-prey.sh +set r_graphicsAPI opengl3
 #
 # The game is Prey's game library, prey.so (prey.dll) next to the binary, built from the dude-prey
-# repository (tools/prey/build-preygame.sh, docs/prey-port.md P5). Without it, or with
-# PREY_NULLGAME=1, this starts the null game instead: a free-flying spectator with no gameplay, for
+# repository (tools/prey/build-preygame.sh, docs/prey-port.md P5). Without it DUDE says where to get it
+# and offers to download it (it never silently starts the null game: that looked like a broken Prey).
+# PREY_NULLGAME=1 starts the null game on purpose: a free-flying spectator with no gameplay, for
 # engine-side work (the capture and smoke scripts ask for it). +set fs_game <other> overrides both.
 set -e
 DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -86,8 +87,7 @@ export __GL_SYNC_TO_VBLANK="${__GL_SYNC_TO_VBLANK:-1}"
 export __GL_GSYNC_ALLOWED="${__GL_GSYNC_ALLOWED:-1}"
 export __GL_VRR_ALLOWED="${__GL_VRR_ALLOWED:-1}"
 
-BINDIR="$(dirname "$BIN")"
-if [ "${PREY_NULLGAME:-0}" = "1" ] || { [ ! -f "$BINDIR/prey.so" ] && [ ! -f "$BINDIR/prey.dll" ]; }; then
+if [ "${PREY_NULLGAME:-0}" = "1" ]; then
 	set -- +set fs_game nullgame "$@"
 	echo "run-prey.sh: the null game (no gameplay)"
 fi

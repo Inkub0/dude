@@ -84,12 +84,12 @@ static bool MR_ParseAsset( idLexer &lex, modRegistryMod_t &mod, idStr *errMsg ) 
 	return false;
 }
 
-static bool MR_ParseMod( idLexer &lex, idList<modRegistryMod_t> &mods, idStr *errMsg ) {
+static bool MR_ParseMod( idLexer &lex, idList<modRegistryMod_t> &mods, idStr *errMsg, bool gameLibrary = false ) {
 	idToken tok;
 	modRegistryMod_t &mod = mods.Alloc();
 
 	if ( !lex.ReadToken( &tok ) ) {
-		if ( errMsg ) { *errMsg = "expected mod key"; }
+		if ( errMsg ) { *errMsg = gameLibrary ? "expected game library name" : "expected mod key"; }
 		return false;
 	}
 	mod.key = tok;
@@ -105,6 +105,11 @@ static bool MR_ParseMod( idLexer &lex, idList<modRegistryMod_t> &mods, idStr *er
 				if ( errMsg ) { *errMsg = "mod has no key"; }
 				return false;
 			}
+			if ( gameLibrary && mod.version.IsEmpty() ) {
+				// gameLibrary "<library>" { version "<DUDE version>" ... } (a field: idLexer joins adjacent strings)
+				if ( errMsg ) { *errMsg = idStr( "game library '" ) + mod.key + "' has no version"; }
+				return false;
+			}
 			return true;
 		}
 		if ( tok == "name" ) {
@@ -117,6 +122,10 @@ static bool MR_ParseMod( idLexer &lex, idList<modRegistryMod_t> &mods, idStr *er
 			if ( !MR_ReadValue( lex, mod.license, errMsg ) ) { return false; }
 		} else if ( tok == "needsData" ) {
 			if ( !MR_ReadValue( lex, mod.needsData, errMsg ) ) { return false; }
+		} else if ( gameLibrary && tok == "version" ) {
+			if ( !MR_ReadValue( lex, mod.version, errMsg ) ) { return false; }
+		} else if ( tok == "licenseUrl" ) {
+			if ( !MR_ReadValue( lex, mod.licenseUrl, errMsg ) ) { return false; }
 		} else if ( tok == "asset" ) {
 			if ( !MR_ParseAsset( lex, mod, errMsg ) ) { return false; }
 		} else {
@@ -137,6 +146,7 @@ static bool MR_ParseMod( idLexer &lex, idList<modRegistryMod_t> &mods, idStr *er
 void idModRegistry::Clear( void ) {
 	version = 0;
 	mods.Clear();
+	gameLibs.Clear();
 }
 
 bool idModRegistry::ParseString( const char *text, const char *sourceName, idStr *errMsg ) {
@@ -175,6 +185,10 @@ bool idModRegistry::ParseString( const char *text, const char *sourceName, idStr
 			if ( !MR_ParseMod( lex, mods, errMsg ) ) {
 				return false;
 			}
+		} else if ( tok == "gameLibrary" ) {
+			if ( !MR_ParseMod( lex, gameLibs, errMsg, true ) ) {
+				return false;
+			}
 		} else {
 			if ( errMsg ) { *errMsg = idStr( "unexpected token: " ) + tok; }
 			return false;
@@ -205,7 +219,25 @@ int idModRegistry::AddMissing( const idModRegistry &other ) {
 			added++;
 		}
 	}
+	for ( int i = 0; i < other.gameLibs.Num(); i++ ) {
+		if ( FindGameLibrary( other.gameLibs[i].key.c_str(), other.gameLibs[i].version.c_str() ) == NULL ) {
+			gameLibs.Append( other.gameLibs[i] );
+			added++;
+		}
+	}
 	return added;
+}
+
+const modRegistryMod_t *idModRegistry::FindGameLibrary( const char *library, const char *ver ) const {
+	if ( library == NULL || library[0] == '\0' || ver == NULL || ver[0] == '\0' ) {
+		return NULL;
+	}
+	for ( int i = 0; i < gameLibs.Num(); i++ ) {
+		if ( gameLibs[i].key.Icmp( library ) == 0 && gameLibs[i].version.Icmp( ver ) == 0 ) {
+			return &gameLibs[i];
+		}
+	}
+	return NULL;
 }
 
 const modRegistryAsset_t *modRegistryMod_t::FindAsset( const char *platform ) const {
@@ -553,6 +585,38 @@ const char *idModRegistry::DefaultRegistryText( void ) {
 		"\t\tasset \"linux-x86_64\" {\n"
 		"\t\t\turl    \"https://github.com/Inkub0/dude-sdk/releases/download/sikkmod-v1.0.0/sikkmodd3xp-linux-x86_64.so\"\n"
 		"\t\t\tsha256 \"91ff0e03a98a2eeb6a964c2e5bb60ee9dcdb5e2f914cae137cbe0d5eb72e18ae\"\n"
+		"\t\t}\n"
+		"\t}\n"
+		"\tgameLibrary \"dude-q4\" {\n"
+		"\t\tversion    \"0.9.11\"\n"
+		"\t\tname       \"Quake 4 game library\"\n"
+		"\t\trepo       \"Inkub0/dude-q4\"\n"
+		"\t\trelease    \"v0.9.11\"\n"
+		"\t\tlicense    \"Quake 4 SDK licence (non-commercial; EULA.Development Kit.rtf)\"\n"
+		"\t\tlicenseUrl \"https://github.com/Inkub0/dude-q4/blob/v0.9.11/EULA.Development%20Kit.rtf\"\n"
+		"\t\tasset \"win64\" {\n"
+		"\t\t\turl    \"https://github.com/Inkub0/dude-q4/releases/download/v0.9.11/dude-q4-0.9.11-win64.zip\"\n"
+		"\t\t\tsha256 \"c71765e2dcb11a4fc8fc181636e1bcce84c73db2cf879940eeba1e7cf1c0f2d8\"\n"
+		"\t\t}\n"
+		"\t\tasset \"linux-x86_64\" {\n"
+		"\t\t\turl    \"https://github.com/Inkub0/dude-q4/releases/download/v0.9.11/dude-q4-0.9.11-linux-x86_64.tar.gz\"\n"
+		"\t\t\tsha256 \"677a19eb0dc4609c2173c0c2463b3bdfc225b768ce09ef25cd75237acbd023fe\"\n"
+		"\t\t}\n"
+		"\t}\n"
+		"\tgameLibrary \"dude-prey\" {\n"
+		"\t\tversion    \"0.9.11\"\n"
+		"\t\tname       \"Prey game library (early build)\"\n"
+		"\t\trepo       \"Inkub0/dude-prey\"\n"
+		"\t\trelease    \"v0.9.11\"\n"
+		"\t\tlicense    \"Prey SDK licence (non-commercial; EULA.Development Kit.rtf)\"\n"
+		"\t\tlicenseUrl \"https://github.com/Inkub0/dude-prey/blob/v0.9.11/EULA.Development%20Kit.rtf\"\n"
+		"\t\tasset \"win64\" {\n"
+		"\t\t\turl    \"https://github.com/Inkub0/dude-prey/releases/download/v0.9.11/dude-prey-0.9.11-win64.zip\"\n"
+		"\t\t\tsha256 \"340032bf6705a8391b8ab4cbf6d10c1d7219bd976ebd356960ba3ccdb50fc9e0\"\n"
+		"\t\t}\n"
+		"\t\tasset \"linux-x86_64\" {\n"
+		"\t\t\turl    \"https://github.com/Inkub0/dude-prey/releases/download/v0.9.11/dude-prey-0.9.11-linux-x86_64.tar.gz\"\n"
+		"\t\t\tsha256 \"9045dd61d279f992f696fb1c23fc0890f5f1b3cb65fdddc42381790973b922d6\"\n"
 		"\t\t}\n"
 		"\t}\n"
 		"}\n";

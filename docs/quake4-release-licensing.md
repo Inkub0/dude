@@ -110,13 +110,20 @@ removed first, SDK interface text not held against the decompile-derived trees):
    multiplayer (later) must never bypass the CD-key check (§3(m)).
 7. **SDK notices kept** (EULA §3(l)): `package-q4.sh` fails if a copyright line was removed from
    `source/` since the import.
-8. **The player fetches the library, DUDE never does**: with Quake 4 found and no `q4base`, the
-   engine stops with a dialog (`GameTitle::GameLibraryMissing`) that names the archive for its
-   version and platform, states the SDK licence terms and where to extract it, and offers to
-   open the release page in the browser. No download or install code: an engine that fetched
-   and loaded the SDK library itself would blur the separate-programs posture above, hide the
-   EULA from the player, and run network-delivered native code. The same holds for any later
-   title whose game code is under its own SDK licence (a profile's `gameLibrary*` fields).
+8. **The player chooses to get the library; DUDE only makes fetching it simpler** (revised 12-19 by
+   the project owner; until 0.9.11 the engine had no download code at all). With Quake 4 found
+   and no `q4base`, the engine stops with a dialog (`GameTitle::GameLibraryMissing`) that names
+   the archive for its version and platform, states the SDK licence terms, links the licence
+   text (`EULA.Development Kit.rtf` at the release tag) and offers **Download**, **Open download
+   page** or **Quit**. Download fetches the unmodified release archive from the `dude-q4`
+   repository's own release (pinned per DUDE version in `game-library-registry.cfg`, checked by
+   SHA-256) and unpacks all of it, licence and README included, next to the executable. Nothing
+   happens without the player's click, the licence travels with the library exactly as in a
+   manual download, and `com_allowModDownload 0` removes the button. The reasoning: offering a
+   download is not enforcing one, and the notice plus the link to the actual licence is what the
+   player needs to decide (docs/mod-auto-download.md, "Title game libraries"). The same holds for
+   any later title whose game code is under its own SDK licence (a profile's `gameLibrary*`
+   fields).
 
 ## Open
 
