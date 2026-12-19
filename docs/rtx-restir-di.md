@@ -1406,6 +1406,12 @@ buffer reads.
 resolve + spec re-shade, which gave it a flickering GGX highlight on shiny metal; it is now added diffuse-only, as on the RT
 tier (see "Weapon-light direct term" below).
 
+**Presets (2026-12-19, config schema 15):** `r_rtFlashBounce` defaults to 0 and the quality presets turn it on for
+**Nightmare + Path Tracing only** (`dude_rtx` 2 or 3, i.e. with or without DLSS Ray Reconstruction;
+`Com_DudePresetFlashBounce`). Every other tier, the RT tier included, carries it off; the tickbox is a free knob (not matched
+by the preset detection). The schema step gives a config on a preset its tier's value once and moves a custom config still on
+the old default 1 to 0.
+
 **Geometric facing (kept):** each VPL is faded by the receiver's geometric facing (`flash_gather.glsl` `flashGeomNormal`,
 saturate( 4 Ng.L )): a face cannot be lit from behind its own plane by its bump normal alone. Tried for the shiny door-frame
 pattern, which it did not remove (that hunt is still open: next step a bounce-only debug view); kept because it is correct on

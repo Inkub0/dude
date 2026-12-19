@@ -1779,6 +1779,8 @@ extern int Com_DudePresetContactShadows( int tier, int *steps );
 extern int Com_DudePresetRtContactShadows( int tier );
 // Dhewm3SettingsMenu.cpp: a tier's RT skip-below-penumbra threshold where it blurs, -1 for none (stub without ImGui)
 extern float Com_DudePresetBlurMinPenumbra( int tier );
+// Dhewm3SettingsMenu.cpp: whether a tier + dude_rtx gets the weapon-light bounce (0 / 1), -1 for none (stub without ImGui)
+extern int Com_DudePresetFlashBounce( int tier, int rtx );
 
 void idCommonLocal::CheckConfigSchema( void ) {
 	if ( dude_cfgSchema.GetInteger() >= DUDE_CONFIG_SCHEMA ) {
@@ -1803,6 +1805,20 @@ void idCommonLocal::CheckConfigSchema( void ) {
 	}
 
 	if ( from >= 3 ) {
+		// 14 -> 15: the weapon-light bounce (r_rtFlashBounce) is Nightmare + Path Tracing only (user, 2026-12-19; with or
+		// without Ray Reconstruction): its registered default moved 1 -> 0 and the presets own it. A config on a preset gets
+		// that tier's value once, so it keeps reading as that preset; a custom config still on the old default 1 moves to 0.
+		if ( from < 15 ) {
+			idCVar *flashBounce = cvarSystem->Find( "r_rtFlashBounce" );	// absent without the renderer
+			const int tierBounce = Com_DudePresetFlashBounce( dude_preset.GetInteger(), dude_rtx.GetInteger() );
+			if ( flashBounce != NULL ) {
+				if ( tierBounce >= 0 ) {
+					flashBounce->SetBool( tierBounce != 0 );
+				} else if ( flashBounce->GetBool() ) {
+					flashBounce->SetBool( false );
+				}
+			}
+		}
 		// 12 -> 13: textures are uploaded uncompressed by default for every title and preset, compression is an
 		// opt-in (user, 2026-11-25). Every config so far holds the old default 1, or a 1 a preset / machine spec
 		// wrote, which the player never chose: move both to 0, once. A 2 (BC7) only comes from the Graphics
