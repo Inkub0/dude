@@ -162,7 +162,7 @@ static idCVar r_vkPipelineStats( "r_vkPipelineStats", "", CVAR_RENDERER,
 static idCVar r_fsr2Test( "r_fsr2Test", "0", CVAR_RENDERER | CVAR_BOOL,
 	"Vulkan backend: FSR2 bring-up self-test - size the scratch, build the FSR2 VK interface, create a Native-AA FSR2 context (no dispatch), destroy it, and print PASS/FAIL. Set to 1 to trigger (docs/fsr-temporal-pipeline.md, R1/C0)" );
 static idCVar r_dlssTest( "r_dlssTest", "0", CVAR_RENDERER | CVAR_BOOL,
-	"Vulkan backend: DLSS bring-up self-test (docs/dlss.md, D0) - init the NVIDIA driver's NGX runtime, report whether DLSS Super Resolution is available (it needs libnvidia-ngx-dlss.so.* next to the dude executable), print the recommended render sizes for this window, create + release a Super Resolution feature per preset (K, M, L) and print PASS/FAIL. No rendering effect. Set to 1 to trigger" );
+	"Vulkan backend: DLSS bring-up self-test (docs/dlss.md, D0) - init the NVIDIA driver's NGX runtime, report whether DLSS Super Resolution is available (it needs NVIDIA's DLSS library, " NGX_DLSS_LIBRARY_NAME ", next to the dude executable), print the recommended render sizes for this window, create + release a Super Resolution feature per preset (K, M, L) and print PASS/FAIL. No rendering effect. Set to 1 to trigger" );
 extern idCVar r_dlssRR;			// RhiWorld.cpp (docs/dlss-ray-reconstruction.md RR2)
 extern idCVar r_dlssRRPreset;
 extern idCVar r_dlssRRDebug;
@@ -10026,7 +10026,7 @@ void VulkanBackend::DlssSelfTest() {
 		return;
 	}
 	if ( !ngx.CoreLoaded() ) {
-		common->Printf( "DLSS self-test: FAIL - the NVIDIA driver's NGX runtime (libnvidia-ngx.so.1) is not installed\n" );
+		common->Printf( "DLSS self-test: FAIL - the NVIDIA driver's NGX runtime (" NGX_CORE_LIBRARY_NAME ") is not installed\n" );
 		return;
 	}
 	if ( !ngx.DeviceReady() ) {
@@ -10039,7 +10039,7 @@ void VulkanBackend::DlssSelfTest() {
 	}
 	int initResult = 0;
 	if ( !ngx.SuperResolutionAvailable( &initResult ) ) {
-		common->Printf( "DLSS self-test: FAIL - Super Resolution not available (init result 0x%08x). Place libnvidia-ngx-dlss.so.<version> next to the dude executable\n", (unsigned)initResult );
+		common->Printf( "DLSS self-test: FAIL - Super Resolution not available (init result 0x%08x). Place " NGX_DLSS_LIBRARY_NAME " next to the dude executable\n", (unsigned)initResult );
 		return;
 	}
 	const unsigned outW = (unsigned)glConfig.vidWidth, outH = (unsigned)glConfig.vidHeight;
@@ -10791,7 +10791,7 @@ bool VulkanBackend::DlssAvailable() {
 				common->Printf( "DLSS: Super Resolution ready (r_dlssPreset 0 = %s on this GPU)\n",
 					DlssResolvedPreset() == dudeNgx::SR_PRESET_K ? "K for every mode (RTX 20/30)" : "the library's default per mode (RTX 40 and newer)" );
 			} else {
-				common->Printf( "DLSS: Super Resolution unavailable (init result 0x%08x) - NVIDIA's libnvidia-ngx-dlss.so.<version> is not next to the dude executable (dlssDownload fetches it); r_dlss falls back to r_fsr except where Ray Reconstruction runs (r_dlssRR on the Path Tracing tier)\n", (unsigned)initResult );
+				common->Printf( "DLSS: Super Resolution unavailable (init result 0x%08x) - NVIDIA's " NGX_DLSS_LIBRARY_NAME " is not next to the dude executable (dlssDownload fetches it); r_dlss falls back to r_fsr except where Ray Reconstruction runs (r_dlssRR on the Path Tracing tier)\n", (unsigned)initResult );
 			}
 		} else {
 			common->Printf( "DLSS: r_dlss falls back to r_fsr\n" );
@@ -11073,7 +11073,7 @@ void VulkanBackend::DlssRRSelfTest() {
 		return;
 	}
 	if ( !ngx.CoreLoaded() ) {
-		common->Printf( "DLSS RR self-test: FAIL - the NVIDIA driver's NGX runtime (libnvidia-ngx.so.1) is not installed\n" );
+		common->Printf( "DLSS RR self-test: FAIL - the NVIDIA driver's NGX runtime (" NGX_CORE_LIBRARY_NAME ") is not installed\n" );
 		return;
 	}
 	if ( !ngx.DeviceReady() ) {
@@ -11086,7 +11086,7 @@ void VulkanBackend::DlssRRSelfTest() {
 	}
 	int initResult = 0;
 	if ( !ngx.RayReconstructionAvailable( &initResult ) ) {
-		common->Printf( "DLSS RR self-test: FAIL - Ray Reconstruction not available (init result 0x%08x). It is built into NVIDIA driver 620 and newer (libnvidia-ngx-builtin-dlssd.so)\n", (unsigned)initResult );
+		common->Printf( "DLSS RR self-test: FAIL - Ray Reconstruction not available (init result 0x%08x). It is built into NVIDIA driver 620 and newer (" NGX_RR_LIBRARY_NAME ")\n", (unsigned)initResult );
 		return;
 	}
 
