@@ -20,7 +20,9 @@ General Public License version 3 or later; see COPYING.txt.
 #include <wchar.h>
 #include <stdlib.h>
 
-#ifdef __linux__
+#ifdef _WIN32
+#include <windows.h>
+#elif defined( __linux__ )
 #include <dlfcn.h>
 #include <sys/stat.h>
 #endif
@@ -92,23 +94,72 @@ const char *NgxRuntime::InstanceExtension( int i ) { return NGX_INSTANCE_EXTS[i]
 int NgxRuntime::NumDeviceExtensions() { return sizeof( NGX_DEVICE_EXTS ) / sizeof( NGX_DEVICE_EXTS[0] ); }
 const char *NgxRuntime::DeviceExtension( int i ) { return NGX_DEVICE_EXTS[i]; }
 
+#ifdef _WIN32
+/*
+====================
+Win_LoadNgxCore
+
+The driver's nvngx.dll. NVIDIA's own loader reads its folder from the registry
+(HKLM\SOFTWARE\NVIDIA Corporation\Global\NGXCore, FullPath: the driver store);
+without that key (Proton/Wine put the DLL in system32) it is loaded from System32
+only, never from the executable's folder or the current directory.
+====================
+*/
+static HMODULE Win_LoadNgxCoreFrom( const wchar_t *dir ) {
+	wchar_t path[MAX_PATH + 32];
+	_snwprintf( path, sizeof( path ) / sizeof( path[0] ), L"%ls\\nvngx.dll", dir );
+	path[sizeof( path ) / sizeof( path[0] ) - 1] = 0;
+	// altered search path: the core's own dependencies resolve from its folder
+	return LoadLibraryExW( path, NULL, LOAD_WITH_ALTERED_SEARCH_PATH );
+}
+
+static HMODULE Win_LoadNgxCore( void ) {
+	HKEY key;
+	if ( RegOpenKeyExW( HKEY_LOCAL_MACHINE, L"SOFTWARE\\NVIDIA Corporation\\Global\\NGXCore", 0, KEY_READ, &key ) == ERROR_SUCCESS ) {
+		wchar_t dir[MAX_PATH + 1];
+		DWORD type = 0, size = sizeof( dir ) - sizeof( wchar_t );
+		const LONG got = RegQueryValueExW( key, L"FullPath", NULL, &type, (LPBYTE)dir, &size );
+		RegCloseKey( key );
+		if ( got == ERROR_SUCCESS && type == REG_SZ && size >= sizeof( wchar_t ) ) {
+			dir[size / sizeof( wchar_t )] = 0;		// the stored string need not be terminated
+			HMODULE lib = dir[0] ? Win_LoadNgxCoreFrom( dir ) : NULL;
+			if ( lib != NULL ) {
+				return lib;
+			}
+		}
+	}
+	wchar_t sys[MAX_PATH + 1];
+	const UINT n = GetSystemDirectoryW( sys, MAX_PATH );
+	if ( n == 0 || n >= MAX_PATH ) {
+		return NULL;
+	}
+	return Win_LoadNgxCoreFrom( sys );
+}
+#endif
+
 /*
 ====================
 NgxRuntime::LoadCore
 ====================
 */
 bool NgxRuntime::LoadCore() {
-#ifdef __linux__
+#if defined( _WIN32 ) || defined( __linux__ )
 	if ( core != NULL ) {
 		return true;
 	}
 	// the driver's NGX core; never unloaded (its worker threads outlive Shutdown1)
+#ifdef _WIN32
+	HMODULE lib = Win_LoadNgxCore();
+#define NGX_SYMBOL( name ) (void *)GetProcAddress( lib, name )
+#else
 	void *lib = dlopen( "libnvidia-ngx.so.1", RTLD_NOW | RTLD_LOCAL );
+#define NGX_SYMBOL( name ) dlsym( lib, name )
+#endif
 	if ( lib == NULL ) {
 		return false;
 	}
 #define NGX_RESOLVE( member, name ) \
-	*(void **)&member = dlsym( lib, name ); \
+	*(void **)&member = NGX_SYMBOL( name ); \
 	if ( member == NULL ) { common->Printf( "DLSS: the NVIDIA driver's NGX lacks %s - DLSS unavailable\n", name ); return false; }
 	NGX_RESOLVE( pInitProjectId,			"NVSDK_NGX_VULKAN_Init_ProjectID" );
 	NGX_RESOLVE( pShutdown1,				"NVSDK_NGX_VULKAN_Shutdown1" );
@@ -119,7 +170,8 @@ bool NgxRuntime::LoadCore() {
 	NGX_RESOLVE( pReleaseFeature,			"NVSDK_NGX_VULKAN_ReleaseFeature" );
 	NGX_RESOLVE( pEvaluateFeature,			"NVSDK_NGX_VULKAN_EvaluateFeature" );
 #undef NGX_RESOLVE
-	core = lib;
+#undef NGX_SYMBOL
+	core = (void *)lib;
 	return true;
 #else
 	return false;
@@ -143,22 +195,31 @@ bool NgxRuntime::Init( VkInstance instance, VkPhysicalDevice physical, VkDevice 
 	initTried = true;
 	initDevice = device;
 	if ( core == NULL ) {
-		common->Printf( "DLSS: unavailable (no NVIDIA driver NGX runtime, libnvidia-ngx.so.1)\n" );
+		common->Printf( "DLSS: unavailable (no NVIDIA driver NGX runtime, " NGX_CORE_LIBRARY_NAME ")\n" );
 		return false;
 	}
 	if ( !deviceReady ) {
 		common->Printf( "DLSS: unavailable (the Vulkan device lacks the extensions NGX needs)\n" );
 		return false;
 	}
-#ifdef __linux__
+#if defined( _WIN32 ) || defined( __linux__ )
 	const char *savePath = cvarSystem->GetCVarString( "fs_savepath" );
 	char dir[1024];
 	idStr::snPrintf( dir, sizeof( dir ), "%s/ngx", ( savePath && savePath[0] ) ? savePath : "." );
-	mkdir( dir, 0755 );
 	wchar_t wdir[1024];
+#ifdef _WIN32
+	// fs_savepath is UTF-8; the driver takes a UTF-16 path
+	if ( MultiByteToWideChar( CP_UTF8, 0, dir, -1, wdir, 1024 ) <= 0 ) {
+		wcscpy( wdir, L"." );
+	} else {
+		CreateDirectoryW( wdir, NULL );
+	}
+#else
+	mkdir( dir, 0755 );
 	if ( mbstowcs( wdir, dir, 1024 ) == (size_t)-1 ) {
 		swprintf( wdir, 1024, L"." );
 	}
+#endif
 	const Result r = pInitProjectId( NGX_PROJECT_ID, 0, NGX_ENGINE_VERSION, wdir, instance, physical, device, INTERFACE_VERSION, NULL );
 	if ( Failed( r ) ) {
 		common->Printf( "DLSS: NGX init failed (0x%08x)\n", r );

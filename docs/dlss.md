@@ -3,7 +3,7 @@
 Status: **D0 (b8c2c403) and D1 (571ef915) built + user-verified; D2 (2f370847) user-verified (DLAA, 1.29 ms at 2560x1440); D3 (a3e2fd68) user-verified; D4 (menu + the r_renderScale rename) user-verified**
 (branch `feat/dlss-sr`,
 2026-12-13: `r_dlssTest 1` PASS on the RTX 3080 Ti at 2560x1440, K / M / L features created and released). Vulkan only, Linux
-first. Opt-in like everything else: with DLSS off the frame is unchanged.
+first; Windows since 0.9.12 ("Windows" below). Opt-in like everything else: with DLSS off the frame is unchanged.
 
 ## The rule: no NVIDIA code in DUDE
 
@@ -35,7 +35,8 @@ DUDE cannot ship NVIDIA's model library (the NVIDIA RTX SDKs licence forbids it 
 offers to fetch it, the way it fetches Doom 3 mod libraries ([mod-auto-download.md](mod-auto-download.md)):
 
 - **Source:** NVIDIA's own repository, pinned to one release: `github.com/NVIDIA/DLSS`, tag `v310.9.16` (DLSS 4.5),
-  `lib/Linux_x86_64/rel/libnvidia-ngx-dlss.so.310.9.16`, 59 MB. The URL names the tag, never `main`.
+  `lib/Linux_x86_64/rel/libnvidia-ngx-dlss.so.310.9.16`, 59 MB, and on Windows `lib/Windows_x86_64/rel/nvngx_dlss.dll`,
+  59 MB (SHA-256 from the file at that tag, 2026-12-20). The URL names the tag, never `main`.
 - **Integrity:** the file must match a pinned SHA-256 (`neo/framework/DlssDownload.cpp`) or it is discarded. The pin
   was checked against the tag's git blob (identical to the developer copy in `~/dude-ngx/`).
 - **Target:** next to the executable (where NGX looks), as `<name>.part` first, renamed once verified. A folder that
@@ -48,7 +49,7 @@ offers to fetch it, the way it fetches Doom 3 mod libraries ([mod-auto-download.
   `com_allowModDownload 0` (shared with the mod downloads) turns all of it off.
 - **When it is offered:** only when the renderer reports the library as the only gap (`DlssLibraryMissing`: Vulkan,
   NVIDIA's NGX runtime up on a device DLSS can run on, Super Resolution not available), and only on a platform with
-  a pin (Linux x86_64 today; Windows DLSS is not wired up). The F10 menu offers it once the AA list was opened (or DLSS
+  a pin (Linux x86_64 and Windows x64). The F10 menu offers it once the AA list was opened (or DLSS
   chosen), so opening the menu alone never starts NVIDIA's runtime.
 - **No relaunch:** the transfer (`Sys_DownloadURL`, curl / wget, up to 900 s) and the checksum run on a worker thread.
   Once installed, `DlssDownload_Frame` (the top of each frame) restarts NGX between frames (`DlssRescan`: release
@@ -212,5 +213,13 @@ A standalone probe (never the game; `~/dude-ngx/probe/`) gave:
     shows DLSS while DLSS Super Resolution is on and available.
   - Still open: a particle ghosting check (DLSS has no reactive mask like FSR2's), and the negative mip bias (now `r_upscaleMipBias`, docs/upscale-mip-bias.md, on `feat/upscale-mip-bias`).
     at sub-native sizes.
-- **Windows:** later. The same loader against the driver's `nvngx.dll`, the player's `nvngx_dlss.dll` next to
-  `dude.exe`.
+- **Windows (2026-12-20, `feat/windows-dlss`):** the same loader against the driver's `nvngx.dll`. Found like NVIDIA's
+  own loader does: the folder in `HKLM\SOFTWARE\NVIDIA Corporation\Global\NGXCore` (`FullPath`, the driver store),
+  else System32 (where Proton/Wine put it), never the executable's folder. The model library is `nvngx_dlss.dll` next
+  to `dude.exe` (the download pins it too); Ray Reconstruction uses the driver's own `nvngx_dlssd.dll`.
+  - **GOTCHA, the parameter map's vtable:** the driver DLL is built with MSVC, which puts a group of overloaded
+    virtual methods in REVERSE declaration order; mingw (GCC) keeps declaration order. `NgxRuntime.h` therefore
+    declares `ParameterMap` with each overload group reversed under `_WIN32`. Checked with
+    `clang++ -Xclang -fdump-vtable-layouts` for both ABIs (`x86_64-pc-windows-msvc` on the driver's declaration order,
+    `x86_64-w64-windows-gnu` on DUDE's Windows one): all 17 slots match.
+  - The NGX data folder is `<fs_savepath>/ngx`, passed as UTF-16.

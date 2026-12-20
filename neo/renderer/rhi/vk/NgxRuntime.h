@@ -15,6 +15,17 @@ General Public License version 3 or later; see COPYING.txt.
 
 #include <vulkan/vulkan.h>
 
+// the driver's NGX core and NVIDIA's Super Resolution model library, by platform (for messages)
+#ifdef _WIN32
+#define NGX_CORE_LIBRARY_NAME	"nvngx.dll"
+#define NGX_DLSS_LIBRARY_NAME	"nvngx_dlss.dll"
+#define NGX_RR_LIBRARY_NAME		"nvngx_dlssd.dll"
+#else
+#define NGX_CORE_LIBRARY_NAME	"libnvidia-ngx.so.1"
+#define NGX_DLSS_LIBRARY_NAME	"libnvidia-ngx-dlss.so.<version>"
+#define NGX_RR_LIBRARY_NAME		"libnvidia-ngx-builtin-dlssd.so"
+#endif
+
 /*
 ===============================================================================
 
@@ -109,8 +120,35 @@ struct FeatureSupport {
 };
 
 // The driver's parameter map is a C++ object whose virtual methods set and read typed
-// values by key. The slot order is fixed by the driver; slots 6-7 / 14-15 are Direct3D
-// resource setters/getters DUDE never calls (declared as opaque pointers to keep the order).
+// values by key. The slot order is fixed by the driver; the Direct3D resource setters/getters
+// DUDE never calls are declared as opaque pointers to keep the order.
+//
+// Windows: the driver's nvngx.dll is built with MSVC, whose vtables put a group of overloaded
+// virtuals in REVERSE declaration order (checked with clang -fdump-vtable-layouts, MS ABI).
+// GCC/mingw lays out in declaration order, so the Windows declaration lists each group reversed
+// to land every method in the driver's slot. The D3D slots are named apart here (no overload),
+// so they are placed by hand where the driver's overloads sit.
+#ifdef _WIN32
+struct ParameterMap {
+	virtual void	Set( const char *key, void *v ) = 0;
+	virtual void	SetD3D12Slot( const char *key, void *v ) = 0;
+	virtual void	SetD3D11Slot( const char *key, void *v ) = 0;
+	virtual void	Set( const char *key, int v ) = 0;
+	virtual void	Set( const char *key, unsigned int v ) = 0;
+	virtual void	Set( const char *key, double v ) = 0;
+	virtual void	Set( const char *key, float v ) = 0;
+	virtual void	Set( const char *key, unsigned long long v ) = 0;
+	virtual Result	Get( const char *key, void **v ) const = 0;
+	virtual Result	GetD3D12Slot( const char *key, void **v ) const = 0;
+	virtual Result	GetD3D11Slot( const char *key, void **v ) const = 0;
+	virtual Result	Get( const char *key, int *v ) const = 0;
+	virtual Result	Get( const char *key, unsigned int *v ) const = 0;
+	virtual Result	Get( const char *key, double *v ) const = 0;
+	virtual Result	Get( const char *key, float *v ) const = 0;
+	virtual Result	Get( const char *key, unsigned long long *v ) const = 0;
+	virtual void	Reset() = 0;
+};
+#else
 struct ParameterMap {
 	virtual void	Set( const char *key, unsigned long long v ) = 0;
 	virtual void	Set( const char *key, float v ) = 0;
@@ -130,6 +168,7 @@ struct ParameterMap {
 	virtual Result	Get( const char *key, void **v ) const = 0;
 	virtual void	Reset() = 0;
 };
+#endif
 
 struct FeatureHandle;					// opaque, owned by the driver
 

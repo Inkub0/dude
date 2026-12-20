@@ -399,8 +399,8 @@ idCVar r_hdrAdaptWhitePoint( "r_hdrAdaptWhitePoint", "0", CVAR_RENDERER | CVAR_A
 idCVar r_hdrEyeAdaptDebug( "r_hdrEyeAdaptDebug", "0", CVAR_RENDERER | CVAR_BOOL, "debug: show the adapted exposure as a flat grayscale (needs r_hdrEyeAdaptation)" );
 idCVar r_fsr( "r_fsr", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "AMD FSR2 temporal anti-aliasing (Native-AA; docs/fsr-temporal-pipeline.md R1; Vulkan only). Forces the RGBA16F scene buffer on (FSR2's HDR input), auto-enables motion vectors + sub-pixel jitter, resolves the scene before the HUD, and replaces FXAA/SMAA with FSR2's RCAS. Off = the frame is unchanged" );
 // DUDE DLSS (docs/dlss.md): NVIDIA DLSS resolves the primary view instead of FSR2 when the driver's NGX
-// runtime and the player's libnvidia-ngx-dlss.so.* are present; otherwise r_fsr decides as before.
-idCVar r_dlss( "r_dlss", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "NVIDIA DLSS temporal anti-aliasing / upscaling (r_dlssMode, r_dlssPreset; Vulkan on NVIDIA RTX, needs libnvidia-ngx-dlss.so.* next to the executable; falls back to r_fsr when unavailable; docs/dlss.md)" );
+// runtime and NVIDIA's model library (nvngx_dlss.dll / libnvidia-ngx-dlss.so.*) are present; otherwise r_fsr decides as before.
+idCVar r_dlss( "r_dlss", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "NVIDIA DLSS temporal anti-aliasing / upscaling (r_dlssMode, r_dlssPreset; Vulkan on NVIDIA RTX, needs NVIDIA's DLSS library next to the executable (dlssDownload); falls back to r_fsr when unavailable; docs/dlss.md)" );
 // DUDE DLSS quality mode (docs/dlss.md D3): the render size is the one NVIDIA's library recommends for the mode;
 // Custom renders at r_renderScale (the render scale FSR2 uses too), within the range DLSS Quality accepts
 idCVar r_dlssMode( "r_dlssMode", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "DLSS quality mode: 0 = DLAA (native), 1 = Quality, 2 = Balanced, 3 = Performance, 4 = Ultra Performance, 5 = Custom (renders at r_renderScale, 0.5-1.0)", 0, 5, idCmdSystem::ArgCompletion_Integer<0,5> );

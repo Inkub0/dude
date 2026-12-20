@@ -33,8 +33,8 @@ General Public License version 3 or later; see COPYING.txt.
 
 	The pinned library: NVIDIA's DLSS repository (github.com/NVIDIA/DLSS), release tag v310.9.16, the
 	Super Resolution model library under lib/<platform>/rel/. The URL names the tag, never "main", so the
-	SHA-256 stays meaningful; a newer DLSS is a new tag + hash here. Only platforms where DUDE runs DLSS have
-	an entry (Windows DLSS is not wired up yet, docs/dlss.md).
+	SHA-256 stays meaningful; a newer DLSS is a new tag + hash here, for every platform. Only platforms where
+	DUDE runs DLSS have an entry (Linux x86_64 and Windows x64, docs/dlss.md).
 
 ===============================================================================
 */
@@ -44,11 +44,21 @@ General Public License version 3 or later; see COPYING.txt.
 static const char *DLSS_DL_FILE		= "libnvidia-ngx-dlss.so.310.9.16";
 static const char *DLSS_DL_URL		= "https://raw.githubusercontent.com/NVIDIA/DLSS/v310.9.16/lib/Linux_x86_64/rel/libnvidia-ngx-dlss.so.310.9.16";
 static const char *DLSS_DL_SHA256	= "30982c937afed85c96b8d313323de9a650a2eec6de1bb0f714b21750f4ce98f6";
+#elif defined( _WIN32 ) && defined( _WIN64 )
+#define DLSS_DL_HAVE_PIN 1
+static const char *DLSS_DL_FILE		= "nvngx_dlss.dll";
+static const char *DLSS_DL_URL		= "https://raw.githubusercontent.com/NVIDIA/DLSS/v310.9.16/lib/Windows_x86_64/rel/nvngx_dlss.dll";
+static const char *DLSS_DL_SHA256	= "d00b5b0ab29c3ca101b70c3a5ecb3a01b7ef33766a3383a28a18623083e6123e";
 #else
 #define DLSS_DL_HAVE_PIN 0
 static const char *DLSS_DL_FILE		= "";
 static const char *DLSS_DL_URL		= "";
 static const char *DLSS_DL_SHA256	= "";
+#endif
+#ifdef _WIN32
+static const char *DLSS_DL_PLATFORM_DIR	= "Windows_x86_64";
+#else
+static const char *DLSS_DL_PLATFORM_DIR	= "Linux_x86_64";
 #endif
 static const char *DLSS_DL_RELEASE	= "NVIDIA/DLSS v310.9.16 (DLSS 4.5)";
 static const int	DLSS_DL_MAX_SECONDS = 900;		// 59 MB: room for a slow connection
@@ -164,8 +174,8 @@ bool DlssDownload_Start( void ) {
 		return false;
 	}
 	if ( !DL_TargetWritable() ) {
-		DL_SetText( va( "The executable's folder is not writable - place %s from github.com/NVIDIA/DLSS (lib/Linux_x86_64/rel) in %s yourself",
-			DLSS_DL_FILE, dlTargetDir ) );
+		DL_SetText( va( "The executable's folder is not writable - place %s from github.com/NVIDIA/DLSS (lib/%s/rel) in %s yourself",
+			DLSS_DL_FILE, DLSS_DL_PLATFORM_DIR, dlTargetDir ) );
 		dlState.store( DLSSDL_FAILED, std::memory_order_release );
 		common->Printf( "dlssDownload: %s\n", dlResult );
 		return false;
