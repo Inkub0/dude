@@ -653,7 +653,7 @@ public:
 	// DLSS Ray Reconstruction can run (the driver's built-in library; RR2 also needs DlssAvailable); cached per device
 	virtual bool	RayReconstructionAvailable() { return false; }
 	// DLSS Super Resolution is missing only for want of NVIDIA's model library: the driver's NGX runtime is up on this
-	// device, so placing libnvidia-ngx-dlss.so.<version> next to the executable would enable it (docs/dlss.md,
+	// device, so placing NVIDIA's model library (nvngx_dlss.dll / libnvidia-ngx-dlss.so.<version>) next to the executable would enable it (docs/dlss.md,
 	// "Downloading the library"). False on GL3, without an NVIDIA driver, or when DLSS already runs
 	virtual bool	DlssLibraryMissing() { return false; }
 	// restart NGX so it looks for the model library again (after DUDE installed it). Between frames only: false

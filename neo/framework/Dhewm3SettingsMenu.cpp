@@ -22,6 +22,15 @@
 #include "renderer/tr_local.h" // render cvars
 #include "renderer/rhi/RHI.h" // DLSS availability (the AA list)
 #include "framework/DlssDownload.h" // DLSS: fetch NVIDIA's library on consent
+
+// DLSS file names for the AA tooltip, by platform (as NGX_*_LIBRARY_NAME in renderer/rhi/vk/NgxRuntime.h)
+#ifdef _WIN32
+#define DLSS_MENU_CORE_NAME	"nvngx.dll"
+#define DLSS_MENU_DLSS_NAME	"nvngx_dlss.dll"
+#else
+#define DLSS_MENU_CORE_NAME	"libnvidia-ngx.so.1"
+#define DLSS_MENU_DLSS_NAME	"libnvidia-ngx-dlss.so.<version>"
+#endif
 #include "renderer/Material.h" // idMaterial + pbrCategory_t (PBR material editor)
 #include "sound/snd_local.h" // sound cvars
 
@@ -4301,7 +4310,7 @@ static void DrawGroup_Antialiasing()
 				}
 				if ( unavailable ) {
 					AddTooltip( "DLSS needs an NVIDIA RTX GPU on Vulkan, the NVIDIA driver's NGX runtime "
-						"(libnvidia-ngx.so.1), and NVIDIA's DLSS library (libnvidia-ngx-dlss.so.<version>, from "
+						"(" DLSS_MENU_CORE_NAME "), and NVIDIA's DLSS library (" DLSS_MENU_DLSS_NAME ", from "
 						"NVIDIA's DLSS SDK) placed next to the dude executable. DUDE does not ship it. The console "
 						"says which part is missing. Ray Reconstruction (Path Tracing tier) is built into the NVIDIA "
 						"driver and has its own switch below. (docs/dlss.md)" );
