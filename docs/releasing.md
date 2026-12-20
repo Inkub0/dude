@@ -179,6 +179,10 @@ release that omits them silently drops the door-frame neon. The per-map authorin
 **loose** instead — see `base/emissive/game/*.cfg` in the ship table above. Keep these textures uncompressed (no
 `.dds`), per the no-compression rule.
 
+**Prey shares `base/` (GitHub #47):** a DUDE archive extracted into a Prey install puts this pk4 in Prey's `base/`,
+where its `guis/mainmenu.gui` would replace Prey's menu (black screen after the splash). The engine skips
+`zz_dude_menu.pk4` for every title but Doom 3 (`AddGameDirectory`, FileSystem.cpp), so players need not delete it.
+
 Note on `dude_logo.tga`: copyright-protected id/Bethesda logo artwork, shipped as a
 deliberate exception — see the "Known exception" paragraph in docs/publishing.md.
 
