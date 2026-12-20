@@ -2287,6 +2287,16 @@ void idFileSystemLocal::AddGameDirectory( const char *path, const char *dir ) {
 	pakfiles.Sort();
 
 	for ( i = 0; i < pakfiles.Num(); i++ ) {
+		// DUDE: zz_dude_menu.pk4 is DUDE's Doom 3 main menu + Doom 3 overrides (docs/releasing.md),
+		// shipped in base/. Prey keeps its data in base/ too, so a DUDE archive extracted into a Prey
+		// install puts it in Prey's search path, where its guis/mainmenu.gui outranks Prey's own
+		// menu and the game hangs on a black screen after the splash (GitHub #47). It holds nothing
+		// for any other title: only Doom 3 loads it.
+		if ( GameTitle::Get().title != GAME_TITLE_DOOM3 && idStr::Icmp( pakfiles[i], "zz_dude_menu.pk4" ) == 0 ) {
+			common->Printf( "Skipped pk4 %s/%s: DUDE's Doom 3 menu, not for %s\n", dir, pakfiles[i].c_str(),
+				GameTitle::Get().displayName );
+			continue;
+		}
 		pakfile = BuildOSPath( path, dir, pakfiles[i] );
 		pak = LoadZipFile( pakfile );
 		if ( !pak ) {
