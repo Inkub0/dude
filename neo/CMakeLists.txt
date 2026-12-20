@@ -888,7 +888,7 @@ if(DHEWM3_VULKAN)
 		libs/fsr2/vk/ffx_fsr2_vk.cpp
 		libs/fsr2/vk/shaders/ffx_fsr2_shaders_vk.cpp)
 
-	# Vendored NVIDIA NRD v4.18 (MIT) — the H2 denoiser framework of the RTX hybrid
+	# Vendored NVIDIA NRD v4.18 (NVIDIA RTX SDKs licence, not MIT: libs/nrd/LICENSE.txt) — the H2 denoiser framework of the RTX hybrid
 	# roadmap (docs/rtx-hybrid-roadmap.md, libs/nrd/README-DUDE.md). Same pattern as
 	# FSR2: sources + prebuilt embedded SPIR-V, no build-time shader toolchain. Built
 	# as its own static-lib target because its compile definitions (embed flags,
